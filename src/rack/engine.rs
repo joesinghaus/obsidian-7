@@ -754,8 +754,10 @@ fn db_to_gain(db: f32) -> f32 {
     10.0_f32.powf(db / 20.0)
 }
 
-/// Load a real local guitar DI if available, or synthesize a 4-second 7-string test riff loop.
+/// Load a real local guitar DI if available, or synthesize a 2-second 7-string test riff loop,
+/// peak-normalized cleanly to -9.0 dBFS (dead-center in the -12..-6 dBFS calibration sweet spot).
 fn build_demo_riff(sr: f32) -> Vec<f32> {
+    let mut buf: Option<Vec<f32>> = None;
     let candidate = Path::new("/Users/jakobo/guit sample/131 Record-1.wav");
     if candidate.exists() {
         if let Ok(mut reader) = hound::WavReader::open(candidate) {
@@ -776,23 +778,35 @@ fn build_demo_riff(sr: f32) -> Vec<f32> {
             };
             let frames = raw.len() / ch;
             if frames > 1000 {
-                return (0..frames).map(|i| raw[i * ch]).collect();
+                buf = Some((0..frames).map(|i| raw[i * ch]).collect());
             }
         }
     }
 
     // Fallback: synthesized 7-string low-B palm-mute chug pattern
-    let len = (sr * 2.0) as usize;
-    (0..len)
-        .map(|n| {
-            let t = n as f32 / sr;
-            let beat = (t * 4.0) % 1.0;
-            let env = (-beat * 9.0).exp();
-            let b1 = (2.0 * PI * 61.74 * t).sin();
-            let f2 = 0.6 * (2.0 * PI * 92.50 * t).sin();
-            let h3 = 0.35 * (2.0 * PI * 185.0 * t).sin();
-            let pick = 0.25 * (2.0 * PI * 1650.0 * t).sin() * (-beat * 35.0).exp();
-            (b1 + f2 + h3 + pick) * 0.35 * env
-        })
-        .collect()
+    let mut samples = buf.unwrap_or_else(|| {
+        let len = (sr * 2.0) as usize;
+        (0..len)
+            .map(|n| {
+                let t = n as f32 / sr;
+                let beat = (t * 4.0) % 1.0;
+                let env = (-beat * 9.0).exp();
+                let b1 = (2.0 * PI * 61.74 * t).sin();
+                let f2 = 0.6 * (2.0 * PI * 92.50 * t).sin();
+                let h3 = 0.35 * (2.0 * PI * 185.0 * t).sin();
+                let pick = 0.25 * (2.0 * PI * 1650.0 * t).sin() * (-beat * 35.0).exp();
+                (b1 + f2 + h3 + pick) * 0.35 * env
+            })
+            .collect()
+    });
+
+    // Peak-normalize to -9.0 dBFS (0.3548) so DEMO RIFF lands right in the SWEET SPOT
+    let peak = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+    if peak > 1e-6 {
+        let scale = 0.3548 / peak;
+        for s in &mut samples {
+            *s *= scale;
+        }
+    }
+    samples
 }
