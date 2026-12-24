@@ -568,32 +568,41 @@ impl MetalAmp {
     #[inline(always)]
     fn process_lead_preamp(&mut self, input: f32, gain: f32) -> f32 {
         let g = gain.clamp(0.0, 1.0);
-        let pot = 0.40 + g * 1.10 + g * g * 0.65;
-
-        let pos = input.max(0.0);
-        if pos > self.grid_env {
-            self.grid_env = self.grid_att * self.grid_env + (1.0 - self.grid_att) * pos;
+        // Smooth, creamy liquid-lead preamp (Mesa Mark IIC+/V & SLO-100 lead lineage):
+        // 1. Subtle pre-stage optical sustain leveler lifts quiet upper-fret legato &
+        //    held bends into the sweet spot without choking pick dynamics.
+        let abs_in = input.abs();
+        if abs_in > self.clean_env {
+            self.clean_env = self.clean_att * self.clean_env + (1.0 - self.clean_att) * abs_in;
         } else {
-            self.grid_env = self.grid_rel_lead * self.grid_env + (1.0 - self.grid_rel_lead) * pos;
+            self.clean_env = self.clean_rel * self.clean_env + (1.0 - self.clean_rel) * abs_in;
         }
-        let dyn_bias = (self.grid_env * 0.42).min(0.26);
+        let sustain_lift = 1.48 / (1.0 + self.clean_env * 1.65);
 
-        let mut x = self.stage1_bright.process(input * 1.95);
-        x = Self::triode_stage(x, 1.85 + g * 2.45, 0.10);
+        let pot = 0.52 + g * 1.15 + g * g * 0.75;
+
+        // Stage 1: warm, thick input triode preserving lower-mid fundamental body
+        let mut x = self.stage1_bright.process(input * sustain_lift * 1.95);
+        x = Self::triode_stage(x, 2.15 + g * 2.65, 0.06);
         x = self.inter1_lp.process(self.inter1_hp.process(x));
 
+        // Stage 2: singing vocal presence focus (1.75 kHz) into rich asymmetric saturation
         x *= pot;
         x = self.inter2_mid_focus.process(x);
-        x = Self::triode_stage(x, 2.05 + g * 3.80, -0.07 - dyn_bias * 0.4);
+        x = Self::triode_stage(x, 2.35 + g * 4.10, -0.07);
         x = self.inter2_lp.process(self.inter2_hp.process(x));
 
-        x *= 0.95 + g * 0.60;
-        x = Self::cold_clipper(x, 1.85 + g * 2.90, dyn_bias);
+        // Stage 3: liquid, violin-like soft-knee lead saturator (no sputtery cold-clipper
+        // bias choke — pure fluid harmonic bloom and singing sustain!)
+        let s3 = x * (2.30 + g * 3.40);
+        x = s3 / (1.0 + s3 * s3).sqrt();
         x = self.inter3_lp.process(self.cold_dc.process(x));
 
-        x = Self::triode_stage(x, 1.45 + g * 1.05, 0.06);
+        // Stage 4: warm cathode-follower harmonic polish
+        x = Self::triode_stage(x, 1.85 + g * 1.45, 0.05);
         x = self.stage4_dc.process(x);
-        x * 0.62
+        // Calibrated for a clean ~+2 dB solo boost over Rhythm (never overcooked)
+        x * 0.66
     }
 
     fn update_controls(&mut self, ctrl: &AmpControl) {
@@ -611,7 +620,7 @@ impl MetalAmp {
                 AmpChannel::Acoustic => (ctrl.tight_hz * 0.45).clamp(55.0, 140.0) as f64,
                 AmpChannel::Clean => (ctrl.tight_hz * 0.40).clamp(40.0, 120.0) as f64,
                 AmpChannel::Rhythm => ctrl.tight_hz.clamp(60.0, 350.0) as f64,
-                AmpChannel::Lead => (ctrl.tight_hz * 0.70).clamp(55.0, 230.0) as f64,
+                AmpChannel::Lead => (ctrl.tight_hz * 0.65).clamp(50.0, 210.0) as f64,
             };
             self.tight_hpf.set_cutoff(self.os_sr, effective_tight);
             self.c_tight_hz = ctrl.tight_hz;
@@ -674,11 +683,13 @@ impl MetalAmp {
                         .set_params(SvfMode::Bell, 420.0, 0.85, -3.5);
                 }
                 AmpChannel::Lead => {
+                    // Wide vocal upper-mid bloom (1.75 kHz) instead of nasal 1 kHz megaphone honk,
+                    // with open harmonic top end (4.75 kHz) and clean 360 Hz low-mid focus.
                     self.inter2_mid_focus
-                        .set_params(SvfMode::Bell, 1050.0, 1.0, 3.8);
-                    self.inter3_lp.set_cutoff(self.os_sr, 3900.0);
+                        .set_params(SvfMode::Bell, 1750.0, 0.85, 2.4);
+                    self.inter3_lp.set_cutoff(self.os_sr, 4750.0);
                     self.power_low_body
-                        .set_params(SvfMode::Bell, 420.0, 0.85, -1.8);
+                        .set_params(SvfMode::Bell, 360.0, 0.85, -2.4);
                 }
                 AmpChannel::Clean | AmpChannel::Acoustic => {
                     self.power_low_body
@@ -760,7 +771,7 @@ impl MetalAmp {
         } else {
             let sag_depth = match ctrl.channel {
                 AmpChannel::Rhythm => 0.12,
-                AmpChannel::Lead => 0.22,
+                AmpChannel::Lead => 0.16,
                 AmpChannel::Clean | AmpChannel::Acoustic => 0.0,
             };
             let abs_x = pre_out.abs();
@@ -773,7 +784,7 @@ impl MetalAmp {
 
             let power_drive = match ctrl.channel {
                 AmpChannel::Rhythm => 1.05,
-                AmpChannel::Lead => 1.20,
+                AmpChannel::Lead => 1.12,
                 AmpChannel::Clean | AmpChannel::Acoustic => 1.0,
             };
             let s = pre_out * power_drive * rail;

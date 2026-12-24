@@ -164,25 +164,25 @@ impl ObsidianEguiApp {
             }
             ChannelParam::Lead => {
                 self.set_param(setter, &self.params.boost, true);
-                self.set_param(setter, &self.params.tight_hz, 160.0);
-                self.set_param(setter, &self.params.gain, 0.66);
-                self.set_param(setter, &self.params.bass, 0.50);
-                self.set_param(setter, &self.params.mid, 0.65);
-                self.set_param(setter, &self.params.treble, 0.55);
-                self.set_param(setter, &self.params.depth, 0.52);
+                self.set_param(setter, &self.params.tight_hz, 135.0);
+                self.set_param(setter, &self.params.gain, 0.72);
+                self.set_param(setter, &self.params.bass, 0.54);
+                self.set_param(setter, &self.params.mid, 0.56);
+                self.set_param(setter, &self.params.treble, 0.58);
+                self.set_param(setter, &self.params.depth, 0.54);
                 self.set_param(setter, &self.params.presence, 0.56);
-                self.set_param(setter, &self.params.gate_thresh_db, -54.0);
-                self.set_param(setter, &self.params.chug_tamer, 0.30);
+                self.set_param(setter, &self.params.gate_thresh_db, -56.0);
+                self.set_param(setter, &self.params.chug_tamer, 0.25);
                 self.set_param(setter, &self.params.chorus_enabled, false);
                 self.set_param(setter, &self.params.delay_enabled, true);
                 self.set_param(setter, &self.params.delay_time_ms, 380.0);
                 self.set_param(setter, &self.params.delay_feedback, 0.40);
-                self.set_param(setter, &self.params.delay_mix, 0.32);
-                self.set_param(setter, &self.params.delay_duck, 0.70);
+                self.set_param(setter, &self.params.delay_mix, 0.30);
+                self.set_param(setter, &self.params.delay_duck, 0.68);
                 self.set_param(setter, &self.params.reverb_enabled, true);
-                self.set_param(setter, &self.params.reverb_decay, 0.58);
-                self.set_param(setter, &self.params.reverb_tone_hz, 3600.0);
-                self.set_param(setter, &self.params.reverb_mix, 0.18);
+                self.set_param(setter, &self.params.reverb_decay, 0.62);
+                self.set_param(setter, &self.params.reverb_tone_hz, 4200.0);
+                self.set_param(setter, &self.params.reverb_mix, 0.20);
                 if !has_custom_ir {
                     self.set_param(setter, &self.params.builtin_cab, CabPresetParam::ShadowDark);
                     self.last_cab_preset = CabPresetParam::ShadowDark;
@@ -675,7 +675,7 @@ impl ObsidianEguiApp {
                         self.set_geq_curve(setter, true, [2.0, -1.5, 1.0, 3.5, 1.0]);
                     }
                     if mini_pill(ui, "LEAD", false, eq_col) {
-                        self.set_geq_curve(setter, true, [1.0, 1.5, 3.0, 2.5, 0.0]);
+                        self.set_geq_curve(setter, true, [1.5, 1.0, 1.0, 3.0, 1.5]);
                     }
                 });
 

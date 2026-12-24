@@ -262,25 +262,25 @@ impl RackParams {
             }
             "lead" => {
                 self.boost = true;
-                self.tight_hz = 160.0;
-                self.gain = 0.66;
-                self.bass = 0.50;
-                self.mid = 0.65;
-                self.treble = 0.55;
-                self.depth = 0.52;
+                self.tight_hz = 135.0;
+                self.gain = 0.72;
+                self.bass = 0.54;
+                self.mid = 0.56;
+                self.treble = 0.58;
+                self.depth = 0.54;
                 self.presence = 0.56;
-                self.gate_thresh_db = -54.0;
-                self.chug_tamer = 0.30;
+                self.gate_thresh_db = -56.0;
+                self.chug_tamer = 0.25;
                 self.chorus_enabled = false;
                 self.delay_enabled = true;
                 self.delay_time_ms = 380.0;
                 self.delay_feedback = 0.40;
-                self.delay_mix = 0.32;
-                self.delay_duck = 0.70;
+                self.delay_mix = 0.30;
+                self.delay_duck = 0.68;
                 self.reverb_enabled = true;
-                self.reverb_decay = 0.58;
-                self.reverb_tone_hz = 3600.0;
-                self.reverb_mix = 0.18;
+                self.reverb_decay = 0.62;
+                self.reverb_tone_hz = 4200.0;
+                self.reverb_mix = 0.20;
                 self.builtin_cab = "shadow_dark".to_string();
                 self.active_ir_name = BuiltinCab::ShadowDark.name().to_string();
                 self.custom_ir_path = None;
@@ -314,7 +314,7 @@ impl RackParams {
         let g = match name {
             "v_scoop" => [3.5, 1.0, -5.5, 3.0, 2.0],
             "loomis" => [2.0, -1.5, 1.0, 3.5, 1.0],
-            "lead" => [1.0, 1.5, 3.0, 2.5, 0.0],
+            "lead" => [1.5, 1.0, 1.0, 3.0, 1.5],
             _ => [0.0, 0.0, 0.0, 0.0, 0.0],
         };
         self.mark_eq_80 = g[0];
