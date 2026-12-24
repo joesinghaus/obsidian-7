@@ -76,6 +76,8 @@ pub fn build_router(shared: Arc<RackShared>) -> Router {
         .route("/sw.js", get(serve_sw))
         .route("/icon.svg", get(serve_icon))
         .route("/api/state", get(api_get_state))
+        .route("/api/preset/export", get(api_export_preset))
+        .route("/api/preset/import", post(api_import_preset))
         .route("/api/ir", post(api_upload_ir))
         .route("/api/radio/status", get(api_radio_status))
         .route("/api/radio/silence", post(api_radio_silence))
@@ -118,6 +120,137 @@ async fn api_get_state(State(shared): State<Arc<RackShared>>) -> impl IntoRespon
         "presets": presets,
         "telemetry": telemetry,
     }))
+}
+
+/// Export the current live rack tone as a portable `.json` preset directly loadable
+/// in the Ableton VST3/CLAP plugin or another Obsidian-7 rack.
+async fn api_export_preset(State(shared): State<Arc<RackShared>>) -> Response {
+    let params = shared.params.read().map(|p| p.clone()).unwrap_or_default();
+    let ch = params.channel.clone();
+    let disposition = format!("attachment; filename=\"Obsidian7_{ch}.json\"");
+    let json = serde_json::to_string_pretty(&params).unwrap_or_else(|_| "{}".to_string());
+    (
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8".to_string()),
+            (header::CONTENT_DISPOSITION, disposition),
+        ],
+        json,
+    )
+        .into_response()
+}
+
+/// Import a portable `.json` preset (exported from Ableton VST3/CLAP or another rack)
+/// into the live rack while preserving local FOH/IEM output trims & room-thump routing.
+async fn api_import_preset(
+    State(shared): State<Arc<RackShared>>,
+    mut multipart: Multipart,
+) -> impl IntoResponse {
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let fname = field
+            .file_name()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "Imported_Preset.json".to_string());
+        if let Ok(bytes) = field.bytes().await {
+            let txt = match std::str::from_utf8(&bytes) {
+                Ok(s) => s,
+                Err(_) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "ok": false, "error": "Preset file is not valid UTF-8 JSON" })),
+                    );
+                }
+            };
+            let incoming_val: serde_json::Value = match serde_json::from_str(txt) {
+                Ok(v) => v,
+                Err(e) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "ok": false, "error": format!("Invalid JSON preset: {e}") })),
+                    );
+                }
+            };
+            let preset_name = incoming_val
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    std::path::Path::new(&fname)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Imported Preset")
+                        .to_string()
+                });
+
+            // Merge tone/FX fields into current RackParams while keeping rack-local FOH/IEM routing
+            let mut merged = shared.params.read().map(|p| p.clone()).unwrap_or_default();
+            let foh_trim = merged.foh_trim_db;
+            let foh_thump = merged.foh_room_thump;
+            let foh_mute = merged.foh_mute;
+            let iem_trim = merged.iem_trim_db;
+            let iem_thump = merged.iem_room_thump;
+            let iem_mute = merged.iem_mute;
+            let demo_loop = merged.demo_loop;
+
+            if let Ok(mut parsed) = serde_json::from_value::<RackParams>(incoming_val.clone()) {
+                // Only preserve rack routing if the imported JSON came from the VST (didn't specify FOH/IEM)
+                let obj = incoming_val.as_object();
+                if obj.and_then(|o| o.get("foh_trim_db")).is_none() {
+                    parsed.foh_trim_db = foh_trim;
+                    parsed.foh_room_thump = foh_thump;
+                    parsed.foh_mute = foh_mute;
+                    parsed.iem_trim_db = iem_trim;
+                    parsed.iem_room_thump = iem_thump;
+                    parsed.iem_mute = iem_mute;
+                    parsed.demo_loop = demo_loop;
+                }
+                parsed.clamp_all();
+                merged = parsed;
+            } else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "ok": false, "error": "JSON did not match Obsidian-7 preset fields" })),
+                );
+            }
+
+            // Hot-swap cab IR (custom WAV if present locally on rack, otherwise built-in cab)
+            let custom_ok = merged
+                .custom_ir_path
+                .as_ref()
+                .map(|p| std::path::Path::new(p).is_file())
+                .unwrap_or(false);
+            if !custom_ok {
+                merged.custom_ir_path = None;
+                merged.active_ir_name = merged.builtin_cab_enum().name().to_string();
+            }
+
+            if let Ok(mut guard) = shared.params.write() {
+                *guard = merged.clone();
+            }
+            if custom_ok {
+                if let Some(p) = merged.custom_ir_path.as_deref() {
+                    if let Ok(bytes) = std::fs::read(p) {
+                        let _ = shared.load_custom_ir_bytes(p, &bytes);
+                    }
+                }
+            } else {
+                shared.load_builtin_cab(merged.builtin_cab_enum());
+            }
+
+            let _ = shared.save_user_preset(&preset_name);
+            shared.save_last_state();
+            shared.broadcast_state();
+            shared.broadcast_notice("ok", format!("Imported preset: {preset_name}"));
+            return (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "name": preset_name })),
+            );
+        }
+    }
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "ok": false, "error": "No .json preset file received" })),
+    )
 }
 
 async fn api_upload_ir(

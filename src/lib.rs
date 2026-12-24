@@ -14,6 +14,7 @@
 pub mod dsp;
 pub mod editor;
 pub mod params;
+pub mod preset;
 #[cfg(feature = "rack")]
 pub mod rack;
 

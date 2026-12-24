@@ -431,7 +431,14 @@
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip"></span>User Presets (Persisted on Rack)</div>
+          <div class="card-title"><span class="card-pip"></span>User Presets (VST ↔ Rack JSON)</div>
+          <div class="pill-row">
+            <button class="pill fx-on" onclick="exportPresetJson()">EXPORT .JSON</button>
+            <label class="pill ok-on" style="cursor:pointer;">
+              IMPORT .JSON
+              <input type="file" accept=".json,application/json" style="display:none;" onchange="importPresetJson(this)" />
+            </label>
+          </div>
         </div>
         <div class="preset-row">
           <input class="text-in" id="preset-name" placeholder="New preset name..." />
@@ -750,6 +757,25 @@
       if (!name) return showToast('Enter a preset name first');
       send({ cmd: 'save_preset', name });
       inp.value = '';
+    }
+
+    function exportPresetJson() {
+      window.location.href = '/api/preset/export';
+      showToast('Exported current tone (.json) — loadable in Ableton VST3/CLAP');
+    }
+
+    async function importPresetJson(input) {
+      if (!input.files || !input.files[0]) return;
+      const fd = new FormData();
+      fd.append('file', input.files[0]);
+      try {
+        const res = await fetch('/api/preset/import', { method: 'POST', body: fd });
+        const data = await res.json();
+        showToast(data.ok ? `Imported preset: ${data.name}` : `Error: ${data.error}`);
+      } catch (e) {
+        showToast('Preset import failed');
+      }
+      input.value = '';
     }
 
     async function triggerShowMode() {

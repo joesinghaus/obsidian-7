@@ -5,6 +5,7 @@ use crate::params::{
     BoostModeParam, CabPresetParam, ChannelParam, DualVoiceParam, IrSwapGuiHandle, ObsidianParams,
     SharedTelemetry,
 };
+use crate::preset::ObsidianPreset;
 use egui::{
     Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
     pos2, vec2,
@@ -246,6 +247,108 @@ impl ObsidianEguiApp {
             Err(err) => {
                 if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
                     *status = err;
+                }
+            }
+        }
+    }
+
+    fn save_preset_dialog(&self) {
+        let ch_name = match self.params.channel.value() {
+            ChannelParam::Acoustic => "Acoustic",
+            ChannelParam::Clean => "Clean",
+            ChannelParam::Rhythm => "Rhythm",
+            ChannelParam::Lead => "Lead",
+        };
+        let default_file = format!("Obsidian7_{ch_name}.json");
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Save Obsidian-7 Preset (.json — compatible with Pi 5 Rack PWA)")
+            .add_filter("Obsidian-7 Preset JSON", &["json", "JSON"])
+            .set_file_name(&default_file)
+            .save_file()
+        {
+            let preset_name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_string());
+            let ir_label = self
+                .telemetry
+                .active_ir_label
+                .lock()
+                .map(|s| s.clone())
+                .unwrap_or_else(|_| BuiltinCab::ObsidianV30.name().to_string());
+            let preset = ObsidianPreset::from_vst_params(&self.params, &ir_label, preset_name.clone());
+            match preset.to_json_pretty() {
+                Ok(json) => match std::fs::write(&path, json) {
+                    Ok(()) => {
+                        if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                            *status = format!(
+                                "Saved preset: {}",
+                                preset_name.as_deref().unwrap_or("preset")
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                            *status = format!("Preset save failed: {e}");
+                        }
+                    }
+                },
+                Err(e) => {
+                    if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                        *status = e;
+                    }
+                }
+            }
+        }
+    }
+
+    fn load_preset_dialog(&mut self, setter: &ParamSetter) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Load Obsidian-7 Preset (.json from VST or Pi 5 Rack PWA)")
+            .add_filter("Obsidian-7 Preset JSON", &["json", "JSON"])
+            .pick_file()
+        {
+            let file_stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("preset")
+                .to_string();
+            match std::fs::read_to_string(&path) {
+                Ok(txt) => match ObsidianPreset::from_json(&txt) {
+                    Ok(preset) => {
+                        preset.apply_to_vst_params(&self.params, setter);
+                        let cab_preset = preset.cab_preset_param();
+                        self.last_cab_preset = cab_preset;
+
+                        // Restore custom .wav IR if it exists locally; otherwise load built-in cab
+                        let custom_exists = preset
+                            .custom_ir_path
+                            .as_ref()
+                            .map(|p| PathBuf::from(p).is_file())
+                            .unwrap_or(false);
+                        if custom_exists {
+                            if let Some(ir_p) = preset.custom_ir_path {
+                                self.load_ir_from_path(PathBuf::from(ir_p));
+                            }
+                        } else {
+                            self.apply_builtin_cab(cab_preset);
+                        }
+
+                        if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                            let label = preset.name.as_deref().unwrap_or(&file_stem);
+                            *status = format!("Loaded preset: {label}");
+                        }
+                    }
+                    Err(e) => {
+                        if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                            *status = e;
+                        }
+                    }
+                },
+                Err(e) => {
+                    if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                        *status = format!("Could not read preset: {e}");
+                    }
                 }
             }
         }
@@ -616,6 +719,7 @@ impl NiceEguiApp for ObsidianEguiApp {
                     || self.params.reverb_enabled.value();
 
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     if rack_tab_button(
                         ui,
                         "MARK V 5-BAND EQ  •  CAB IR  •  CHUG",
@@ -625,7 +729,6 @@ impl NiceEguiApp for ObsidianEguiApp {
                     ) {
                         self.active_tab = RackTab::EqCab;
                     }
-                    ui.add_space(8.0);
                     if rack_tab_button(
                         ui,
                         "PEDALS (DROP / WAH)  •  STEREO FX RACK",
@@ -637,10 +740,17 @@ impl NiceEguiApp for ObsidianEguiApp {
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if mini_pill(ui, "LOAD .JSON", false, Color32::from_rgb(120, 185, 255)) {
+                            self.load_preset_dialog(&setter);
+                        }
+                        if mini_pill(ui, "SAVE .JSON", false, Color32::from_rgb(90, 220, 145)) {
+                            self.save_preset_dialog();
+                        }
                         ui.label(
-                            egui::RichText::new("FCB1010: PC 0-3 Ch • CC 4/11/27 Wah • CC 7 Swell • CC 20-26 FX")
-                                .font(FontId::proportional(9.0))
-                                .color(Color32::from_rgb(112, 120, 138)),
+                            egui::RichText::new("MIDI: PC 0-3 • CC 4/7/20-26")
+                                .font(FontId::proportional(8.8))
+                                .color(Color32::from_rgb(108, 116, 134)),
                         );
                     });
                 });

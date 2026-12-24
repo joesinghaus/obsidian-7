@@ -1,0 +1,449 @@
+//! Shared portable `.json` preset format for **Obsidian-7** (VST3, CLAP, and `obsidian-rack` PWA).
+//!
+//! Uses identical field names and parameter scales as `RackParams` with `#[serde(default)]`,
+//! so a `.json` saved from Ableton Live (VST3/CLAP) imports directly into the Raspberry Pi 5
+//! rack PWA—and a `.json` exported from the live rack loads bit-for-bit back into Ableton!
+
+use crate::dsp::cab::BuiltinCab;
+use crate::params::{
+    BoostModeParam, CabPresetParam, ChannelParam, DualVoiceParam, ObsidianParams,
+};
+use nice_plug::prelude::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ObsidianPreset {
+    pub format: String,
+    pub version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+
+    // Channel: "acoustic" | "clean" | "rhythm" | "lead"
+    pub channel: String,
+
+    // Input & Gate
+    pub input_db: f32,
+    pub gate_thresh_db: f32,
+    pub gate_release_ms: f32,
+
+    // Pre-Amp Pedals
+    pub drop_semitones: i32,
+    pub drop_mix: f32,
+    pub wah_enabled: bool,
+    pub wah_auto_engage: bool,
+    pub wah_pos: f32,
+    pub wah_q: f32,
+
+    // Preamp & Switchable Boost ("od808" | "grind33" | "tc_pre")
+    pub boost: bool,
+    pub boost_mode: String,
+    pub tight_hz: f32,
+    pub gain: f32,
+
+    // Parallel Dual Amp ("grind_5150" | "recto_modern" | "clean_clarity")
+    pub dual_amp_enabled: bool,
+    pub dual_amp_voice: String,
+    pub dual_amp_blend: f32,
+
+    // Tone Stack & Power Amp
+    pub bass: f32,
+    pub mid: f32,
+    pub treble: f32,
+    pub depth: f32,
+    pub presence: f32,
+    pub oversample_4x: bool,
+
+    // Mesa Mark V 5-Band Graphic EQ (-12..+12 dB)
+    pub mark_eq_enabled: bool,
+    pub mark_eq_80: f32,
+    pub mark_eq_240: f32,
+    pub mark_eq_750: f32,
+    pub mark_eq_2200: f32,
+    pub mark_eq_6600: f32,
+
+    // Cabinet IR ("obsidian_v30" | "shadow_dark" | "glass_open" | "acoustic_dread")
+    pub cab_enabled: bool,
+    pub builtin_cab: String,
+    pub active_ir_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_ir_path: Option<String>,
+
+    // Chug Control, Low-End Mode & Stereo FX
+    pub chug_tamer: f32,
+    pub room_thump: bool,
+    pub doubler_enabled: bool,
+    pub doubler_spread_ms: f32,
+    pub chorus_enabled: bool,
+    pub chorus_rate_hz: f32,
+    pub chorus_depth: f32,
+    pub chorus_mix: f32,
+    pub delay_enabled: bool,
+    pub delay_time_ms: f32,
+    pub delay_feedback: f32,
+    pub delay_mix: f32,
+    pub delay_duck: f32,
+    pub reverb_enabled: bool,
+    pub reverb_decay: f32,
+    pub reverb_tone_hz: f32,
+    pub reverb_mix: f32,
+
+    // Master Output
+    pub output_db: f32,
+}
+
+impl Default for ObsidianPreset {
+    fn default() -> Self {
+        Self {
+            format: "obsidian-7-preset".to_string(),
+            version: 1,
+            name: None,
+            channel: "rhythm".to_string(),
+            input_db: 0.0,
+            gate_thresh_db: -56.0,
+            gate_release_ms: 55.0,
+            drop_semitones: 0,
+            drop_mix: 1.0,
+            wah_enabled: false,
+            wah_auto_engage: true,
+            wah_pos: 0.0,
+            wah_q: 0.50,
+            boost: true,
+            boost_mode: "od808".to_string(),
+            tight_hz: 195.0,
+            gain: 0.58,
+            dual_amp_enabled: false,
+            dual_amp_voice: "grind_5150".to_string(),
+            dual_amp_blend: 0.35,
+            bass: 0.54,
+            mid: 0.56,
+            treble: 0.56,
+            depth: 0.58,
+            presence: 0.54,
+            oversample_4x: true,
+            mark_eq_enabled: false,
+            mark_eq_80: 0.0,
+            mark_eq_240: 0.0,
+            mark_eq_750: 0.0,
+            mark_eq_2200: 0.0,
+            mark_eq_6600: 0.0,
+            cab_enabled: true,
+            builtin_cab: "obsidian_v30".to_string(),
+            active_ir_name: BuiltinCab::ObsidianV30.name().to_string(),
+            custom_ir_path: None,
+            chug_tamer: 0.50,
+            room_thump: false,
+            doubler_enabled: false,
+            doubler_spread_ms: 15.0,
+            chorus_enabled: false,
+            chorus_rate_hz: 0.65,
+            chorus_depth: 0.55,
+            chorus_mix: 0.42,
+            delay_enabled: false,
+            delay_time_ms: 380.0,
+            delay_feedback: 0.38,
+            delay_mix: 0.30,
+            delay_duck: 0.65,
+            reverb_enabled: false,
+            reverb_decay: 0.62,
+            reverb_tone_hz: 4200.0,
+            reverb_mix: 0.24,
+            output_db: 0.0,
+        }
+    }
+}
+
+impl ObsidianPreset {
+    pub fn clamp_all(&mut self) {
+        self.input_db = self.input_db.clamp(-18.0, 18.0);
+        self.gate_thresh_db = self.gate_thresh_db.clamp(-80.0, -20.0);
+        self.gate_release_ms = self.gate_release_ms.clamp(15.0, 250.0);
+        self.drop_semitones = self.drop_semitones.clamp(-12, 12);
+        self.drop_mix = self.drop_mix.clamp(0.0, 1.0);
+        self.wah_pos = self.wah_pos.clamp(0.0, 1.0);
+        self.wah_q = self.wah_q.clamp(0.0, 1.0);
+        self.tight_hz = self.tight_hz.clamp(60.0, 350.0);
+        self.gain = self.gain.clamp(0.0, 1.0);
+        self.dual_amp_blend = self.dual_amp_blend.clamp(0.0, 1.0);
+        self.bass = self.bass.clamp(0.0, 1.0);
+        self.mid = self.mid.clamp(0.0, 1.0);
+        self.treble = self.treble.clamp(0.0, 1.0);
+        self.depth = self.depth.clamp(0.0, 1.0);
+        self.presence = self.presence.clamp(0.0, 1.0);
+        self.mark_eq_80 = self.mark_eq_80.clamp(-12.0, 12.0);
+        self.mark_eq_240 = self.mark_eq_240.clamp(-12.0, 12.0);
+        self.mark_eq_750 = self.mark_eq_750.clamp(-12.0, 12.0);
+        self.mark_eq_2200 = self.mark_eq_2200.clamp(-12.0, 12.0);
+        self.mark_eq_6600 = self.mark_eq_6600.clamp(-12.0, 12.0);
+        self.chug_tamer = self.chug_tamer.clamp(0.0, 1.0);
+        self.doubler_spread_ms = self.doubler_spread_ms.clamp(6.0, 28.0);
+        self.chorus_rate_hz = self.chorus_rate_hz.clamp(0.15, 4.0);
+        self.chorus_depth = self.chorus_depth.clamp(0.0, 1.0);
+        self.chorus_mix = self.chorus_mix.clamp(0.0, 1.0);
+        self.delay_time_ms = self.delay_time_ms.clamp(80.0, 900.0);
+        self.delay_feedback = self.delay_feedback.clamp(0.0, 0.75);
+        self.delay_mix = self.delay_mix.clamp(0.0, 0.65);
+        self.delay_duck = self.delay_duck.clamp(0.0, 1.0);
+        self.reverb_decay = self.reverb_decay.clamp(0.20, 0.90);
+        self.reverb_tone_hz = self.reverb_tone_hz.clamp(1500.0, 8000.0);
+        self.reverb_mix = self.reverb_mix.clamp(0.0, 0.60);
+        self.output_db = self.output_db.clamp(-24.0, 12.0);
+    }
+
+    pub fn from_vst_params(params: &ObsidianParams, active_ir_label: &str, name: Option<String>) -> Self {
+        let channel = match params.channel.value() {
+            ChannelParam::Acoustic => "acoustic",
+            ChannelParam::Clean => "clean",
+            ChannelParam::Rhythm => "rhythm",
+            ChannelParam::Lead => "lead",
+        }
+        .to_string();
+
+        let boost_mode = match params.boost_mode.value() {
+            BoostModeParam::Od808 => "od808",
+            BoostModeParam::Grind33 => "grind33",
+            BoostModeParam::TcPre => "tc_pre",
+        }
+        .to_string();
+
+        let dual_amp_voice = match params.dual_amp_voice.value() {
+            DualVoiceParam::Grind5150 => "grind_5150",
+            DualVoiceParam::RectoModern => "recto_modern",
+            DualVoiceParam::CleanClarity => "clean_clarity",
+        }
+        .to_string();
+
+        let builtin_cab = match params.builtin_cab.value() {
+            CabPresetParam::ObsidianV30 => "obsidian_v30",
+            CabPresetParam::ShadowDark => "shadow_dark",
+            CabPresetParam::GlassOpen => "glass_open",
+            CabPresetParam::AcousticDread => "acoustic_dread",
+        }
+        .to_string();
+
+        let custom_ir_path = params
+            .custom_ir_path
+            .lock()
+            .ok()
+            .and_then(|p| p.clone());
+
+        Self {
+            format: "obsidian-7-preset".to_string(),
+            version: 1,
+            name,
+            channel,
+            input_db: params.input_db.value(),
+            gate_thresh_db: params.gate_thresh_db.value(),
+            gate_release_ms: params.gate_release_ms.value(),
+            drop_semitones: params.drop_semitones.value(),
+            drop_mix: params.drop_mix.value(),
+            wah_enabled: params.wah_enabled.value(),
+            wah_auto_engage: params.wah_auto_engage.value(),
+            wah_pos: params.wah_pos.value(),
+            wah_q: params.wah_q.value(),
+            boost: params.boost.value(),
+            boost_mode,
+            tight_hz: params.tight_hz.value(),
+            gain: params.gain.value(),
+            dual_amp_enabled: params.dual_amp_enabled.value(),
+            dual_amp_voice,
+            dual_amp_blend: params.dual_amp_blend.value(),
+            bass: params.bass.value(),
+            mid: params.mid.value(),
+            treble: params.treble.value(),
+            depth: params.depth.value(),
+            presence: params.presence.value(),
+            oversample_4x: params.oversample_4x.value(),
+            mark_eq_enabled: params.mark_eq_enabled.value(),
+            mark_eq_80: params.mark_eq_80.value(),
+            mark_eq_240: params.mark_eq_240.value(),
+            mark_eq_750: params.mark_eq_750.value(),
+            mark_eq_2200: params.mark_eq_2200.value(),
+            mark_eq_6600: params.mark_eq_6600.value(),
+            cab_enabled: params.cab_enabled.value(),
+            builtin_cab,
+            active_ir_name: active_ir_label.to_string(),
+            custom_ir_path,
+            chug_tamer: params.chug_tamer.value(),
+            room_thump: params.room_thump.value(),
+            doubler_enabled: params.doubler_enabled.value(),
+            doubler_spread_ms: params.doubler_spread_ms.value(),
+            chorus_enabled: params.chorus_enabled.value(),
+            chorus_rate_hz: params.chorus_rate_hz.value(),
+            chorus_depth: params.chorus_depth.value(),
+            chorus_mix: params.chorus_mix.value(),
+            delay_enabled: params.delay_enabled.value(),
+            delay_time_ms: params.delay_time_ms.value(),
+            delay_feedback: params.delay_feedback.value(),
+            delay_mix: params.delay_mix.value(),
+            delay_duck: params.delay_duck.value(),
+            reverb_enabled: params.reverb_enabled.value(),
+            reverb_decay: params.reverb_decay.value(),
+            reverb_tone_hz: params.reverb_tone_hz.value(),
+            reverb_mix: params.reverb_mix.value(),
+            output_db: params.output_db.value(),
+        }
+    }
+
+    pub fn channel_param(&self) -> ChannelParam {
+        match self.channel.as_str() {
+            "acoustic" => ChannelParam::Acoustic,
+            "clean" => ChannelParam::Clean,
+            "lead" => ChannelParam::Lead,
+            _ => ChannelParam::Rhythm,
+        }
+    }
+
+    pub fn boost_mode_param(&self) -> BoostModeParam {
+        match self.boost_mode.as_str() {
+            "grind33" => BoostModeParam::Grind33,
+            "tc_pre" => BoostModeParam::TcPre,
+            _ => BoostModeParam::Od808,
+        }
+    }
+
+    pub fn dual_voice_param(&self) -> DualVoiceParam {
+        match self.dual_amp_voice.as_str() {
+            "recto_modern" => DualVoiceParam::RectoModern,
+            "clean_clarity" => DualVoiceParam::CleanClarity,
+            _ => DualVoiceParam::Grind5150,
+        }
+    }
+
+    pub fn cab_preset_param(&self) -> CabPresetParam {
+        match self.builtin_cab.as_str() {
+            "shadow_dark" => CabPresetParam::ShadowDark,
+            "glass_open" => CabPresetParam::GlassOpen,
+            "acoustic_dread" => CabPresetParam::AcousticDread,
+            _ => CabPresetParam::ObsidianV30,
+        }
+    }
+
+    pub fn apply_to_vst_params(&self, params: &ObsidianParams, setter: &ParamSetter) {
+        let mut p = self.clone();
+        p.clamp_all();
+
+        fn set_p<P: Param>(setter: &ParamSetter, param: &P, val: P::Plain) {
+            setter.begin_set_parameter(param);
+            setter.set_parameter(param, val);
+            setter.end_set_parameter(param);
+        }
+
+        set_p(setter, &params.channel, p.channel_param());
+        set_p(setter, &params.input_db, p.input_db);
+        set_p(setter, &params.gate_thresh_db, p.gate_thresh_db);
+        set_p(setter, &params.gate_release_ms, p.gate_release_ms);
+        set_p(setter, &params.drop_semitones, p.drop_semitones);
+        set_p(setter, &params.drop_mix, p.drop_mix);
+        set_p(setter, &params.wah_enabled, p.wah_enabled);
+        set_p(setter, &params.wah_auto_engage, p.wah_auto_engage);
+        set_p(setter, &params.wah_pos, p.wah_pos);
+        set_p(setter, &params.wah_q, p.wah_q);
+        set_p(setter, &params.boost, p.boost);
+        set_p(setter, &params.boost_mode, p.boost_mode_param());
+        set_p(setter, &params.tight_hz, p.tight_hz);
+        set_p(setter, &params.gain, p.gain);
+        set_p(setter, &params.dual_amp_enabled, p.dual_amp_enabled);
+        set_p(setter, &params.dual_amp_voice, p.dual_voice_param());
+        set_p(setter, &params.dual_amp_blend, p.dual_amp_blend);
+        set_p(setter, &params.bass, p.bass);
+        set_p(setter, &params.mid, p.mid);
+        set_p(setter, &params.treble, p.treble);
+        set_p(setter, &params.depth, p.depth);
+        set_p(setter, &params.presence, p.presence);
+        set_p(setter, &params.oversample_4x, p.oversample_4x);
+        set_p(setter, &params.mark_eq_enabled, p.mark_eq_enabled);
+        set_p(setter, &params.mark_eq_80, p.mark_eq_80);
+        set_p(setter, &params.mark_eq_240, p.mark_eq_240);
+        set_p(setter, &params.mark_eq_750, p.mark_eq_750);
+        set_p(setter, &params.mark_eq_2200, p.mark_eq_2200);
+        set_p(setter, &params.mark_eq_6600, p.mark_eq_6600);
+        set_p(setter, &params.cab_enabled, p.cab_enabled);
+        set_p(setter, &params.builtin_cab, p.cab_preset_param());
+        set_p(setter, &params.chug_tamer, p.chug_tamer);
+        set_p(setter, &params.room_thump, p.room_thump);
+        set_p(setter, &params.doubler_enabled, p.doubler_enabled);
+        set_p(setter, &params.doubler_spread_ms, p.doubler_spread_ms);
+        set_p(setter, &params.chorus_enabled, p.chorus_enabled);
+        set_p(setter, &params.chorus_rate_hz, p.chorus_rate_hz);
+        set_p(setter, &params.chorus_depth, p.chorus_depth);
+        set_p(setter, &params.chorus_mix, p.chorus_mix);
+        set_p(setter, &params.delay_enabled, p.delay_enabled);
+        set_p(setter, &params.delay_time_ms, p.delay_time_ms);
+        set_p(setter, &params.delay_feedback, p.delay_feedback);
+        set_p(setter, &params.delay_mix, p.delay_mix);
+        set_p(setter, &params.delay_duck, p.delay_duck);
+        set_p(setter, &params.reverb_enabled, p.reverb_enabled);
+        set_p(setter, &params.reverb_decay, p.reverb_decay);
+        set_p(setter, &params.reverb_tone_hz, p.reverb_tone_hz);
+        set_p(setter, &params.reverb_mix, p.reverb_mix);
+        set_p(setter, &params.output_db, p.output_db);
+    }
+
+    pub fn to_json_pretty(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self).map_err(|e| format!("JSON serialize error: {e}"))
+    }
+
+    pub fn from_json(txt: &str) -> Result<Self, String> {
+        let mut p: Self =
+            serde_json::from_str(txt).map_err(|e| format!("Invalid Obsidian-7 preset JSON: {e}"))?;
+        p.clamp_all();
+        Ok(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vst_preset_json_roundtrip_and_clamping() {
+        let mut preset = ObsidianPreset::default();
+        preset.name = Some("Nevermore Lead".to_string());
+        preset.channel = "lead".to_string();
+        preset.gain = 0.74;
+        preset.mark_eq_enabled = true;
+        preset.mark_eq_750 = -4.5;
+        preset.delay_enabled = true;
+        preset.delay_time_ms = 410.0;
+
+        let json = preset.to_json_pretty().expect("serialize preset");
+        let parsed = ObsidianPreset::from_json(&json).expect("deserialize preset");
+        assert_eq!(parsed.channel, "lead");
+        assert!((parsed.gain - 0.74).abs() < 1e-6);
+        assert!((parsed.mark_eq_750 + 4.5).abs() < 1e-6);
+        assert_eq!(parsed.delay_enabled, true);
+        assert!((parsed.delay_time_ms - 410.0).abs() < 1e-6);
+    }
+
+    #[cfg(feature = "rack")]
+    #[test]
+    fn vst_preset_and_rack_params_are_bidirectionally_compatible() {
+        use crate::rack::state::RackParams;
+
+        // 1. VST Preset -> RackParams (preserves rack FOH/IEM routing defaults!)
+        let mut vst = ObsidianPreset::default();
+        vst.channel = "lead".to_string();
+        vst.gain = 0.76;
+        vst.mark_eq_enabled = true;
+        vst.mark_eq_2200 = 3.5;
+        vst.builtin_cab = "shadow_dark".to_string();
+        let vst_json = vst.to_json_pretty().unwrap();
+
+        let rack: RackParams = serde_json::from_str(&vst_json).unwrap();
+        assert_eq!(rack.channel, "lead");
+        assert!((rack.gain - 0.76).abs() < 1e-6);
+        assert!(rack.mark_eq_enabled);
+        assert!((rack.mark_eq_2200 - 3.5).abs() < 1e-6);
+        assert_eq!(rack.builtin_cab, "shadow_dark");
+        assert!(!rack.foh_room_thump);
+        assert!(rack.iem_room_thump);
+
+        // 2. RackParams -> VST Preset
+        let rack_json = serde_json::to_string_pretty(&rack).unwrap();
+        let back = ObsidianPreset::from_json(&rack_json).unwrap();
+        assert_eq!(back.channel, "lead");
+        assert!((back.gain - 0.76).abs() < 1e-6);
+        assert_eq!(back.builtin_cab, "shadow_dark");
+    }
+}
