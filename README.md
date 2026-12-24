@@ -47,3 +47,12 @@ rm -rf ~/Library/Audio/Plug-Ins/VST3/Obsidian-7.vst3 ~/Library/Audio/Plug-Ins/CL
 cp -R target/bundled/Obsidian-7.vst3 ~/Library/Audio/Plug-Ins/VST3/
 cp -R target/bundled/Obsidian-7.clap ~/Library/Audio/Plug-Ins/CLAP/
 ```
+
+## Standalone Rack + Android PWA (macOS & Raspberry Pi 5)
+
+```bash
+# Build & run standalone 4-out FOH/IEM rack server + embedded Android PWA
+cargo run --release --features rack --bin obsidian-rack -- --port 8080
+```
+
+Open the printed LAN URL (`http://<ip>:8080`) in **Android Chrome → Menu → Add to Home screen** for a full-screen offline rack controller with live meters, Mark V 5-band vertical touch faders, `.wav` cab IR upload, user presets, and independent FOH (`MIX CUT`) / IEM (`ROOM THUMP`) outputs.

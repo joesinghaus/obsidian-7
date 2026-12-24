@@ -13,6 +13,15 @@ description = "3-channel 7-string metal guitar amplifier plugin inspired by tigh
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[[bin]]
+name = "obsidian-rack"
+path = "src/bin/obsidian_rack.rs"
+required-features = ["rack"]
+
+[features]
+default = []
+rack = ["dep:axum", "dep:tokio", "dep:serde", "dep:serde_json", "dep:cpal", "dep:midir"]
+
 [dependencies]
 nice-plug = "0.4"
 nice-plug-egui = "0.6"
@@ -22,6 +31,14 @@ hound = "3.5"
 rtrb = "0.4"
 rfd = "0.17"
 atomic_float = "1"
+
+# Optional standalone headless rack & Android PWA server dependencies
+axum = { version = "0.8", features = ["ws", "multipart"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"], optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+cpal = { version = "0.15", optional = true }
+midir = { version = "0.10", optional = true }
 
 [profile.release]
 lto = "thin"

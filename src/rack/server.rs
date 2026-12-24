@@ -1,0 +1,274 @@
+//! Embedded Axum HTTP + WebSocket server serving the offline-ready Android PWA
+//! and handling real-time parameter updates, presets, and `.wav` cab IR uploads.
+
+use crate::dsp::cab::BuiltinCab;
+use crate::rack::state::{RackParams, RackShared, ServerEvent};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Multipart, State};
+use axum::http::{StatusCode, header};
+use axum::response::{Html, IntoResponse, Json, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use serde::Deserialize;
+use std::sync::Arc;
+use std::time::Duration;
+
+const INDEX_HTML: &str = include_str!("pwa/index.html");
+
+const MANIFEST_JSON: &str = r##"{
+  "name": "Obsidian-7 Rack",
+  "short_name": "Obsidian-7",
+  "description": "7-String Metal Amplifier & Live IEM Rack Controller",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f1116",
+  "theme_color": "#0f1116",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}"##;
+
+const SERVICE_WORKER_JS: &str = r#"
+const CACHE = 'obsidian7-pwa-v1';
+const ASSETS = ['/', '/manifest.json', '/icon.svg'];
+self.addEventListener('install', e => {
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', e => {
+  e.waitUntil(self.clients.claim());
+});
+self.addEventListener('fetch', e => {
+  if (e.request.method !== 'GET' || e.request.url.includes('/api/') || e.request.url.includes('/ws')) return;
+  e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
+});
+"#;
+
+const ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
+  <rect width="192" height="192" rx="38" fill="#0f1116"/>
+  <rect x="10" y="10" width="172" height="172" rx="30" fill="#171a22" stroke="#e63946" stroke-width="6"/>
+  <text x="96" y="114" text-anchor="middle" font-family="system-ui,sans-serif" font-size="76" font-weight="900" fill="#f1f5f9">O7</text>
+  <rect x="44" y="138" width="104" height="8" rx="4" fill="#e63946"/>
+</svg>"##;
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+enum ClientCommand {
+    /// Merge a partial JSON object of parameter updates into `RackParams`.
+    Patch { values: serde_json::Value },
+    SelectChannel { channel: String },
+    SelectCab { cab: String },
+    MarkEqPreset { preset: String },
+    SavePreset { name: String },
+    LoadPreset { name: String },
+    DeletePreset { name: String },
+}
+
+pub fn build_router(shared: Arc<RackShared>) -> Router {
+    Router::new()
+        .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route("/manifest.json", get(serve_manifest))
+        .route("/sw.js", get(serve_sw))
+        .route("/icon.svg", get(serve_icon))
+        .route("/api/state", get(api_get_state))
+        .route("/api/ir", post(api_upload_ir))
+        .route("/ws", get(ws_upgrade))
+        .layer(DefaultBodyLimit::max(8 * 1024 * 1024)) // Up to 8 MB .wav IR upload
+        .with_state(shared)
+}
+
+async fn serve_manifest() -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/manifest+json")],
+        MANIFEST_JSON,
+    )
+        .into_response()
+}
+
+async fn serve_sw() -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/javascript")],
+        SERVICE_WORKER_JS,
+    )
+        .into_response()
+}
+
+async fn serve_icon() -> Response {
+    ([(header::CONTENT_TYPE, "image/svg+xml")], ICON_SVG).into_response()
+}
+
+async fn api_get_state(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
+    let params = shared.params.read().map(|p| p.clone()).unwrap_or_default();
+    let presets: Vec<String> = shared
+        .presets
+        .read()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    let telemetry = shared.telemetry_snapshot();
+    Json(serde_json::json!({
+        "params": params,
+        "presets": presets,
+        "telemetry": telemetry,
+    }))
+}
+
+async fn api_upload_ir(
+    State(shared): State<Arc<RackShared>>,
+    mut multipart: Multipart,
+) -> impl IntoResponse {
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let fname = field
+            .file_name()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "custom.wav".to_string());
+        if let Ok(bytes) = field.bytes().await {
+            match shared.load_custom_ir_bytes(&fname, &bytes) {
+                Ok(label) => {
+                    shared.broadcast_notice("ok", format!("Loaded custom IR: {label}"));
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({ "ok": true, "name": label })),
+                    );
+                }
+                Err(err) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "ok": false, "error": err })),
+                    );
+                }
+            }
+        }
+    }
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "ok": false, "error": "No .wav file received" })),
+    )
+}
+
+async fn ws_upgrade(
+    ws: WebSocketUpgrade,
+    State(shared): State<Arc<RackShared>>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_ws(socket, shared))
+}
+
+async fn handle_ws(mut socket: WebSocket, shared: Arc<RackShared>) {
+    // 1. Send immediate initial state snapshot
+    let init_params = shared.params.read().map(|p| p.clone()).unwrap_or_default();
+    let init_presets: Vec<String> = shared
+        .presets
+        .read()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    if let Ok(txt) = serde_json::to_string(&ServerEvent::State {
+        params: init_params,
+        presets: init_presets,
+    }) {
+        if socket.send(Message::Text(txt.into())).await.is_err() {
+            return;
+        }
+    }
+
+    let mut rx = shared.ws_tx.subscribe();
+    let mut ticker = tokio::time::interval(Duration::from_millis(45)); // ~22 Hz smooth meters
+
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                let snap = shared.telemetry_snapshot();
+                if let Ok(txt) = serde_json::to_string(&ServerEvent::Telemetry(snap)) {
+                    if socket.send(Message::Text(txt.into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            Ok(broadcast_msg) = rx.recv() => {
+                if socket.send(Message::Text(broadcast_msg.into())).await.is_err() {
+                    break;
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Text(txt))) => {
+                        if let Ok(cmd) = serde_json::from_str::<ClientCommand>(&txt) {
+                            apply_client_command(&shared, cmd);
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
+    match cmd {
+        ClientCommand::Patch { values } => {
+            if let Ok(mut guard) = shared.params.write() {
+                if let Ok(mut current_val) = serde_json::to_value(&*guard) {
+                    if let (Some(dst), Some(src)) =
+                        (current_val.as_object_mut(), values.as_object())
+                    {
+                        for (k, v) in src {
+                            dst.insert(k.clone(), v.clone());
+                        }
+                    }
+                    if let Ok(mut updated) = serde_json::from_value::<RackParams>(current_val) {
+                        updated.clamp_all();
+                        *guard = updated;
+                    }
+                }
+            }
+            shared.broadcast_state();
+        }
+        ClientCommand::SelectChannel { channel } => {
+            let cab_swap = shared
+                .params
+                .write()
+                .ok()
+                .and_then(|mut p| p.apply_channel_defaults(&channel));
+            if let Some(cab) = cab_swap {
+                shared.load_builtin_cab(cab);
+            }
+            shared.broadcast_state();
+        }
+        ClientCommand::SelectCab { cab } => {
+            let builtin = match cab.as_str() {
+                "shadow_dark" => BuiltinCab::ShadowDark,
+                "glass_open" => BuiltinCab::GlassOpen,
+                "acoustic_dread" => BuiltinCab::AcousticDread,
+                _ => BuiltinCab::ObsidianV30,
+            };
+            if let Ok(mut p) = shared.params.write() {
+                p.builtin_cab = cab;
+                p.active_ir_name = builtin.name().to_string();
+            }
+            shared.load_builtin_cab(builtin);
+            shared.broadcast_state();
+        }
+        ClientCommand::MarkEqPreset { preset } => {
+            if let Ok(mut p) = shared.params.write() {
+                p.apply_mark_eq_preset(&preset);
+            }
+            shared.broadcast_state();
+        }
+        ClientCommand::SavePreset { name } => match shared.save_user_preset(&name) {
+            Ok(()) => shared.broadcast_notice("ok", format!("Saved preset '{name}'")),
+            Err(e) => shared.broadcast_notice("err", e),
+        },
+        ClientCommand::LoadPreset { name } => match shared.load_user_preset(&name) {
+            Ok(()) => shared.broadcast_notice("ok", format!("Loaded '{name}'")),
+            Err(e) => shared.broadcast_notice("err", e),
+        },
+        ClientCommand::DeletePreset { name } => match shared.delete_user_preset(&name) {
+            Ok(()) => shared.broadcast_notice("ok", format!("Deleted '{name}'")),
+            Err(e) => shared.broadcast_notice("err", e),
+        },
+    }
+}

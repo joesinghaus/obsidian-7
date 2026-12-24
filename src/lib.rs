@@ -14,6 +14,8 @@
 pub mod dsp;
 pub mod editor;
 pub mod params;
+#[cfg(feature = "rack")]
+pub mod rack;
 
 use crate::dsp::amp::{AmpChannel, AmpControl, MetalAmp};
 use crate::dsp::cab::{BuiltinCab, CabConvolver, load_wav_ir, synthesize_builtin_ir};

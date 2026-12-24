@@ -1,0 +1,769 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f1116" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <title>Obsidian-7 Rack</title>
+  <style>
+    :root {
+      --bg: #0f1116;
+      --card: #171a22;
+      --card2: #11141b;
+      --border: #2a3040;
+      --text: #eef2f8;
+      --muted: #8b95ab;
+      --accent: #e63946;
+      --ch-ac: #dab26c;
+      --ch-cl: #4ecdc4;
+      --ch-rh: #e63946;
+      --ch-ld: #f4a261;
+      --eq: #f4b84c;
+      --fx: #56c4e8;
+      --ok: #4cd982;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overscroll-behavior: none;
+    }
+    .accent-bar { height: 3px; background: var(--accent); transition: background 0.2s; }
+    .app-shell { max-width: 680px; margin: 0 auto; padding-bottom: 74px; }
+
+    /* Sticky Top Header + Channel Pads */
+    .topbar {
+      position: sticky; top: 0; z-index: 20;
+      background: rgba(15, 17, 22, 0.96); backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border); padding: 10px 12px 10px;
+    }
+    .top-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .brand { display: flex; align-items: center; gap: 8px; }
+    .brand h1 { margin: 0; font-size: 18px; letter-spacing: 0.06em; font-weight: 900; }
+    .conn-dot { width: 9px; height: 9px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 8px #ef4444; }
+    .conn-dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+    .mini-stats { display: flex; align-items: center; gap: 10px; font-size: 11px; color: var(--muted); }
+    .meter-wrap { display: flex; align-items: center; gap: 4px; }
+    .meter-bar { width: 42px; height: 7px; background: #0a0c10; border-radius: 3px; overflow: hidden; border: 1px solid #232836; }
+    .meter-fill { height: 100%; width: 0%; background: var(--ok); transition: width 0.04s linear; }
+    .meter-fill.hot { background: #ef4444; }
+
+    .ch-grid { display: grid; grid-template-columns: repeat(4, 1fr) auto; gap: 6px; margin-top: 9px; }
+    .ch-btn {
+      padding: 9px 4px; border-radius: 7px; border: 1px solid var(--border);
+      background: var(--card); color: var(--muted); font-size: 11px; font-weight: 800;
+      letter-spacing: 0.04em; cursor: pointer; text-align: center; transition: all 0.12s;
+    }
+    .ch-btn.active { color: #0f1116; border-color: transparent; }
+    .ch-btn[data-ch="acoustic"].active { background: var(--ch-ac); }
+    .ch-btn[data-ch="clean"].active { background: var(--ch-cl); }
+    .ch-btn[data-ch="rhythm"].active { background: var(--ch-rh); color: #fff; }
+    .ch-btn[data-ch="lead"].active { background: var(--ch-ld); }
+    .auto-btn {
+      padding: 0 9px; border-radius: 7px; border: 1px solid var(--border);
+      background: var(--card); color: var(--muted); font-size: 10px; font-weight: 800; cursor: pointer;
+    }
+    .auto-btn.on { background: #2c354b; color: #dbeafe; border-color: #60a5fa; }
+
+    /* Content Cards */
+    .page { display: none; padding: 10px 12px; gap: 10px; flex-direction: column; }
+    .page.active { display: flex; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+    }
+    .card-hd {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-bottom: 10px;
+    }
+    .card-title {
+      display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 800;
+      letter-spacing: 0.07em; color: #b7c2d6; text-transform: uppercase;
+    }
+    .card-pip { width: 4px; height: 12px; border-radius: 2px; background: var(--accent); }
+
+    /* Pills & Toggles */
+    .pill-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .pill {
+      padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--card2); color: var(--muted); font-size: 11px; font-weight: 700; cursor: pointer;
+    }
+    .pill.on { background: var(--accent); color: #0f1116; border-color: var(--accent); }
+    .pill.on.dark-text { color: #0f1116; }
+    .pill.on.light-text { color: #ffffff; }
+    .pill.eq-on { background: var(--eq); color: #0f1116; border-color: var(--eq); }
+    .pill.fx-on { background: var(--fx); color: #0f1116; border-color: var(--fx); }
+    .pill.ok-on { background: var(--ok); color: #0f1116; border-color: var(--ok); }
+    .pill.warn-on { background: #f59148; color: #0f1116; border-color: #f59148; }
+    .pill.mute-on { background: #ef4444; color: #fff; border-color: #ef4444; }
+
+    /* Touch-Friendly Sliders */
+    .slider-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+    .slider-grid.one-col { grid-template-columns: 1fr; }
+    .ctrl { display: flex; flex-direction: column; gap: 5px; }
+    .ctrl-top { display: flex; justify-content: space-between; align-items: baseline; font-size: 11px; }
+    .ctrl-lbl { font-weight: 700; color: #c7d0e2; }
+    .ctrl-val { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; color: var(--muted); }
+    input[type="range"] {
+      -webkit-appearance: none; appearance: none; width: 100%; height: 28px;
+      background: transparent; margin: 0; touch-action: pan-y;
+    }
+    input[type="range"]::-webkit-slider-runnable-track {
+      height: 6px; border-radius: 3px; background: #0c0e14; border: 1px solid #282f40;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none; width: 22px; height: 22px; border-radius: 50%;
+      background: #e2e8f0; border: 2px solid var(--accent); margin-top: -9px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.6);
+    }
+
+    /* Mesa Mark V 5-Band Vertical Graphic EQ */
+    .geq-wrap {
+      display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px;
+      padding: 8px 4px 2px; background: var(--card2); border-radius: 8px;
+      border: 1px solid #242a38;
+    }
+    .geq-col { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+    .geq-track {
+      position: relative; width: 34px; height: 150px; border-radius: 6px;
+      background: #0a0c11; border: 1px solid #252b3a; touch-action: none; cursor: ns-resize;
+    }
+    .geq-zero {
+      position: absolute; left: 4px; right: 4px; top: 50%; height: 1px; background: #485268;
+    }
+    .geq-fill {
+      position: absolute; left: 13px; width: 6px; background: var(--eq); border-radius: 3px;
+    }
+    .geq-cap {
+      position: absolute; left: 5px; right: 5px; height: 14px; border-radius: 3px;
+      background: #333a4c; border: 1px solid #7c88a3; transform: translateY(-50%);
+      display: flex; align-items: center; justify-content: center;
+    }
+    .geq-cap::after { content: ""; width: 14px; height: 2px; background: #f8fafc; border-radius: 1px; }
+    .geq-hz { font-size: 11px; font-weight: 800; color: #d1d9e8; }
+    .geq-db { font-size: 10px; font-family: ui-monospace, monospace; color: var(--eq); }
+
+    /* Live GR bar */
+    .gr-bar { height: 10px; background: #0a0c11; border-radius: 4px; overflow: hidden; border: 1px solid #242a38; margin-top: 6px; }
+    .gr-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.05s linear; }
+
+    /* Presets & IR upload */
+    .preset-row { display: flex; gap: 6px; margin-bottom: 8px; }
+    .text-in {
+      flex: 1; background: var(--card2); border: 1px solid var(--border); color: var(--text);
+      border-radius: 6px; padding: 8px 10px; font-size: 13px;
+    }
+    .preset-item {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 10px; border-radius: 6px; background: var(--card2);
+      border: 1px solid #242a38; margin-top: 6px; font-size: 13px;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%);
+      background: #1f2937; color: #f8fafc; border: 1px solid #475569;
+      padding: 8px 14px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 40;
+    }
+    .toast.show { opacity: 1; }
+
+    /* Bottom Native-Style Android Tab Bar */
+    .tabbar {
+      position: fixed; bottom: 0; left: 0; right: 0; z-index: 30;
+      background: #12151c; border-top: 1px solid var(--border);
+      display: grid; grid-template-columns: repeat(4, 1fr);
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    .tab-btn {
+      padding: 11px 4px 12px; border: none; background: transparent;
+      color: var(--muted); font-size: 11px; font-weight: 800; letter-spacing: 0.05em;
+      cursor: pointer; border-top: 2px solid transparent;
+    }
+    .tab-btn.active { color: var(--text); border-top-color: var(--accent); background: rgba(255,255,255,0.03); }
+  </style>
+</head>
+<body>
+  <div class="accent-bar" id="accent-bar"></div>
+  <div class="app-shell">
+    <!-- STICKY TOP BAR -->
+    <div class="topbar">
+      <div class="top-row">
+        <div class="brand">
+          <div class="conn-dot" id="conn-dot"></div>
+          <h1>OBSIDIAN-7</h1>
+        </div>
+        <div class="mini-stats">
+          <div class="meter-wrap"><span>IN</span><div class="meter-bar"><div class="meter-fill" id="m-in"></div></div></div>
+          <div class="meter-wrap"><span>OUT</span><div class="meter-bar"><div class="meter-fill" id="m-out"></div></div></div>
+          <span id="cpu-txt" style="font-family:monospace;font-variant-numeric:tabular-nums;min-width:62px;text-align:right;">DSP --%</span>
+        </div>
+      </div>
+
+      <div class="ch-grid">
+        <button class="ch-btn" data-ch="acoustic" onclick="selectChannel('acoustic')">ACOUSTIC</button>
+        <button class="ch-btn" data-ch="clean" onclick="selectChannel('clean')">CLEAN</button>
+        <button class="ch-btn active" data-ch="rhythm" onclick="selectChannel('rhythm')">RHYTHM</button>
+        <button class="ch-btn" data-ch="lead" onclick="selectChannel('lead')">LEAD</button>
+        <button class="auto-btn on" id="btn-auto-eq" onclick="toggleBool('auto_eq')">AUTO</button>
+      </div>
+    </div>
+
+    <!-- TAB 1: AMP & DUAL POWER -->
+    <section class="page active" id="page-amp">
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip"></span>Input &amp; Preamp</div>
+          <div class="pill-row">
+            <button class="pill" id="btn-boost" onclick="toggleBool('boost')">BOOST</button>
+            <button class="pill" data-bm="od808" onclick="patch({boost_mode:'od808'})">808</button>
+            <button class="pill" data-bm="grind33" onclick="patch({boost_mode:'grind33'})">33</button>
+            <button class="pill" data-bm="tc_pre" onclick="patch({boost_mode:'tc_pre'})">TC</button>
+          </div>
+        </div>
+        <div class="slider-grid">
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">GAIN</span><span class="ctrl-val" id="v-gain">5.8</span></div><input type="range" id="s-gain" min="0" max="1" step="0.01" oninput="setNum('gain', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">TIGHT HPF</span><span class="ctrl-val" id="v-tight_hz">195 Hz</span></div><input type="range" id="s-tight_hz" min="60" max="350" step="1" oninput="setNum('tight_hz', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">INPUT</span><span class="ctrl-val" id="v-input_db">0.0 dB</span></div><input type="range" id="s-input_db" min="-18" max="18" step="0.5" oninput="setNum('input_db', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">DI GATE <span id="gate-led" style="color:#4cd982;">●</span></span><span class="ctrl-val" id="v-gate_thresh_db">-56 dB</span></div><input type="range" id="s-gate_thresh_db" min="-80" max="-20" step="0.5" oninput="setNum('gate_thresh_db', this.value)" /></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip"></span>Tone Stack &amp; Power</div>
+          <button class="pill" id="btn-os4x" onclick="toggleBool('oversample_4x')">4x OS</button>
+        </div>
+        <div class="slider-grid">
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">BASS</span><span class="ctrl-val" id="v-bass">5.4</span></div><input type="range" id="s-bass" min="0" max="1" step="0.01" oninput="setNum('bass', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">MID</span><span class="ctrl-val" id="v-mid">5.6</span></div><input type="range" id="s-mid" min="0" max="1" step="0.01" oninput="setNum('mid', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">TREBLE</span><span class="ctrl-val" id="v-treble">5.6</span></div><input type="range" id="s-treble" min="0" max="1" step="0.01" oninput="setNum('treble', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">DEPTH</span><span class="ctrl-val" id="v-depth">5.8</span></div><input type="range" id="s-depth" min="0" max="1" step="0.01" oninput="setNum('depth', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">PRESENCE</span><span class="ctrl-val" id="v-presence">5.4</span></div><input type="range" id="s-presence" min="0" max="1" step="0.01" oninput="setNum('presence', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">MASTER</span><span class="ctrl-val" id="v-output_db">0.0 dB</span></div><input type="range" id="s-output_db" min="-24" max="12" step="0.5" oninput="setNum('output_db', this.value)" /></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:#f59e56"></span>Parallel Dual Amp</div>
+          <button class="pill" id="btn-dual" onclick="toggleBool('dual_amp_enabled')">OFF</button>
+        </div>
+        <div class="pill-row" style="margin-bottom:10px;">
+          <button class="pill" data-dv="grind_5150" onclick="patch({dual_amp_voice:'grind_5150'})">5150 Grind</button>
+          <button class="pill" data-dv="recto_modern" onclick="patch({dual_amp_voice:'recto_modern'})">Recto Wall</button>
+          <button class="pill" data-dv="clean_clarity" onclick="patch({dual_amp_voice:'clean_clarity'})">Clean Blend</button>
+        </div>
+        <div class="ctrl">
+          <div class="ctrl-top"><span class="ctrl-lbl">AMP B BLEND</span><span class="ctrl-val" id="v-dual_amp_blend">35%</span></div>
+          <input type="range" id="s-dual_amp_blend" min="0" max="1" step="0.01" oninput="setNum('dual_amp_blend', this.value)" />
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: MARK V 5-BAND EQ & CAB IR -->
+    <section class="page" id="page-eq">
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:var(--eq)"></span>Mark V 5-Band Graphic EQ</div>
+          <button class="pill" id="btn-geq" onclick="toggleBool('mark_eq_enabled')">EQ OFF</button>
+        </div>
+        <div class="pill-row" style="margin-bottom:10px;">
+          <button class="pill" onclick="send({cmd:'mark_eq_preset',preset:'flat'})">FLAT</button>
+          <button class="pill" onclick="send({cmd:'mark_eq_preset',preset:'v_scoop'})">V-SCOOP</button>
+          <button class="pill" onclick="send({cmd:'mark_eq_preset',preset:'loomis'})">LOOMIS</button>
+          <button class="pill" onclick="send({cmd:'mark_eq_preset',preset:'lead'})">LEAD</button>
+        </div>
+        <div class="geq-wrap" id="geq-wrap">
+          <div class="geq-col"><div class="geq-track" data-k="mark_eq_80"><div class="geq-zero"></div><div class="geq-fill"></div><div class="geq-cap"></div></div><span class="geq-hz">80</span><span class="geq-db" id="db-mark_eq_80">0.0</span></div>
+          <div class="geq-col"><div class="geq-track" data-k="mark_eq_240"><div class="geq-zero"></div><div class="geq-fill"></div><div class="geq-cap"></div></div><span class="geq-hz">240</span><span class="geq-db" id="db-mark_eq_240">0.0</span></div>
+          <div class="geq-col"><div class="geq-track" data-k="mark_eq_750"><div class="geq-zero"></div><div class="geq-fill"></div><div class="geq-cap"></div></div><span class="geq-hz">750</span><span class="geq-db" id="db-mark_eq_750">0.0</span></div>
+          <div class="geq-col"><div class="geq-track" data-k="mark_eq_2200"><div class="geq-zero"></div><div class="geq-fill"></div><div class="geq-cap"></div></div><span class="geq-hz">2.2k</span><span class="geq-db" id="db-mark_eq_2200">0.0</span></div>
+          <div class="geq-col"><div class="geq-track" data-k="mark_eq_6600"><div class="geq-zero"></div><div class="geq-fill"></div><div class="geq-cap"></div></div><span class="geq-hz">6.6k</span><span class="geq-db" id="db-mark_eq_6600">0.0</span></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip"></span>Cabinet IR Convolver</div>
+          <button class="pill" id="btn-cab" onclick="toggleBool('cab_enabled')">CAB ON</button>
+        </div>
+        <div class="pill-row" style="margin-bottom:10px;">
+          <button class="pill" data-cab="obsidian_v30" onclick="send({cmd:'select_cab',cab:'obsidian_v30'})">4x12 V30</button>
+          <button class="pill" data-cab="shadow_dark" onclick="send({cmd:'select_cab',cab:'shadow_dark'})">4x12 Dark</button>
+          <button class="pill" data-cab="glass_open" onclick="send({cmd:'select_cab',cab:'glass_open'})">2x12 Clean</button>
+          <button class="pill" data-cab="acoustic_dread" onclick="send({cmd:'select_cab',cab:'acoustic_dread'})">Acoustic</button>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;background:var(--card2);border-radius:6px;border:1px solid #242a38;">
+          <span style="font-size:12px;color:#d1d9e8;">Active: <strong id="ir-name">Obsidian 4x12 V30</strong></span>
+          <label class="pill" style="cursor:pointer;">Upload .WAV<input type="file" accept=".wav,audio/wav" style="display:none" onchange="uploadIr(this)" /></label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip"></span>Chug Tamer (170 Hz)</div>
+          <span id="chug-gr-txt" style="font-family:monospace;font-size:12px;color:var(--accent);">GR -0.0 dB</span>
+        </div>
+        <div class="ctrl">
+          <div class="ctrl-top"><span class="ctrl-lbl">PALM-MUTE CLAMP</span><span class="ctrl-val" id="v-chug_tamer">50%</span></div>
+          <input type="range" id="s-chug_tamer" min="0" max="1" step="0.01" oninput="setNum('chug_tamer', this.value)" />
+        </div>
+        <div class="gr-bar"><div class="gr-fill" id="chug-gr-bar"></div></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: PEDALS & STEREO FX -->
+    <section class="page" id="page-fx">
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:#e16cff"></span>Drop-Tune Pitch (Pre-Amp)</div>
+          <span class="ctrl-val" id="v-drop_semitones">OFF</span>
+        </div>
+        <div class="pill-row" style="margin-bottom:10px;">
+          <button class="pill" data-dt="0" onclick="patch({drop_semitones:0})">OFF</button>
+          <button class="pill" data-dt="-1" onclick="patch({drop_semitones:-1})">-1 st</button>
+          <button class="pill" data-dt="-2" onclick="patch({drop_semitones:-2})">-2 (Drop A)</button>
+          <button class="pill" data-dt="-5" onclick="patch({drop_semitones:-5})">-5 st</button>
+          <button class="pill" data-dt="-12" onclick="patch({drop_semitones:-12})">-12 Oct</button>
+        </div>
+        <div class="slider-grid">
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">SHIFT</span></div><input type="range" id="s-drop_semitones" min="-12" max="12" step="1" oninput="setInt('drop_semitones', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">MIX</span><span class="ctrl-val" id="v-drop_mix">100%</span></div><input type="range" id="s-drop_mix" min="0" max="1" step="0.01" oninput="setNum('drop_mix', this.value)" /></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:#ffc648"></span>Auto-Engage Wah <span id="wah-led" style="color:#475569;margin-left:4px;">●</span></div>
+          <div class="pill-row">
+            <button class="pill" id="btn-wah" onclick="toggleBool('wah_enabled')">MANUAL</button>
+            <button class="pill" id="btn-wah-auto" onclick="toggleBool('wah_auto_engage')">AUTO</button>
+          </div>
+        </div>
+        <div class="slider-grid">
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">PEDAL (CC 4/11/27)</span><span class="ctrl-val" id="v-wah_pos">0%</span></div><input type="range" id="s-wah_pos" min="0" max="1" step="0.01" oninput="setNum('wah_pos', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">Q PEAK</span><span class="ctrl-val" id="v-wah_q">5.0</span></div><input type="range" id="s-wah_q" min="0" max="1" step="0.01" oninput="setNum('wah_q', this.value)" /></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:#b078ff"></span>Live Stereo Doubler</div>
+          <button class="pill" id="btn-doubler" onclick="toggleBool('doubler_enabled')">OFF</button>
+        </div>
+        <div class="ctrl">
+          <div class="ctrl-top"><span class="ctrl-lbl">STEREO SPREAD</span><span class="ctrl-val" id="v-doubler_spread_ms">15.0 ms</span></div>
+          <input type="range" id="s-doubler_spread_ms" min="6" max="28" step="0.5" oninput="setNum('doubler_spread_ms', this.value)" />
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:#48e0b9"></span>Analog BBD Chorus</div>
+          <button class="pill" id="btn-chorus" onclick="toggleBool('chorus_enabled')">OFF</button>
+        </div>
+        <div class="slider-grid">
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">RATE</span><span class="ctrl-val" id="v-chorus_rate_hz">0.65 Hz</span></div><input type="range" id="s-chorus_rate_hz" min="0.15" max="4" step="0.05" oninput="setNum('chorus_rate_hz', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">DEPTH</span><span class="ctrl-val" id="v-chorus_depth">55%</span></div><input type="range" id="s-chorus_depth" min="0" max="1" step="0.01" oninput="setNum('chorus_depth', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">MIX</span><span class="ctrl-val" id="v-chorus_mix">42%</span></div><input type="range" id="s-chorus_mix" min="0" max="1" step="0.01" oninput="setNum('chorus_mix', this.value)" /></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:var(--fx)"></span>Ducking Tape Delay (Trails)</div>
+          <button class="pill" id="btn-delay" onclick="toggleBool('delay_enabled')">OFF</button>
+        </div>
+        <div class="slider-grid">
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">TIME</span><span class="ctrl-val" id="v-delay_time_ms">380 ms</span></div><input type="range" id="s-delay_time_ms" min="80" max="900" step="5" oninput="setNum('delay_time_ms', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">FEEDBACK</span><span class="ctrl-val" id="v-delay_feedback">38%</span></div><input type="range" id="s-delay_feedback" min="0" max="0.75" step="0.01" oninput="setNum('delay_feedback', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">MIX</span><span class="ctrl-val" id="v-delay_mix">30%</span></div><input type="range" id="s-delay_mix" min="0" max="0.65" step="0.01" oninput="setNum('delay_mix', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">DUCKING</span><span class="ctrl-val" id="v-delay_duck">65%</span></div><input type="range" id="s-delay_duck" min="0" max="1" step="0.01" oninput="setNum('delay_duck', this.value)" /></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:#8aa8ff"></span>Dattorro Studio Reverb (Trails)</div>
+          <button class="pill" id="btn-reverb" onclick="toggleBool('reverb_enabled')">OFF</button>
+        </div>
+        <div class="slider-grid">
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">DECAY</span><span class="ctrl-val" id="v-reverb_decay">62%</span></div><input type="range" id="s-reverb_decay" min="0.2" max="0.9" step="0.01" oninput="setNum('reverb_decay', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">TONE</span><span class="ctrl-val" id="v-reverb_tone_hz">4200 Hz</span></div><input type="range" id="s-reverb_tone_hz" min="1500" max="8000" step="100" oninput="setNum('reverb_tone_hz', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">MIX</span><span class="ctrl-val" id="v-reverb_mix">24%</span></div><input type="range" id="s-reverb_mix" min="0" max="0.6" step="0.01" oninput="setNum('reverb_mix', this.value)" /></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: 4-OUT FOH / IEM ROUTING & PRESETS -->
+    <section class="page" id="page-io">
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:#f59148"></span>FOH Outs 1–2 (XLR 1 &amp; 2)</div>
+          <div class="pill-row">
+            <button class="pill" id="btn-foh-thump" onclick="toggleBool('foh_room_thump')">MIX CUT</button>
+            <button class="pill" id="btn-foh-mute" onclick="toggleBool('foh_mute')">MUTE</button>
+          </div>
+        </div>
+        <div class="ctrl">
+          <div class="ctrl-top"><span class="ctrl-lbl">FOH TRIM</span><span class="ctrl-val" id="v-foh_trim_db">0.0 dB</span></div>
+          <input type="range" id="s-foh_trim_db" min="-24" max="12" step="0.5" oninput="setNum('foh_trim_db', this.value)" />
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:var(--ok)"></span>Band IEM Outs 3–4 (XLR 3 &amp; 4)</div>
+          <div class="pill-row">
+            <button class="pill" id="btn-iem-thump" onclick="toggleBool('iem_room_thump')">ROOM THUMP</button>
+            <button class="pill" id="btn-iem-mute" onclick="toggleBool('iem_mute')">MUTE</button>
+          </div>
+        </div>
+        <div class="ctrl">
+          <div class="ctrl-top"><span class="ctrl-lbl">IEM TRIM</span><span class="ctrl-val" id="v-iem_trim_db">0.0 dB</span></div>
+          <input type="range" id="s-iem_trim_db" min="-24" max="12" step="0.5" oninput="setNum('iem_trim_db', this.value)" />
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip"></span>User Presets (Persisted on Rack)</div>
+        </div>
+        <div class="preset-row">
+          <input class="text-in" id="preset-name" placeholder="New preset name..." />
+          <button class="pill ok-on" onclick="savePreset()">SAVE</button>
+        </div>
+        <div id="preset-list"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:var(--fx)"></span>Hardware &amp; Test Riff</div>
+          <button class="pill" id="btn-demo" onclick="toggleBool('demo_loop')">DEMO RIFF</button>
+        </div>
+        <div style="font-size:12px;color:var(--muted);line-height:1.6;">
+          <div>Audio: <strong id="hw-audio" style="color:var(--text);">--</strong></div>
+          <div>MIDI: <strong id="hw-midi" style="color:var(--text);">--</strong></div>
+          <div style="margin-top:6px;">FCB1010: <code>PC 0–3</code> Channels • <code>CC 4/11/27</code> Wah • <code>CC 7</code> Swell • <code>CC 20–26</code> FX</div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <!-- BOTTOM NAVIGATION -->
+  <nav class="tabbar">
+    <button class="tab-btn active" data-tab="amp" onclick="switchTab('amp')">AMP</button>
+    <button class="tab-btn" data-tab="eq" onclick="switchTab('eq')">EQ &amp; CAB</button>
+    <button class="tab-btn" data-tab="fx" onclick="switchTab('fx')">FX</button>
+    <button class="tab-btn" data-tab="io" onclick="switchTab('io')">I/O &amp; RIG</button>
+  </nav>
+
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+
+    let state = {};
+    let presets = [];
+    let ws = null;
+
+    const ACCENTS = {
+      acoustic: '#dab26c',
+      clean: '#4ecdc4',
+      rhythm: '#e63946',
+      lead: '#f4a261'
+    };
+
+    function connectWs() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${location.host}/ws`);
+      ws.onopen = () => document.getElementById('conn-dot').classList.add('ok');
+      ws.onclose = () => {
+        document.getElementById('conn-dot').classList.remove('ok');
+        setTimeout(connectWs, 1200);
+      };
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'state') {
+          state = msg.params;
+          presets = msg.presets || [];
+          renderState();
+        } else if (msg.type === 'telemetry') {
+          renderTelemetry(msg);
+        } else if (msg.type === 'notice') {
+          showToast(msg.message);
+        }
+      };
+    }
+
+    function send(obj) {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+    }
+
+    function patch(values) {
+      Object.assign(state, values);
+      renderState();
+      send({ cmd: 'patch', values });
+    }
+
+    function setNum(k, v) { patch({ [k]: parseFloat(v) }); }
+    function setInt(k, v) { patch({ [k]: parseInt(v, 10) }); }
+    function toggleBool(k) { patch({ [k]: !state[k] }); }
+    function selectChannel(ch) { send({ cmd: 'select_channel', channel: ch }); }
+
+    function switchTab(name) {
+      document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('page-' + name).classList.add('active');
+      document.querySelector(`.tab-btn[data-tab="${name}"]`).classList.add('active');
+    }
+
+    function setSlider(id, val, fmt) {
+      const el = document.getElementById('s-' + id);
+      if (el && document.activeElement !== el) el.value = val;
+      const v = document.getElementById('v-' + id);
+      if (v) v.textContent = fmt;
+    }
+
+    function renderState() {
+      const p = state;
+      if (!p.channel) return;
+
+      const accent = ACCENTS[p.channel] || '#e63946';
+      document.documentElement.style.setProperty('--accent', accent);
+      document.getElementById('accent-bar').style.background = accent;
+
+      document.querySelectorAll('.ch-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.ch === p.channel);
+      });
+      document.getElementById('btn-auto-eq').classList.toggle('on', !!p.auto_eq);
+
+      // Amp controls
+      const btnBoost = document.getElementById('btn-boost');
+      btnBoost.className = 'pill ' + (p.boost ? 'ok-on' : '');
+      document.querySelectorAll('[data-bm]').forEach(b => {
+        b.className = 'pill ' + (b.dataset.bm === p.boost_mode ? 'ok-on' : '');
+      });
+      document.getElementById('btn-os4x').className = 'pill ' + (p.oversample_4x ? 'fx-on' : '');
+
+      setSlider('gain', p.gain, (p.gain * 10).toFixed(1));
+      setSlider('tight_hz', p.tight_hz, Math.round(p.tight_hz) + ' Hz');
+      setSlider('input_db', p.input_db, (p.input_db >= 0 ? '+' : '') + p.input_db.toFixed(1) + ' dB');
+      setSlider('gate_thresh_db', p.gate_thresh_db, p.gate_thresh_db <= -79.5 ? 'OFF' : p.gate_thresh_db.toFixed(0) + ' dB');
+      setSlider('bass', p.bass, (p.bass * 10).toFixed(1));
+      setSlider('mid', p.mid, (p.mid * 10).toFixed(1));
+      setSlider('treble', p.treble, (p.treble * 10).toFixed(1));
+      setSlider('depth', p.depth, (p.depth * 10).toFixed(1));
+      setSlider('presence', p.presence, (p.presence * 10).toFixed(1));
+      setSlider('output_db', p.output_db, (p.output_db >= 0 ? '+' : '') + p.output_db.toFixed(1) + ' dB');
+
+      // Dual Amp
+      const btnDual = document.getElementById('btn-dual');
+      btnDual.textContent = p.dual_amp_enabled ? 'ON' : 'OFF';
+      btnDual.className = 'pill ' + (p.dual_amp_enabled ? 'warn-on' : '');
+      document.querySelectorAll('[data-dv]').forEach(b => {
+        b.className = 'pill ' + (b.dataset.dv === p.dual_amp_voice ? 'warn-on' : '');
+      });
+      setSlider('dual_amp_blend', p.dual_amp_blend, Math.round(p.dual_amp_blend * 100) + '%');
+
+      // Mark V EQ
+      const btnGeq = document.getElementById('btn-geq');
+      btnGeq.textContent = p.mark_eq_enabled ? 'EQ ON' : 'EQ OFF';
+      btnGeq.className = 'pill ' + (p.mark_eq_enabled ? 'eq-on' : '');
+      ['mark_eq_80','mark_eq_240','mark_eq_750','mark_eq_2200','mark_eq_6600'].forEach(k => {
+        renderGeqTrack(k, p[k] || 0);
+      });
+
+      // Cab & Chug
+      const btnCab = document.getElementById('btn-cab');
+      btnCab.textContent = p.cab_enabled ? 'CAB ON' : 'BYPASS';
+      btnCab.className = 'pill ' + (p.cab_enabled ? 'on light-text' : '');
+      document.querySelectorAll('[data-cab]').forEach(b => {
+        b.className = 'pill ' + (b.dataset.cab === p.builtin_cab ? 'fx-on' : '');
+      });
+      document.getElementById('ir-name').textContent = p.active_ir_name || 'Obsidian 4x12 V30';
+      setSlider('chug_tamer', p.chug_tamer, Math.round(p.chug_tamer * 100) + '%');
+
+      // Drop-Tune & Wah
+      const dt = p.drop_semitones || 0;
+      setSlider('drop_semitones', dt, dt === 0 ? 'OFF' : (dt > 0 ? '+' : '') + dt + ' st');
+      document.querySelectorAll('[data-dt]').forEach(b => {
+        b.className = 'pill ' + (parseInt(b.dataset.dt, 10) === dt ? 'fx-on' : '');
+      });
+      setSlider('drop_mix', p.drop_mix, Math.round(p.drop_mix * 100) + '%');
+
+      document.getElementById('btn-wah').className = 'pill ' + (p.wah_enabled ? 'eq-on' : '');
+      document.getElementById('btn-wah').textContent = p.wah_enabled ? 'WAH ON' : 'MANUAL';
+      document.getElementById('btn-wah-auto').className = 'pill ' + (p.wah_auto_engage ? 'ok-on' : '');
+      setSlider('wah_pos', p.wah_pos, Math.round(p.wah_pos * 100) + '%');
+      setSlider('wah_q', p.wah_q, (p.wah_q * 10).toFixed(1));
+
+      // Stereo FX
+      setFxBtn('btn-doubler', p.doubler_enabled, 'fx-on');
+      setSlider('doubler_spread_ms', p.doubler_spread_ms, p.doubler_spread_ms.toFixed(1) + ' ms');
+      setFxBtn('btn-chorus', p.chorus_enabled, 'ok-on');
+      setSlider('chorus_rate_hz', p.chorus_rate_hz, p.chorus_rate_hz.toFixed(2) + ' Hz');
+      setSlider('chorus_depth', p.chorus_depth, Math.round(p.chorus_depth * 100) + '%');
+      setSlider('chorus_mix', p.chorus_mix, Math.round(p.chorus_mix * 100) + '%');
+      setFxBtn('btn-delay', p.delay_enabled, 'fx-on');
+      setSlider('delay_time_ms', p.delay_time_ms, Math.round(p.delay_time_ms) + ' ms');
+      setSlider('delay_feedback', p.delay_feedback, Math.round(p.delay_feedback * 100) + '%');
+      setSlider('delay_mix', p.delay_mix, Math.round(p.delay_mix * 100) + '%');
+      setSlider('delay_duck', p.delay_duck, Math.round(p.delay_duck * 100) + '%');
+      setFxBtn('btn-reverb', p.reverb_enabled, 'fx-on');
+      setSlider('reverb_decay', p.reverb_decay, Math.round(p.reverb_decay * 100) + '%');
+      setSlider('reverb_tone_hz', p.reverb_tone_hz, Math.round(p.reverb_tone_hz) + ' Hz');
+      setSlider('reverb_mix', p.reverb_mix, Math.round(p.reverb_mix * 100) + '%');
+
+      // 4-Out FOH / IEM Routing
+      const fohT = document.getElementById('btn-foh-thump');
+      fohT.textContent = p.foh_room_thump ? 'ROOM THUMP' : 'MIX CUT';
+      fohT.className = 'pill ' + (p.foh_room_thump ? 'warn-on' : 'fx-on');
+      document.getElementById('btn-foh-mute').className = 'pill ' + (p.foh_mute ? 'mute-on' : '');
+      setSlider('foh_trim_db', p.foh_trim_db, (p.foh_trim_db >= 0 ? '+' : '') + p.foh_trim_db.toFixed(1) + ' dB');
+
+      const iemT = document.getElementById('btn-iem-thump');
+      iemT.textContent = p.iem_room_thump ? 'ROOM THUMP' : 'MIX CUT';
+      iemT.className = 'pill ' + (p.iem_room_thump ? 'warn-on' : 'fx-on');
+      document.getElementById('btn-iem-mute').className = 'pill ' + (p.iem_mute ? 'mute-on' : '');
+      setSlider('iem_trim_db', p.iem_trim_db, (p.iem_trim_db >= 0 ? '+' : '') + p.iem_trim_db.toFixed(1) + ' dB');
+
+      const btnDemo = document.getElementById('btn-demo');
+      btnDemo.textContent = p.demo_loop ? 'DEMO ON' : 'DEMO RIFF';
+      btnDemo.className = 'pill ' + (p.demo_loop ? 'ok-on' : '');
+
+      // Presets list
+      const list = document.getElementById('preset-list');
+      list.innerHTML = '';
+      presets.forEach(name => {
+        const row = document.createElement('div');
+        row.className = 'preset-item';
+        const span = document.createElement('span');
+        span.textContent = name;
+        const btns = document.createElement('div');
+        btns.className = 'pill-row';
+        const loadB = document.createElement('button');
+        loadB.className = 'pill fx-on';
+        loadB.textContent = 'LOAD';
+        loadB.onclick = () => send({ cmd: 'load_preset', name });
+        const delB = document.createElement('button');
+        delB.className = 'pill';
+        delB.textContent = '✕';
+        delB.onclick = () => send({ cmd: 'delete_preset', name });
+        btns.append(loadB, delB);
+        row.append(span, btns);
+        list.append(row);
+      });
+    }
+
+    function setFxBtn(id, on, cls) {
+      const b = document.getElementById(id);
+      b.textContent = on ? 'ON' : 'OFF';
+      b.className = 'pill ' + (on ? cls : '');
+    }
+
+    function peakPct(lin) {
+      const db = 20 * Math.log10(Math.max(lin, 1e-5));
+      return Math.max(0, Math.min(100, ((db + 48) / 48) * 100));
+    }
+
+    let lastCpuUiMs = 0;
+    function renderTelemetry(t) {
+      const mIn = document.getElementById('m-in');
+      const mOut = document.getElementById('m-out');
+      const pIn = peakPct(t.in_peak);
+      const pOut = peakPct(Math.max(t.foh_peak, t.iem_peak));
+      mIn.style.width = pIn + '%';
+      mIn.classList.toggle('hot', t.in_peak > 0.94);
+      mOut.style.width = pOut + '%';
+      mOut.classList.toggle('hot', Math.max(t.foh_peak, t.iem_peak) > 0.94);
+
+      const now = performance.now();
+      if (now - lastCpuUiMs > 280) {
+        lastCpuUiMs = now;
+        document.getElementById('cpu-txt').textContent = 'DSP ' + t.cpu_pct.toFixed(1) + '%';
+      }
+      document.getElementById('gate-led').style.color = t.gate_open ? '#4cd982' : '#ef4444';
+      document.getElementById('wah-led').style.color = t.wah_active ? '#ffc648' : '#475569';
+      document.getElementById('chug-gr-txt').textContent = `GR -${t.chug_gr_db.toFixed(1)} dB`;
+      document.getElementById('chug-gr-bar').style.width = Math.min(100, (t.chug_gr_db / 8.5) * 100) + '%';
+      document.getElementById('hw-audio').textContent = t.audio_device || '--';
+      document.getElementById('hw-midi').textContent = t.midi_device || '--';
+    }
+
+    // Touch-friendly vertical Mesa Mark V Graphic EQ faders
+    function renderGeqTrack(key, db) {
+      const track = document.querySelector(`.geq-track[data-k="${key}"]`);
+      if (!track) return;
+      const pct = ((12 - db) / 24) * 100; // 0% = +12 dB (top), 100% = -12 dB (bottom)
+      const cap = track.querySelector('.geq-cap');
+      const fill = track.querySelector('.geq-fill');
+      cap.style.top = Math.max(6, Math.min(94, pct)) + '%';
+      const topPct = Math.min(50, pct);
+      const hPct = Math.abs(pct - 50);
+      fill.style.top = topPct + '%';
+      fill.style.height = hPct + '%';
+      const lbl = document.getElementById('db-' + key);
+      if (lbl) lbl.textContent = (db >= 0 ? '+' : '') + db.toFixed(1);
+    }
+
+    document.querySelectorAll('.geq-track').forEach(track => {
+      const key = track.dataset.k;
+      const updateFromY = (clientY) => {
+        const r = track.getBoundingClientRect();
+        const frac = Math.max(0, Math.min(1, (clientY - r.top) / r.height));
+        const db = Math.round((12 - frac * 24) * 2) / 2; // 0.5 dB steps
+        patch({ [key]: db, mark_eq_enabled: true });
+      };
+      let dragging = false;
+      track.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        track.setPointerCapture(e.pointerId);
+        updateFromY(e.clientY);
+      });
+      track.addEventListener('pointermove', (e) => { if (dragging) updateFromY(e.clientY); });
+      track.addEventListener('pointerup', () => { dragging = false; });
+      track.addEventListener('dblclick', () => patch({ [key]: 0.0 }));
+    });
+
+    function savePreset() {
+      const inp = document.getElementById('preset-name');
+      const name = inp.value.trim();
+      if (!name) return showToast('Enter a preset name first');
+      send({ cmd: 'save_preset', name });
+      inp.value = '';
+    }
+
+    async function uploadIr(input) {
+      if (!input.files || !input.files[0]) return;
+      const fd = new FormData();
+      fd.append('file', input.files[0]);
+      try {
+        const res = await fetch('/api/ir', { method: 'POST', body: fd });
+        const data = await res.json();
+        showToast(data.ok ? `Loaded IR: ${data.name}` : `Error: ${data.error}`);
+      } catch (e) {
+        showToast('Upload failed');
+      }
+      input.value = '';
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+    }
+
+    connectWs();
+  </script>
+</body>
+</html>
