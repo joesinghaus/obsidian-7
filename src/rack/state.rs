@@ -63,6 +63,7 @@ pub struct RackParams {
     pub cab_enabled: bool,
     pub builtin_cab: String,
     pub active_ir_name: String,
+    pub custom_ir_path: Option<String>,
 
     // Chug Control & Stereo FX
     pub chug_tamer: f32,
@@ -132,6 +133,7 @@ impl Default for RackParams {
             cab_enabled: true,
             builtin_cab: "obsidian_v30".to_string(),
             active_ir_name: BuiltinCab::ObsidianV30.name().to_string(),
+            custom_ir_path: None,
             chug_tamer: 0.50,
             doubler_enabled: false,
             doubler_spread_ms: 15.0,
@@ -226,6 +228,7 @@ impl RackParams {
                 self.reverb_mix = 0.28;
                 self.builtin_cab = "acoustic_dread".to_string();
                 self.active_ir_name = BuiltinCab::AcousticDread.name().to_string();
+                self.custom_ir_path = None;
                 BuiltinCab::AcousticDread
             }
             "clean" => {
@@ -254,6 +257,7 @@ impl RackParams {
                 self.reverb_mix = 0.24;
                 self.builtin_cab = "glass_open".to_string();
                 self.active_ir_name = BuiltinCab::GlassOpen.name().to_string();
+                self.custom_ir_path = None;
                 BuiltinCab::GlassOpen
             }
             "lead" => {
@@ -279,6 +283,7 @@ impl RackParams {
                 self.reverb_mix = 0.18;
                 self.builtin_cab = "shadow_dark".to_string();
                 self.active_ir_name = BuiltinCab::ShadowDark.name().to_string();
+                self.custom_ir_path = None;
                 BuiltinCab::ShadowDark
             }
             _ => {
@@ -297,6 +302,7 @@ impl RackParams {
                 self.reverb_enabled = false;
                 self.builtin_cab = "obsidian_v30".to_string();
                 self.active_ir_name = BuiltinCab::ObsidianV30.name().to_string();
+                self.custom_ir_path = None;
                 BuiltinCab::ObsidianV30
             }
         };
@@ -427,7 +433,9 @@ pub struct RackShared {
     pub audio_device_name: RwLock<String>,
     pub midi_device_name: RwLock<String>,
     pub presets: RwLock<BTreeMap<String, RackParams>>,
+    pub config_dir: PathBuf,
     pub presets_path: PathBuf,
+    pub last_state_path: PathBuf,
     pub ir_tx: Mutex<rtrb::Producer<Vec<f32>>>,
     pub ir_recycle_rx: Mutex<rtrb::Consumer<Vec<f32>>>,
     pub ws_tx: broadcast::Sender<String>,
@@ -439,25 +447,61 @@ impl RackShared {
         rtrb::Consumer<Vec<f32>>,
         rtrb::Producer<Vec<f32>>,
     ) {
+        Self::new_in_dir(default_config_dir())
+    }
+
+    pub fn new_in_dir(
+        config_dir: PathBuf,
+    ) -> (
+        Arc<Self>,
+        rtrb::Consumer<Vec<f32>>,
+        rtrb::Producer<Vec<f32>>,
+    ) {
         let (ir_tx, ir_rx) = rtrb::RingBuffer::new(8);
         let (ir_recycle_tx, ir_recycle_rx) = rtrb::RingBuffer::new(8);
         let (ws_tx, _) = broadcast::channel(64);
 
-        let presets_path = default_presets_path();
+        let presets_path = config_dir.join("presets.json");
+        let last_state_path = config_dir.join("last_state.json");
         let presets = load_presets_disk(&presets_path);
+        let mut initial_params = load_last_state_disk(&last_state_path);
+        initial_params.demo_loop = false; // Never auto-blare demo loop on boot
 
         let shared = Arc::new(Self {
-            params: RwLock::new(RackParams::default()),
+            params: RwLock::new(initial_params),
             telemetry: RackTelemetry::default(),
             audio_device_name: RwLock::new("Initializing...".to_string()),
             midi_device_name: RwLock::new("No MIDI controller".to_string()),
             presets: RwLock::new(presets),
+            config_dir,
             presets_path,
+            last_state_path,
             ir_tx: Mutex::new(ir_tx),
             ir_recycle_rx: Mutex::new(ir_recycle_rx),
             ws_tx,
         });
         (shared, ir_rx, ir_recycle_tx)
+    }
+
+    /// Build the boot-time cabinet IR: restores persisted custom `.wav` IR if set & readable,
+    /// otherwise synthesizes the selected built-in cabinet IR.
+    pub fn build_initial_ir(&self, sample_rate: f64) -> Vec<f32> {
+        let snap = self.params.read().map(|p| p.clone()).unwrap_or_default();
+        if let Some(ref path_str) = snap.custom_ir_path {
+            if let Ok(loaded) = load_wav_ir(std::path::Path::new(path_str), sample_rate) {
+                return loaded.samples;
+            }
+        }
+        synthesize_builtin_ir(snap.builtin_cab_enum(), sample_rate)
+    }
+
+    /// Atomically persist the active rack state to `last_state.json` (power-loss safe).
+    pub fn save_last_state(&self) {
+        if let Ok(p) = self.params.read() {
+            if let Ok(json) = serde_json::to_string_pretty(&*p) {
+                let _ = atomic_write_file(&self.last_state_path, json.as_bytes());
+            }
+        }
     }
 
     pub fn push_ir(&self, samples: Vec<f32>) {
@@ -475,18 +519,45 @@ impl RackShared {
         self.push_ir(ir);
     }
 
+    /// Save an uploaded `.wav` IR permanently into `<config_dir>/irs/` and hot-swap it live.
     pub fn load_custom_ir_bytes(&self, filename: &str, bytes: &[u8]) -> Result<String, String> {
-        let tmp = std::env::temp_dir().join(format!("obsidian7_upload_{filename}"));
-        std::fs::write(&tmp, bytes).map_err(|e| format!("Failed writing temp IR: {e}"))?;
+        let ir_dir = self.config_dir.join("irs");
+        std::fs::create_dir_all(&ir_dir).map_err(|e| format!("Failed creating IR dir: {e}"))?;
+
+        let safe_name: String = filename
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let safe_name = if safe_name.to_lowercase().ends_with(".wav") {
+            safe_name
+        } else {
+            format!("{safe_name}.wav")
+        };
+
+        let dest = ir_dir.join(&safe_name);
+        atomic_write_file(&dest, bytes).map_err(|e| format!("Failed saving IR file: {e}"))?;
+
         let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
-        let res = load_wav_ir(&tmp, sr);
-        let _ = std::fs::remove_file(&tmp);
-        let loaded = res?;
+        let loaded = match load_wav_ir(&dest, sr) {
+            Ok(l) => l,
+            Err(err) => {
+                let _ = std::fs::remove_file(&dest);
+                return Err(err);
+            }
+        };
         let label = loaded.name.clone();
         self.push_ir(loaded.samples);
         if let Ok(mut p) = self.params.write() {
             p.active_ir_name = label.clone();
+            p.custom_ir_path = Some(dest.to_string_lossy().to_string());
         }
+        self.save_last_state();
         self.broadcast_state();
         Ok(label)
     }
@@ -560,10 +631,21 @@ impl RackShared {
             .and_then(|m| m.get(name).cloned())
             .ok_or_else(|| format!("Preset '{name}' not found"))?;
         let cab = loaded.builtin_cab_enum();
+        let custom_ir = loaded.custom_ir_path.clone();
         if let Ok(mut p) = self.params.write() {
             *p = loaded;
         }
-        self.load_builtin_cab(cab);
+        let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
+        if let Some(ref path_str) = custom_ir {
+            if let Ok(ir) = load_wav_ir(std::path::Path::new(path_str), sr) {
+                self.push_ir(ir.samples);
+            } else {
+                self.load_builtin_cab(cab);
+            }
+        } else {
+            self.load_builtin_cab(cab);
+        }
+        self.save_last_state();
         self.broadcast_state();
         Ok(())
     }
@@ -578,12 +660,31 @@ impl RackShared {
     }
 }
 
-fn default_presets_path() -> PathBuf {
+fn default_config_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("OBSIDIAN7_CONFIG_DIR") {
+        return PathBuf::from(dir);
+    }
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home)
-        .join(".config")
-        .join("obsidian-7")
-        .join("presets.json")
+    PathBuf::from(home).join(".config").join("obsidian-7")
+}
+
+fn load_last_state_disk(path: &PathBuf) -> RackParams {
+    if let Ok(txt) = std::fs::read_to_string(path) {
+        if let Ok(mut p) = serde_json::from_str::<RackParams>(&txt) {
+            p.clamp_all();
+            return p;
+        }
+    }
+    RackParams::default()
+}
+
+fn atomic_write_file(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Failed creating dir: {e}"))?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, bytes).map_err(|e| format!("Failed writing temp file: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("Failed atomic rename: {e}"))
 }
 
 fn load_presets_disk(path: &PathBuf) -> BTreeMap<String, RackParams> {
@@ -613,9 +714,62 @@ fn load_presets_disk(path: &PathBuf) -> BTreeMap<String, RackParams> {
 }
 
 fn save_presets_disk(path: &PathBuf, map: &BTreeMap<String, RackParams>) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Failed creating config dir: {e}"))?;
-    }
     let json = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
-    std::fs::write(path, json).map_err(|e| e.to_string())
+    atomic_write_file(path, json.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_ir_and_last_state_persist_across_rack_reboot() {
+        let dir = std::env::temp_dir().join("obsidian7_rack_persist_test");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Create a valid tiny WAV IR in memory
+        let wav_path = dir.join("source.wav");
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let ir_data = synthesize_builtin_ir(BuiltinCab::ObsidianV30, 48_000.0);
+        {
+            let mut w = hound::WavWriter::create(&wav_path, spec).unwrap();
+            for s in &ir_data {
+                w.write_sample(*s).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        let wav_bytes = std::fs::read(&wav_path).unwrap();
+
+        // Boot 1: tweak state & upload custom IR
+        {
+            let (shared, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+            if let Ok(mut p) = shared.params.write() {
+                p.channel = "lead".to_string();
+                p.mark_eq_750 = -5.5;
+            }
+            let label = shared
+                .load_custom_ir_bytes("Mesa_V30_Live.wav", &wav_bytes)
+                .expect("custom IR upload should succeed");
+            assert!(label.contains("Mesa_V30_Live"));
+        }
+
+        // Boot 2: fresh RackShared instance must restore exact channel, EQ, and custom IR
+        {
+            let (restarted, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+            let p = restarted.params.read().unwrap().clone();
+            assert_eq!(p.channel, "lead");
+            assert!((p.mark_eq_750 + 5.5).abs() < 1e-4);
+            assert!(p.custom_ir_path.as_deref().unwrap_or("").ends_with("Mesa_V30_Live.wav"));
+            let restored_ir = restarted.build_initial_ir(48_000.0);
+            assert_eq!(restored_ir.len(), ir_data.len());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

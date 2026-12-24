@@ -301,6 +301,7 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
                     }
                 }
             }
+            shared.save_last_state();
             shared.broadcast_state();
         }
         ClientCommand::SelectChannel { channel } => {
@@ -312,6 +313,7 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             if let Some(cab) = cab_swap {
                 shared.load_builtin_cab(cab);
             }
+            shared.save_last_state();
             shared.broadcast_state();
         }
         ClientCommand::SelectCab { cab } => {
@@ -324,14 +326,17 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             if let Ok(mut p) = shared.params.write() {
                 p.builtin_cab = cab;
                 p.active_ir_name = builtin.name().to_string();
+                p.custom_ir_path = None;
             }
             shared.load_builtin_cab(builtin);
+            shared.save_last_state();
             shared.broadcast_state();
         }
         ClientCommand::MarkEqPreset { preset } => {
             if let Ok(mut p) = shared.params.write() {
                 p.apply_mark_eq_preset(&preset);
             }
+            shared.save_last_state();
             shared.broadcast_state();
         }
         ClientCommand::SavePreset { name } => match shared.save_user_preset(&name) {

@@ -4,10 +4,10 @@
 //! and on Raspberry Pi 5 Linux (for a dedicated 2U live IEM guitar rack).
 //!
 //! Usage:
-//!   cargo run --release --features rack --bin obsidian-rack -- --port 8080
-//!   cargo run --release --features rack --bin obsidian-rack -- --port 8080 --headless-audio
+//!   obsidian-rack --port 8080 --buffer-size 128 --sample-rate 48000
+//!   obsidian-rack --port 8080 --audio-device "M4" --buffer-size 64
 
-use obsidian_7::rack::engine::start_hardware;
+use obsidian_7::rack::engine::{AudioOptions, start_hardware};
 use obsidian_7::rack::server::build_router;
 use obsidian_7::rack::state::RackShared;
 use std::net::{SocketAddr, UdpSocket};
@@ -16,7 +16,7 @@ use std::net::{SocketAddr, UdpSocket};
 async fn main() {
     let mut port: u16 = 8080;
     let mut bind_ip = "0.0.0.0".to_string();
-    let mut headless_audio = false;
+    let mut audio_opts = AudioOptions::default();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -30,8 +30,20 @@ async fn main() {
                 bind_ip = args[i + 1].clone();
                 i += 2;
             }
+            "--audio-device" if i + 1 < args.len() => {
+                audio_opts.device_hint = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--buffer-size" if i + 1 < args.len() => {
+                audio_opts.buffer_size = args[i + 1].parse().unwrap_or(128).clamp(32, 1024);
+                i += 2;
+            }
+            "--sample-rate" if i + 1 < args.len() => {
+                audio_opts.sample_rate = args[i + 1].parse().unwrap_or(48_000).clamp(44_100, 96_000);
+                i += 2;
+            }
             "--headless-audio" => {
-                headless_audio = true;
+                audio_opts.headless = true;
                 i += 1;
             }
             _ => i += 1,
@@ -39,7 +51,7 @@ async fn main() {
     }
 
     let (shared, ir_rx, ir_recycle_tx) = RackShared::new();
-    let _hw = start_hardware(shared.clone(), ir_rx, ir_recycle_tx, headless_audio);
+    let _hw = start_hardware(shared.clone(), ir_rx, ir_recycle_tx, audio_opts);
 
     let app = build_router(shared.clone());
     let addr: SocketAddr = format!("{bind_ip}:{port}")
@@ -61,6 +73,11 @@ async fn main() {
         .read()
         .map(|s| s.clone())
         .unwrap_or_default();
+    let active_ir = shared
+        .params
+        .read()
+        .map(|p| p.active_ir_name.clone())
+        .unwrap_or_default();
 
     println!("============================================================");
     println!("  OBSIDIAN-7 STANDALONE RACK + ANDROID PWA");
@@ -69,13 +86,16 @@ async fn main() {
     println!("  Android Wi-Fi URL: http://{lan_ip}:{port}");
     println!("  Audio I/O:  {audio_dev}");
     println!("  MIDI I/O:   {midi_dev}");
+    println!("  Active IR:  {active_ir}");
+    println!("  Config Dir: {}", shared.config_dir.display());
     println!("  (Open on Android Chrome -> Menu -> 'Add to Home screen')");
     println!("============================================================");
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
+        .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
-            println!("\nShutting down Obsidian-7 Rack...");
+            shared.save_last_state();
+            println!("\nSaved state & shut down Obsidian-7 Rack.");
         })
         .await
         .expect("HTTP server exited with error");

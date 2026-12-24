@@ -6,7 +6,7 @@
 //! On a 2-channel stereo device (e.g., MacBook speakers), routes the IEM/monitor bus cleanly.
 
 use crate::dsp::amp::{AmpControl, MetalAmp};
-use crate::dsp::cab::{CabConvolver, synthesize_builtin_ir};
+use crate::dsp::cab::CabConvolver;
 use crate::dsp::chorus::StereoChorus;
 use crate::dsp::delay::DuckingStereoDelay;
 use crate::dsp::doubler::StereoDoubler;
@@ -51,12 +51,30 @@ pub struct RackDspProcessor {
     demo_pos: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct AudioOptions {
+    pub device_hint: Option<String>,
+    pub buffer_size: u32,
+    pub sample_rate: u32,
+    pub headless: bool,
+}
+
+impl Default for AudioOptions {
+    fn default() -> Self {
+        Self {
+            device_hint: None,
+            buffer_size: 128,
+            sample_rate: 48_000,
+            headless: false,
+        }
+    }
+}
+
 impl RackDspProcessor {
-    pub fn new(sample_rate: f32, initial_params: &RackParams) -> Self {
+    pub fn new(sample_rate: f32, initial_ir: &[f32]) -> Self {
         let sr = sample_rate.max(8000.0);
-        let ir = synthesize_builtin_ir(initial_params.builtin_cab_enum(), sr as f64);
         let mut cab = CabConvolver::new();
-        cab.prepare(1024, &ir);
+        cab.prepare(1024, initial_ir);
 
         let demo_buf = build_demo_riff(sr);
 
@@ -340,21 +358,110 @@ pub struct RackHardwareHandles {
     _midi_conn: Option<midir::MidiInputConnection<()>>,
 }
 
-/// Start live `cpal` audio I/O (or clean demo/headless fallback if unavailable) + `midir` FCB1010 MIDI.
+/// Pick the best audio device:
+/// 1. Explicit `--audio-device <substring>` if provided
+/// 2. Auto-prefer USB pro-audio interfaces (MOTU M4/M2, UMC404HD, Scarlett, Audient, SSL) over HDMI/built-in
+/// 3. OS default device fallback
+fn pick_device<I: Iterator<Item = cpal::Device>>(
+    devices: Option<I>,
+    default_dev: Option<cpal::Device>,
+    hint: Option<&str>,
+) -> Option<cpal::Device> {
+    let list: Vec<cpal::Device> = devices.map(|it| it.collect()).unwrap_or_default();
+    if let Some(h) = hint {
+        let needle = h.to_lowercase();
+        if let Some(d) = list.iter().find(|d| {
+            d.name()
+                .map(|n| n.to_lowercase().contains(&needle))
+                .unwrap_or(false)
+        }) {
+            return Some(d.clone());
+        }
+    }
+
+    const PREFERRED: &[&str] = &[
+        "motu", "m4", "m2", "umc", "scarlett", "focusrite", "audient", "evo", "ssl", "pisound",
+        "usb audio",
+    ];
+    for kw in PREFERRED {
+        if let Some(d) = list.iter().find(|d| {
+            d.name()
+                .map(|n| {
+                    let l = n.to_lowercase();
+                    l.contains(kw) && !l.contains("hdmi")
+                })
+                .unwrap_or(false)
+        }) {
+            return Some(d.clone());
+        }
+    }
+    default_dev.or_else(|| list.into_iter().next())
+}
+
+/// Build a low-latency `cpal::StreamConfig` pinned to `target_sr` (48 kHz) and `Fixed(buf_size)` when supported.
+fn build_low_latency_config(
+    supported: &[cpal::SupportedStreamConfigRange],
+    fallback: &cpal::SupportedStreamConfig,
+    target_sr: u32,
+    target_buf: u32,
+) -> (cpal::StreamConfig, u32, usize) {
+    // Prefer the highest channel count (e.g., 4 ch on MOTU M4) that supports `target_sr`
+    let best_range = supported
+        .iter()
+        .filter(|r| {
+            r.sample_format() == cpal::SampleFormat::F32
+                && r.min_sample_rate().0 <= target_sr
+                && r.max_sample_rate().0 >= target_sr
+        })
+        .max_by_key(|r| r.channels());
+
+    let (channels, sr, buffer_size) = if let Some(r) = best_range {
+        let bs = match r.buffer_size() {
+            cpal::SupportedBufferSize::Range { min, max } => {
+                cpal::BufferSize::Fixed(target_buf.clamp(*min, *max))
+            }
+            cpal::SupportedBufferSize::Unknown => cpal::BufferSize::Default,
+        };
+        (r.channels(), cpal::SampleRate(target_sr), bs)
+    } else {
+        let bs = match fallback.buffer_size() {
+            cpal::SupportedBufferSize::Range { min, max } => {
+                cpal::BufferSize::Fixed(target_buf.clamp(*min, *max))
+            }
+            cpal::SupportedBufferSize::Unknown => cpal::BufferSize::Default,
+        };
+        (fallback.channels(), fallback.sample_rate(), bs)
+    };
+
+    let cfg = cpal::StreamConfig {
+        channels,
+        sample_rate: sr,
+        buffer_size,
+    };
+    (cfg, sr.0, channels as usize)
+}
+
+/// Start live `cpal` audio I/O (auto-selecting MOTU M4 / USB audio at fixed low latency) + `midir` FCB1010 MIDI.
 pub fn start_hardware(
     shared: Arc<RackShared>,
     mut ir_rx: rtrb::Consumer<Vec<f32>>,
     mut ir_recycle_tx: rtrb::Producer<Vec<f32>>,
-    headless_audio: bool,
+    opts: AudioOptions,
 ) -> RackHardwareHandles {
     // 1. Start MIDI listener for FCB1010 (or any attached MIDI controller)
     let midi_conn = start_midi_listener(shared.clone());
 
-    if headless_audio {
+    if opts.headless {
         if let Ok(mut name) = shared.audio_device_name.write() {
-            *name = "Headless Simulator (48 kHz • 4-Out FOH+IEM)".to_string();
+            *name = format!(
+                "Headless Sim ({} Hz • {} smp • 4-Out FOH+IEM)",
+                opts.sample_rate, opts.buffer_size
+            );
         }
-        shared.telemetry.sample_rate.store(48_000.0, Ordering::Relaxed);
+        shared
+            .telemetry
+            .sample_rate
+            .store(opts.sample_rate as f32, Ordering::Relaxed);
         shared.telemetry.output_channels.store(4.0, Ordering::Relaxed);
         spawn_headless_dsp_thread(shared, ir_rx, ir_recycle_tx);
         return RackHardwareHandles {
@@ -364,9 +471,13 @@ pub fn start_hardware(
         };
     }
 
-    // 2. Start live CPAL audio I/O
+    // 2. Start live CPAL audio I/O (preferring MOTU M4 / USB audio over HDMI)
     let host = cpal::default_host();
-    let out_dev = match host.default_output_device() {
+    let out_dev = match pick_device(
+        host.output_devices().ok(),
+        host.default_output_device(),
+        opts.device_hint.as_deref(),
+    ) {
         Some(d) => d,
         None => {
             if let Ok(mut name) = shared.audio_device_name.write() {
@@ -382,7 +493,7 @@ pub fn start_hardware(
     };
 
     let dev_name = out_dev.name().unwrap_or_else(|_| "Default Audio".to_string());
-    let out_cfg = match out_dev.default_output_config() {
+    let out_default = match out_dev.default_output_config() {
         Ok(c) => c,
         Err(_) => {
             if let Ok(mut name) = shared.audio_device_name.write() {
@@ -399,28 +510,48 @@ pub fn start_hardware(
         }
     };
 
-    let sr = out_cfg.sample_rate().0 as f32;
-    let out_ch = out_cfg.channels() as usize;
+    let out_ranges: Vec<_> = out_dev
+        .supported_output_configs()
+        .map(|it| it.collect())
+        .unwrap_or_default();
+    let (stream_cfg, actual_sr, out_ch) =
+        build_low_latency_config(&out_ranges, &out_default, opts.sample_rate, opts.buffer_size);
+
+    let sr = actual_sr as f32;
+    let buf_label = match stream_cfg.buffer_size {
+        cpal::BufferSize::Fixed(n) => format!("{n} smp"),
+        cpal::BufferSize::Default => "auto".to_string(),
+    };
     shared.telemetry.sample_rate.store(sr, Ordering::Relaxed);
     shared
         .telemetry
         .output_channels
         .store(out_ch as f32, Ordering::Relaxed);
     if let Ok(mut name) = shared.audio_device_name.write() {
-        *name = format!("{dev_name} ({out_ch} ch @ {} Hz)", out_cfg.sample_rate().0);
+        *name = format!("{dev_name} ({out_ch} ch @ {actual_sr} Hz, {buf_label})");
     }
 
     // Lock-free ring buffer bridging input callback -> output callback
     let (mut in_tx, mut in_rx) = rtrb::RingBuffer::<f32>::new(8192);
-    let in_stream = host.default_input_device().and_then(|in_dev| {
-        let in_cfg = in_dev.default_input_config().ok()?;
-        let in_ch = in_cfg.channels().max(1) as usize;
-        let stream_cfg: cpal::StreamConfig = in_cfg.into();
+    let in_dev = pick_device(
+        host.input_devices().ok(),
+        host.default_input_device(),
+        opts.device_hint.as_deref(),
+    );
+    let in_stream = in_dev.and_then(|in_dev| {
+        let in_default = in_dev.default_input_config().ok()?;
+        let in_ranges: Vec<_> = in_dev
+            .supported_input_configs()
+            .map(|it| it.collect())
+            .unwrap_or_default();
+        let (in_cfg, _, in_ch) =
+            build_low_latency_config(&in_ranges, &in_default, actual_sr, opts.buffer_size);
+        let in_ch = in_ch.max(1);
         let stream = in_dev
             .build_input_stream(
-                &stream_cfg,
+                &in_cfg,
                 move |data: &[f32], _| {
-                    // Take Channel 1 (Hi-Z guitar input on MOTU M4 / Scarlett / interface)
+                    // Channel 1 = Hi-Z guitar input on MOTU M4 / interface
                     for frame in data.chunks(in_ch) {
                         let _ = in_tx.push(frame[0]);
                     }
@@ -433,12 +564,11 @@ pub fn start_hardware(
         Some(stream)
     });
 
-    let init_params = shared.params.read().map(|p| p.clone()).unwrap_or_default();
-    let mut dsp = RackDspProcessor::new(sr, &init_params);
+    let init_ir = shared.build_initial_ir(sr as f64);
+    let mut dsp = RackDspProcessor::new(sr, &init_ir);
     let shared_out = shared.clone();
     let mut mono_in = vec![0.0_f32; 2048];
 
-    let stream_cfg: cpal::StreamConfig = out_cfg.into();
     let out_stream = out_dev
         .build_output_stream(
             &stream_cfg,
@@ -457,7 +587,6 @@ pub fn start_hardware(
                     *s = in_rx.pop().unwrap_or(0.0);
                 }
 
-                // Non-blocking try_read so audio thread never stalls on HTTP writes
                 let snap = shared_out
                     .params
                     .try_read()
@@ -474,9 +603,8 @@ pub fn start_hardware(
     if let Some(ref s) = out_stream {
         let _ = s.play();
     } else {
-        // Fallback if output stream couldn't open (e.g. sandboxed CI)
         if let Ok(mut name) = shared.audio_device_name.write() {
-            *name = "Headless Simulator (Audio Stream Unavailable)".to_string();
+            *name = "Headless Sim (Audio Stream Unavailable)".to_string();
         }
     }
 
@@ -496,8 +624,8 @@ fn spawn_headless_dsp_thread(
     std::thread::spawn(move || {
         let sr = 48_000.0_f32;
         let block = 256usize;
-        let init_p = shared.params.read().map(|p| p.clone()).unwrap_or_default();
-        let mut dsp = RackDspProcessor::new(sr, &init_p);
+        let init_ir = shared.build_initial_ir(sr as f64);
+        let mut dsp = RackDspProcessor::new(sr, &init_ir);
         let silence = vec![0.0_f32; block];
         let mut out = vec![0.0_f32; block * 4];
         let period = std::time::Duration::from_micros(((block as f64 / sr as f64) * 1e6) as u64);
