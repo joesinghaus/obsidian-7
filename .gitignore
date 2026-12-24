@@ -1,0 +1,6 @@
+/target
+/renders
+/test_samples
+.DS_Store
+*.swp
+*.swo

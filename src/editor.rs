@@ -1,0 +1,1516 @@
+//! Custom dark-metal boutique amplifier head & 2-tab rack GUI built with `egui` and `nice-plug-egui`.
+
+use crate::dsp::cab::{BuiltinCab, load_wav_ir, synthesize_builtin_ir};
+use crate::params::{
+    BoostModeParam, CabPresetParam, ChannelParam, DualVoiceParam, IrSwapGuiHandle, ObsidianParams,
+    SharedTelemetry,
+};
+use egui::{
+    Align, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+    pos2, vec2,
+};
+use nice_plug::context::gui::GuiContext;
+use nice_plug::prelude::*;
+use nice_plug_egui::{Frame, NiceEguiApp};
+use std::f32::consts::PI;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RackTab {
+    EqCab,
+    PedalsFx,
+}
+
+pub struct ObsidianEguiApp {
+    params: Arc<ObsidianParams>,
+    telemetry: Arc<SharedTelemetry>,
+    ir_bridge: Arc<IrSwapGuiHandle>,
+    gui_ctx: Option<GuiContext>,
+    last_cab_preset: CabPresetParam,
+    /// When enabled, clicking CLEAN / RHYTHM / LEAD (or MIDI PC 0/1/2) loads curated defaults.
+    link_channel_presets: bool,
+    active_tab: RackTab,
+}
+
+impl ObsidianEguiApp {
+    pub fn new(
+        params: Arc<ObsidianParams>,
+        telemetry: Arc<SharedTelemetry>,
+        ir_bridge: Arc<IrSwapGuiHandle>,
+    ) -> Self {
+        let last_cab_preset = params.builtin_cab.value();
+        Self {
+            params,
+            telemetry,
+            ir_bridge,
+            gui_ctx: None,
+            last_cab_preset,
+            link_channel_presets: true,
+            active_tab: RackTab::EqCab,
+        }
+    }
+
+    fn set_param<P: Param>(&self, setter: &ParamSetter, param: &P, val: P::Plain) {
+        setter.begin_set_parameter(param);
+        setter.set_parameter(param, val);
+        setter.end_set_parameter(param);
+    }
+
+    fn set_geq_curve(&self, setter: &ParamSetter, enable: bool, gains: [f32; 5]) {
+        self.set_param(setter, &self.params.mark_eq_enabled, enable);
+        self.set_param(setter, &self.params.mark_eq_80, gains[0]);
+        self.set_param(setter, &self.params.mark_eq_240, gains[1]);
+        self.set_param(setter, &self.params.mark_eq_750, gains[2]);
+        self.set_param(setter, &self.params.mark_eq_2200, gains[3]);
+        self.set_param(setter, &self.params.mark_eq_6600, gains[4]);
+    }
+
+    /// Apply curated, volume-matched 7-string defaults when switching channels.
+    fn apply_channel_defaults(&mut self, setter: &ParamSetter, ch: ChannelParam) {
+        let has_custom_ir = self
+            .params
+            .custom_ir_path
+            .lock()
+            .ok()
+            .and_then(|p| p.clone())
+            .is_some();
+
+        match ch {
+            ChannelParam::Acoustic => {
+                self.set_param(setter, &self.params.boost, false);
+                self.set_param(setter, &self.params.tight_hz, 85.0);
+                self.set_param(setter, &self.params.gain, 0.55);
+                self.set_param(setter, &self.params.bass, 0.52);
+                self.set_param(setter, &self.params.mid, 0.44);
+                self.set_param(setter, &self.params.treble, 0.58);
+                self.set_param(setter, &self.params.depth, 0.50);
+                self.set_param(setter, &self.params.presence, 0.56);
+                self.set_param(setter, &self.params.gate_thresh_db, -68.0);
+                self.set_param(setter, &self.params.chug_tamer, 0.10);
+                self.set_param(setter, &self.params.chorus_enabled, true);
+                self.set_param(setter, &self.params.chorus_rate_hz, 0.50);
+                self.set_param(setter, &self.params.chorus_depth, 0.35);
+                self.set_param(setter, &self.params.chorus_mix, 0.24);
+                self.set_param(setter, &self.params.delay_enabled, false);
+                self.set_param(setter, &self.params.reverb_enabled, true);
+                self.set_param(setter, &self.params.reverb_decay, 0.66);
+                self.set_param(setter, &self.params.reverb_tone_hz, 5200.0);
+                self.set_param(setter, &self.params.reverb_mix, 0.28);
+                if !has_custom_ir {
+                    self.set_param(
+                        setter,
+                        &self.params.builtin_cab,
+                        CabPresetParam::AcousticDread,
+                    );
+                    self.last_cab_preset = CabPresetParam::AcousticDread;
+                    self.apply_builtin_cab(CabPresetParam::AcousticDread);
+                }
+            }
+            ChannelParam::Clean => {
+                self.set_param(setter, &self.params.boost, false);
+                self.set_param(setter, &self.params.tight_hz, 95.0);
+                self.set_param(setter, &self.params.gain, 0.38);
+                self.set_param(setter, &self.params.bass, 0.54);
+                self.set_param(setter, &self.params.mid, 0.46);
+                self.set_param(setter, &self.params.treble, 0.62);
+                self.set_param(setter, &self.params.depth, 0.52);
+                self.set_param(setter, &self.params.presence, 0.58);
+                self.set_param(setter, &self.params.gate_thresh_db, -66.0);
+                self.set_param(setter, &self.params.chug_tamer, 0.15);
+                self.set_param(setter, &self.params.chorus_enabled, true);
+                self.set_param(setter, &self.params.chorus_rate_hz, 0.65);
+                self.set_param(setter, &self.params.chorus_depth, 0.55);
+                self.set_param(setter, &self.params.chorus_mix, 0.42);
+                self.set_param(setter, &self.params.delay_enabled, true);
+                self.set_param(setter, &self.params.delay_time_ms, 420.0);
+                self.set_param(setter, &self.params.delay_feedback, 0.42);
+                self.set_param(setter, &self.params.delay_mix, 0.28);
+                self.set_param(setter, &self.params.delay_duck, 0.45);
+                self.set_param(setter, &self.params.reverb_enabled, true);
+                self.set_param(setter, &self.params.reverb_decay, 0.68);
+                self.set_param(setter, &self.params.reverb_tone_hz, 4800.0);
+                self.set_param(setter, &self.params.reverb_mix, 0.24);
+                if !has_custom_ir {
+                    self.set_param(setter, &self.params.builtin_cab, CabPresetParam::GlassOpen);
+                    self.last_cab_preset = CabPresetParam::GlassOpen;
+                    self.apply_builtin_cab(CabPresetParam::GlassOpen);
+                }
+            }
+            ChannelParam::Rhythm => {
+                self.set_param(setter, &self.params.boost, true);
+                self.set_param(setter, &self.params.tight_hz, 195.0);
+                self.set_param(setter, &self.params.gain, 0.58);
+                self.set_param(setter, &self.params.bass, 0.54);
+                self.set_param(setter, &self.params.mid, 0.56);
+                self.set_param(setter, &self.params.treble, 0.56);
+                self.set_param(setter, &self.params.depth, 0.58);
+                self.set_param(setter, &self.params.presence, 0.54);
+                self.set_param(setter, &self.params.gate_thresh_db, -56.0);
+                self.set_param(setter, &self.params.chug_tamer, 0.50);
+                self.set_param(setter, &self.params.chorus_enabled, false);
+                self.set_param(setter, &self.params.delay_enabled, false);
+                self.set_param(setter, &self.params.reverb_enabled, false);
+                if !has_custom_ir {
+                    self.set_param(
+                        setter,
+                        &self.params.builtin_cab,
+                        CabPresetParam::ObsidianV30,
+                    );
+                    self.last_cab_preset = CabPresetParam::ObsidianV30;
+                    self.apply_builtin_cab(CabPresetParam::ObsidianV30);
+                }
+            }
+            ChannelParam::Lead => {
+                self.set_param(setter, &self.params.boost, true);
+                self.set_param(setter, &self.params.tight_hz, 160.0);
+                self.set_param(setter, &self.params.gain, 0.66);
+                self.set_param(setter, &self.params.bass, 0.50);
+                self.set_param(setter, &self.params.mid, 0.65);
+                self.set_param(setter, &self.params.treble, 0.55);
+                self.set_param(setter, &self.params.depth, 0.52);
+                self.set_param(setter, &self.params.presence, 0.56);
+                self.set_param(setter, &self.params.gate_thresh_db, -54.0);
+                self.set_param(setter, &self.params.chug_tamer, 0.30);
+                self.set_param(setter, &self.params.chorus_enabled, false);
+                self.set_param(setter, &self.params.delay_enabled, true);
+                self.set_param(setter, &self.params.delay_time_ms, 380.0);
+                self.set_param(setter, &self.params.delay_feedback, 0.40);
+                self.set_param(setter, &self.params.delay_mix, 0.32);
+                self.set_param(setter, &self.params.delay_duck, 0.70);
+                self.set_param(setter, &self.params.reverb_enabled, true);
+                self.set_param(setter, &self.params.reverb_decay, 0.58);
+                self.set_param(setter, &self.params.reverb_tone_hz, 3600.0);
+                self.set_param(setter, &self.params.reverb_mix, 0.18);
+                if !has_custom_ir {
+                    self.set_param(setter, &self.params.builtin_cab, CabPresetParam::ShadowDark);
+                    self.last_cab_preset = CabPresetParam::ShadowDark;
+                    self.apply_builtin_cab(CabPresetParam::ShadowDark);
+                }
+            }
+        }
+    }
+
+    fn channel_accent(&self) -> Color32 {
+        match self.params.channel.value() {
+            ChannelParam::Acoustic => Color32::from_rgb(218, 178, 108), // Warm Spruce Gold
+            ChannelParam::Clean => Color32::from_rgb(78, 205, 196),
+            ChannelParam::Rhythm => Color32::from_rgb(230, 57, 70),
+            ChannelParam::Lead => Color32::from_rgb(244, 162, 97),
+        }
+    }
+
+    fn apply_builtin_cab(&self, preset: CabPresetParam) {
+        let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
+        let cab: BuiltinCab = preset.into();
+        let ir = synthesize_builtin_ir(cab, sr);
+        self.ir_bridge.send_ir(ir);
+
+        if let Ok(mut path) = self.params.custom_ir_path.lock() {
+            *path = None;
+        }
+        if let Ok(mut label) = self.telemetry.active_ir_label.lock() {
+            *label = cab.name().to_string();
+        }
+        if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+            *status = "Built-in studio cab active".to_string();
+        }
+    }
+
+    fn browse_and_load_wav_ir(&self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Load Cabinet Impulse Response (.wav)")
+            .add_filter("WAV Impulse Response", &["wav", "WAV"])
+            .pick_file()
+        {
+            self.load_ir_from_path(path);
+        }
+    }
+
+    fn load_ir_from_path(&self, path: PathBuf) {
+        let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
+        match load_wav_ir(&path, sr) {
+            Ok(loaded) => {
+                self.ir_bridge.send_ir(loaded.samples);
+                if let Ok(mut saved) = self.params.custom_ir_path.lock() {
+                    *saved = loaded.path;
+                }
+                if let Ok(mut label) = self.telemetry.active_ir_label.lock() {
+                    *label = loaded.name;
+                }
+                if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                    *status = "Custom .WAV IR loaded".to_string();
+                }
+            }
+            Err(err) => {
+                if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                    *status = err;
+                }
+            }
+        }
+    }
+}
+
+impl NiceEguiApp for ObsidianEguiApp {
+    fn build(
+        &mut self,
+        egui_ctx: egui::Context,
+        nice_gui_ctx: GuiContext,
+        _frame: &mut Frame,
+    ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = Color32::from_rgb(16, 18, 23);
+        visuals.window_fill = Color32::from_rgb(16, 18, 23);
+        visuals.override_text_color = Some(Color32::from_rgb(228, 232, 240));
+        egui_ctx.set_visuals(visuals);
+
+        self.gui_ctx = Some(nice_gui_ctx);
+        Ok(())
+    }
+
+    fn editor_closed(&mut self) {
+        self.gui_ctx = None;
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut Frame) {
+        self.ir_bridge.drain_recycled();
+
+        let Some(gui_ctx) = self.gui_ctx.clone() else {
+            return;
+        };
+        let setter = gui_ctx.param_setter();
+
+        // Sync MIDI Program Change scene requests (PC 0-3) from the audio thread
+        let midi_scene = self.telemetry.pending_midi_scene.swap(-1, Ordering::Relaxed);
+        if (0..=3).contains(&midi_scene) {
+            let ch = match midi_scene {
+                0 => ChannelParam::Acoustic,
+                1 => ChannelParam::Clean,
+                2 => ChannelParam::Rhythm,
+                _ => ChannelParam::Lead,
+            };
+            self.set_param(&setter, &self.params.channel, ch);
+            if self.link_channel_presets {
+                self.apply_channel_defaults(&setter, ch);
+            }
+        }
+
+        // Sync FCB1010 top-row Stompbox CCs (CC 20-26) into DAW params
+        let fx_params: [&BoolParam; 7] = [
+            &self.params.boost,
+            &self.params.mark_eq_enabled,
+            &self.params.doubler_enabled,
+            &self.params.chorus_enabled,
+            &self.params.delay_enabled,
+            &self.params.reverb_enabled,
+            &self.params.room_thump,
+        ];
+        for (i, p) in fx_params.iter().enumerate() {
+            let v = self.telemetry.pending_midi_fx[i].swap(-1, Ordering::Relaxed);
+            if v == 0 || v == 1 {
+                self.set_param(&setter, *p, v == 1);
+            }
+        }
+
+        let accent = self.channel_accent();
+
+        // Detect DAW automation changing the built-in cab preset
+        let current_preset = self.params.builtin_cab.value();
+        if current_preset != self.last_cab_preset {
+            self.last_cab_preset = current_preset;
+            let has_custom = self
+                .params
+                .custom_ir_path
+                .lock()
+                .ok()
+                .and_then(|p| p.clone())
+                .is_some();
+            if !has_custom {
+                self.apply_builtin_cab(current_preset);
+            }
+        }
+
+        let bg_rect = ui.max_rect();
+        ui.painter().rect_filled(bg_rect, 0.0, Color32::from_rgb(15, 17, 22));
+        let top_bar = Rect::from_min_size(bg_rect.min, vec2(bg_rect.width(), 3.0));
+        ui.painter().rect_filled(top_bar, 0.0, accent);
+
+        ui.add_space(9.0);
+
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(16, 4))
+            .show(ui, |ui| {
+                // === ROW 1: HEADER + CHANNEL FOOTSWITCHES + METERS (848 px inner) ===
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new("OBSIDIAN-7")
+                                .font(FontId::proportional(23.0))
+                                .strong()
+                                .color(Color32::from_rgb(240, 244, 250)),
+                        );
+                        ui.label(
+                            egui::RichText::new("7-STRING METAL AMP & RACK")
+                                .font(FontId::proportional(9.5))
+                                .color(Color32::from_rgb(132, 140, 158)),
+                        );
+                    });
+
+                    ui.add_space(12.0);
+
+                    let active_ch = self.params.channel.value();
+                    for (ch, label, color) in [
+                        (
+                            ChannelParam::Acoustic,
+                            "ACOUSTIC",
+                            Color32::from_rgb(218, 178, 108),
+                        ),
+                        (ChannelParam::Clean, "CLEAN", Color32::from_rgb(78, 205, 196)),
+                        (ChannelParam::Rhythm, "RHYTHM", Color32::from_rgb(230, 57, 70)),
+                        (ChannelParam::Lead, "LEAD", Color32::from_rgb(244, 162, 97)),
+                    ] {
+                        if channel_switch(ui, label, active_ch == ch, color) {
+                            self.set_param(&setter, &self.params.channel, ch);
+                            if self.link_channel_presets {
+                                self.apply_channel_defaults(&setter, ch);
+                            }
+                        }
+                    }
+
+                    ui.add_space(4.0);
+                    if pill_toggle(
+                        ui,
+                        "AUTO EQ",
+                        self.link_channel_presets,
+                        Color32::from_rgb(138, 152, 185),
+                    ) {
+                        self.link_channel_presets = !self.link_channel_presets;
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let os_on = self.params.oversample_4x.value();
+                        if pill_toggle(ui, "4x OS", os_on, Color32::from_rgb(120, 175, 255)) {
+                            self.set_param(&setter, &self.params.oversample_4x, !os_on);
+                        }
+
+                        ui.add_space(10.0);
+                        let in_pk = self.telemetry.input_peak.load(Ordering::Relaxed);
+                        let out_pk = self.telemetry.output_peak.load(Ordering::Relaxed);
+                        draw_level_meter(ui, "OUT", out_pk, accent);
+                        ui.add_space(10.0);
+                        draw_level_meter(ui, "IN", in_pk, Color32::from_rgb(100, 210, 160));
+                    });
+                });
+
+                ui.add_space(8.0);
+
+                // === ROW 2: MAIN AMP FACEPLATE (184 + 8 + 226 + 8 + 422 = 848 px) ===
+                ui.horizontal(|ui| {
+                    // --- PANEL A: INPUT & DI NOISE GATE (184 px) ---
+                    section_panel(ui, "INPUT / DI GATE", 184.0, 224.0, accent, |ui| {
+                        ui.horizontal(|ui| {
+                            draw_knob(ui, &self.params.input_db, &setter, "INPUT", 52.0, accent);
+                            ui.add_space(10.0);
+                            draw_knob(
+                                ui,
+                                &self.params.gate_thresh_db,
+                                &setter,
+                                "GATE",
+                                52.0,
+                                accent,
+                            );
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            draw_knob(
+                                ui,
+                                &self.params.gate_release_ms,
+                                &setter,
+                                "RELEASE",
+                                46.0,
+                                accent,
+                            );
+                            ui.add_space(12.0);
+                            ui.vertical(|ui| {
+                                ui.add_space(10.0);
+                                let gate_gain = self.telemetry.gate_gain.load(Ordering::Relaxed);
+                                let open = gate_gain > 0.5;
+                                let led_col = if open {
+                                    Color32::from_rgb(76, 220, 130)
+                                } else {
+                                    Color32::from_rgb(230, 70, 75)
+                                };
+                                ui.horizontal(|ui| {
+                                    let (r, _) =
+                                        ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                                    ui.painter().circle_filled(r.center(), 4.5, led_col);
+                                    ui.label(
+                                        egui::RichText::new(if open { "OPEN" } else { "CLAMP" })
+                                            .font(FontId::proportional(10.0))
+                                            .strong()
+                                            .color(led_col),
+                                    );
+                                });
+                                ui.label(
+                                    egui::RichText::new("DI Sidechain")
+                                        .font(FontId::proportional(9.2))
+                                        .color(Color32::from_rgb(125, 132, 148)),
+                                );
+                            });
+                        });
+                    });
+
+                    ui.add_space(8.0);
+
+                    // --- PANEL B: PREAMP & SWITCHABLE BOOST (226 px) ---
+                    section_panel(ui, "PREAMP / BOOST", 226.0, 224.0, accent, |ui| {
+                        ui.horizontal(|ui| {
+                            let boost_on = self.params.boost.value();
+                            if pill_toggle(
+                                ui,
+                                "BOOST",
+                                boost_on,
+                                Color32::from_rgb(80, 225, 120),
+                            ) {
+                                self.set_param(&setter, &self.params.boost, !boost_on);
+                            }
+                            ui.add_space(4.0);
+                            let bm = self.params.boost_mode.value();
+                            for (mode, label) in [
+                                (BoostModeParam::Od808, "808"),
+                                (BoostModeParam::Grind33, "33"),
+                                (BoostModeParam::TcPre, "TC"),
+                            ] {
+                                if mini_pill(
+                                    ui,
+                                    label,
+                                    bm == mode,
+                                    Color32::from_rgb(110, 225, 150),
+                                ) {
+                                    self.set_param(&setter, &self.params.boost_mode, mode);
+                                }
+                            }
+                        });
+
+                        ui.add_space(10.0);
+
+                        ui.horizontal(|ui| {
+                            ui.add_space(6.0);
+                            ui.vertical(|ui| {
+                                ui.add_space(14.0);
+                                draw_knob(
+                                    ui,
+                                    &self.params.tight_hz,
+                                    &setter,
+                                    "TIGHT",
+                                    52.0,
+                                    accent,
+                                );
+                            });
+                            ui.add_space(20.0);
+                            draw_knob(ui, &self.params.gain, &setter, "GAIN", 74.0, accent);
+                        });
+                    });
+
+                    ui.add_space(8.0);
+
+                    // --- PANEL C: TONE STACK, POWER AMP & PARALLEL DUAL AMP (422 px) ---
+                    section_panel(ui, "TONE STACK / DUAL POWER", 422.0, 224.0, accent, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 16.0;
+                            draw_knob(ui, &self.params.bass, &setter, "BASS", 52.0, accent);
+                            draw_knob(ui, &self.params.mid, &setter, "MID", 52.0, accent);
+                            draw_knob(ui, &self.params.treble, &setter, "TREBLE", 52.0, accent);
+                            draw_knob(ui, &self.params.depth, &setter, "DEPTH", 52.0, accent);
+                            draw_knob(
+                                ui,
+                                &self.params.presence,
+                                &setter,
+                                "PRESENCE",
+                                52.0,
+                                accent,
+                            );
+                        });
+
+                        ui.add_space(8.0);
+
+                        // Bottom sub-row: MASTER + Parallel DUAL AMP Blender
+                        let dual_col = Color32::from_rgb(245, 158, 86);
+                        ui.horizontal(|ui| {
+                            ui.add_space(4.0);
+                            draw_knob(ui, &self.params.output_db, &setter, "MASTER", 46.0, accent);
+                            ui.add_space(16.0);
+
+                            // Subtle framed Dual-Amp module
+                            egui::Frame::NONE
+                                .fill(Color32::from_rgb(17, 20, 26))
+                                .stroke(Stroke::new(1.0, Color32::from_rgb(44, 50, 62)))
+                                .corner_radius(CornerRadius::same(5))
+                                .inner_margin(egui::Margin::symmetric(10, 6))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.horizontal(|ui| {
+                                                let dual_on = self.params.dual_amp_enabled.value();
+                                                if pill_toggle(
+                                                    ui,
+                                                    if dual_on { "DUAL AMP ON" } else { "DUAL AMP" },
+                                                    dual_on,
+                                                    dual_col,
+                                                ) {
+                                                    self.set_param(
+                                                        &setter,
+                                                        &self.params.dual_amp_enabled,
+                                                        !dual_on,
+                                                    );
+                                                }
+                                            });
+                                            ui.add_space(5.0);
+                                            ui.horizontal(|ui| {
+                                                let dv = self.params.dual_amp_voice.value();
+                                                for (v, lbl) in [
+                                                    (DualVoiceParam::Grind5150, "5150"),
+                                                    (DualVoiceParam::RectoModern, "RECTO"),
+                                                    (DualVoiceParam::CleanClarity, "CLEAN"),
+                                                ] {
+                                                    if mini_pill(ui, lbl, dv == v, dual_col) {
+                                                        self.set_param(
+                                                            &setter,
+                                                            &self.params.dual_amp_voice,
+                                                            v,
+                                                        );
+                                                    }
+                                                }
+                                            });
+                                        });
+                                        ui.add_space(12.0);
+                                        draw_knob(
+                                            ui,
+                                            &self.params.dual_amp_blend,
+                                            &setter,
+                                            "BLEND",
+                                            42.0,
+                                            dual_col,
+                                        );
+                                    });
+                                });
+                        });
+                    });
+                });
+
+                ui.add_space(8.0);
+
+                // === ROW 3: LOWER RACK DECK TAB BAR ===
+                let fx_any_on = self.params.drop_semitones.value() != 0
+                    || self.params.wah_enabled.value()
+                    || self.telemetry.wah_active.load(Ordering::Relaxed)
+                    || self.params.doubler_enabled.value()
+                    || self.params.chorus_enabled.value()
+                    || self.params.delay_enabled.value()
+                    || self.params.reverb_enabled.value();
+
+                ui.horizontal(|ui| {
+                    if rack_tab_button(
+                        ui,
+                        "MARK V 5-BAND EQ  •  CAB IR  •  CHUG",
+                        self.active_tab == RackTab::EqCab,
+                        self.params.mark_eq_enabled.value(),
+                        accent,
+                    ) {
+                        self.active_tab = RackTab::EqCab;
+                    }
+                    ui.add_space(8.0);
+                    if rack_tab_button(
+                        ui,
+                        "PEDALS (DROP / WAH)  •  STEREO FX RACK",
+                        self.active_tab == RackTab::PedalsFx,
+                        fx_any_on,
+                        Color32::from_rgb(86, 196, 232),
+                    ) {
+                        self.active_tab = RackTab::PedalsFx;
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new("FCB1010: PC 0-3 Ch • CC 4/11/27 Wah • CC 7 Swell • CC 20-26 FX")
+                                .font(FontId::proportional(9.0))
+                                .color(Color32::from_rgb(112, 120, 138)),
+                        );
+                    });
+                });
+
+                ui.add_space(6.0);
+
+                // === ROW 4: ACTIVE LOWER RACK DECK (848 x 276 px) ===
+                match self.active_tab {
+                    RackTab::EqCab => self.ui_tab_eq_cab(ui, &setter, accent),
+                    RackTab::PedalsFx => self.ui_tab_pedals_fx(ui, &setter, accent),
+                }
+            });
+    }
+}
+
+impl ObsidianEguiApp {
+    /// Tab 1: Mesa Mark V 5-Band Graphic EQ | Cab IR Convolver | Chug & Room Thump
+    fn ui_tab_eq_cab(&mut self, ui: &mut Ui, setter: &ParamSetter, accent: Color32) {
+        let eq_col = Color32::from_rgb(244, 184, 76);
+
+        ui.horizontal(|ui| {
+            // --- LEFT (368 x 276): MESA MARK V 5-BAND GRAPHIC EQ ---
+            section_panel(ui, "MARK V 5-BAND GRAPHIC EQ", 368.0, 276.0, eq_col, |ui| {
+                ui.horizontal(|ui| {
+                    let geq_on = self.params.mark_eq_enabled.value();
+                    if pill_toggle(ui, if geq_on { "EQ ON" } else { "EQ OFF" }, geq_on, eq_col) {
+                        self.set_param(setter, &self.params.mark_eq_enabled, !geq_on);
+                    }
+                    ui.add_space(6.0);
+                    if mini_pill(ui, "FLAT", false, eq_col) {
+                        self.set_geq_curve(setter, true, [0.0, 0.0, 0.0, 0.0, 0.0]);
+                    }
+                    if mini_pill(ui, "V-SCOOP", false, eq_col) {
+                        self.set_geq_curve(setter, true, [3.5, 1.0, -5.5, 3.0, 2.0]);
+                    }
+                    if mini_pill(ui, "LOOMIS", false, eq_col) {
+                        self.set_geq_curve(setter, true, [2.0, -1.5, 1.0, 3.5, 1.0]);
+                    }
+                    if mini_pill(ui, "LEAD", false, eq_col) {
+                        self.set_geq_curve(setter, true, [1.0, 1.5, 3.0, 2.5, 0.0]);
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // 5 iconic Mesa Mark V vertical faders
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.spacing_mut().item_spacing.x = 18.0;
+                    draw_geq_fader(ui, &self.params.mark_eq_80, setter, "80 Hz", eq_col);
+                    draw_geq_fader(ui, &self.params.mark_eq_240, setter, "240 Hz", eq_col);
+                    draw_geq_fader(ui, &self.params.mark_eq_750, setter, "750 Hz", eq_col);
+                    draw_geq_fader(ui, &self.params.mark_eq_2200, setter, "2.2 kHz", eq_col);
+                    draw_geq_fader(ui, &self.params.mark_eq_6600, setter, "6.6 kHz", eq_col);
+                });
+            });
+
+            ui.add_space(8.0);
+
+            // --- RIGHT STACK (472 px wide = 848 - 368 - 8) ---
+            ui.vertical(|ui| {
+                // CABINET IR CONVOLVER (472 x 140)
+                section_panel(ui, "CABINET IR CONVOLVER", 472.0, 140.0, accent, |ui| {
+                    ui.horizontal(|ui| {
+                        let cab_on = self.params.cab_enabled.value();
+                        if pill_toggle(
+                            ui,
+                            if cab_on { "CAB ON" } else { "BYP" },
+                            cab_on,
+                            accent,
+                        ) {
+                            self.set_param(setter, &self.params.cab_enabled, !cab_on);
+                        }
+
+                        ui.add_space(4.0);
+                        let has_custom = self
+                            .params
+                            .custom_ir_path
+                            .lock()
+                            .ok()
+                            .and_then(|p| p.clone())
+                            .is_some();
+
+                        for (preset, short_name) in [
+                            (CabPresetParam::ObsidianV30, "V30"),
+                            (CabPresetParam::ShadowDark, "Dark"),
+                            (CabPresetParam::GlassOpen, "Clean"),
+                            (CabPresetParam::AcousticDread, "Acoust"),
+                        ] {
+                            let selected =
+                                !has_custom && self.params.builtin_cab.value() == preset;
+                            if mini_pill(
+                                ui,
+                                short_name,
+                                selected,
+                                Color32::from_rgb(145, 165, 210),
+                            ) {
+                                self.set_param(setter, &self.params.builtin_cab, preset);
+                                self.last_cab_preset = preset;
+                                self.apply_builtin_cab(preset);
+                            }
+                        }
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Load .WAV...")
+                                            .font(FontId::proportional(10.0))
+                                            .strong(),
+                                    )
+                                    .fill(Color32::from_rgb(42, 48, 62))
+                                    .corner_radius(CornerRadius::same(4)),
+                                )
+                                .clicked()
+                            {
+                                self.browse_and_load_wav_ir();
+                            }
+                        });
+                    });
+
+                    ui.add_space(8.0);
+
+                    let ir_label = self
+                        .telemetry
+                        .active_ir_label
+                        .lock()
+                        .map(|s| s.clone())
+                        .unwrap_or_default();
+                    let status = self
+                        .telemetry
+                        .ir_status_msg
+                        .lock()
+                        .map(|s| s.clone())
+                        .unwrap_or_default();
+
+                    egui::Frame::NONE
+                        .fill(Color32::from_rgb(12, 14, 18))
+                        .stroke(Stroke::new(1.0, Color32::from_rgb(42, 47, 58)))
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(egui::Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("ACTIVE IR:")
+                                        .font(FontId::proportional(9.5))
+                                        .strong()
+                                        .color(Color32::from_rgb(130, 138, 156)),
+                                );
+                                ui.label(
+                                    egui::RichText::new(ir_label)
+                                        .font(FontId::proportional(11.5))
+                                        .strong()
+                                        .color(Color32::from_rgb(235, 240, 248)),
+                                );
+                            });
+                            ui.label(
+                                egui::RichText::new(status)
+                                    .font(FontId::proportional(9.5))
+                                    .color(Color32::from_rgb(120, 130, 148)),
+                            );
+                        });
+                });
+
+                ui.add_space(8.0);
+
+                // CHUG CONTROL & ROOM THUMP / MIX CUT (472 x 128)
+                section_panel(ui, "CHUG CONTROL & LOW-END (170 Hz)", 472.0, 128.0, accent, |ui| {
+                    ui.horizontal(|ui| {
+                        draw_knob(ui, &self.params.chug_tamer, setter, "TAMER", 48.0, accent);
+                        ui.add_space(16.0);
+                        ui.vertical(|ui| {
+                            ui.add_space(4.0);
+                            let gr_db = self.telemetry.chug_gr_db.load(Ordering::Relaxed);
+                            ui.label(
+                                egui::RichText::new(format!("PALM-MUTE GR: -{gr_db:.1} dB"))
+                                    .font(FontId::proportional(10.0))
+                                    .strong()
+                                    .color(accent),
+                            );
+                            ui.add_space(4.0);
+                            let (rect, _) =
+                                ui.allocate_exact_size(vec2(170.0, 9.0), Sense::hover());
+                            ui.painter()
+                                .rect_filled(rect, 2.0, Color32::from_rgb(12, 14, 18));
+                            let frac = (gr_db / 8.5).clamp(0.0, 1.0);
+                            if frac > 0.01 {
+                                let fill = Rect::from_min_size(
+                                    rect.min,
+                                    vec2(rect.width() * frac, rect.height()),
+                                );
+                                ui.painter().rect_filled(fill, 2.0, accent);
+                            }
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new("Dynamic Sneap C4 170 Hz clamp")
+                                    .font(FontId::proportional(9.5))
+                                    .color(Color32::from_rgb(128, 136, 152)),
+                            );
+                        });
+                        ui.add_space(18.0);
+                        ui.vertical(|ui| {
+                            ui.add_space(6.0);
+                            let thump_on = self.params.room_thump.value();
+                            if pill_toggle(
+                                ui,
+                                if thump_on { "ROOM THUMP" } else { "MIX CUT" },
+                                thump_on,
+                                Color32::from_rgb(245, 145, 72),
+                            ) {
+                                self.set_param(setter, &self.params.room_thump, !thump_on);
+                            }
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(if thump_on {
+                                    "Live 4x12 chest\n48 Hz low-B body"
+                                } else {
+                                    "Studio mix curve\n78 Hz bass HPF"
+                                })
+                                .font(FontId::proportional(9.5))
+                                .color(Color32::from_rgb(130, 138, 154)),
+                            );
+                        });
+                    });
+                });
+            });
+        });
+    }
+
+    /// Tab 2: Pre-Amp Stompboxes (Drop-Tune + Auto-Engage Wah) & Post-Cab Stereo FX Rack
+    fn ui_tab_pedals_fx(&mut self, ui: &mut Ui, setter: &ParamSetter, _accent: Color32) {
+        // --- TOP ROW: PRE-AMP STOMPBOXES (360 + 8 + 480 = 848 px, 134 px tall) ---
+        ui.horizontal(|ui| {
+            let drop_col = Color32::from_rgb(225, 108, 255);
+            section_panel(ui, "DROP-TUNE PITCH (PRE-AMP)", 360.0, 134.0, drop_col, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.add_space(4.0);
+                        let semi = self.params.drop_semitones.value();
+                        ui.horizontal(|ui| {
+                            for (val, lbl) in [(0, "OFF"), (-1, "-1"), (-2, "-2"), (-5, "-5"), (-12, "-12")] {
+                                if mini_pill(ui, lbl, semi == val, drop_col) {
+                                    self.set_param(setter, &self.params.drop_semitones, val);
+                                }
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new("Zero-latency bypass at OFF\nLower MIX for octave blend")
+                                .font(FontId::proportional(9.5))
+                                .color(Color32::from_rgb(128, 136, 152)),
+                        );
+                    });
+                    ui.add_space(10.0);
+                    draw_knob(ui, &self.params.drop_semitones, setter, "SHIFT", 44.0, drop_col);
+                    ui.add_space(6.0);
+                    draw_knob(ui, &self.params.drop_mix, setter, "MIX", 44.0, drop_col);
+                });
+            });
+
+            ui.add_space(8.0);
+
+            let wah_col = Color32::from_rgb(255, 198, 72);
+            section_panel(ui, "INDUCTOR WAH (PRE-AMP • AUTO-ENGAGE)", 480.0, 134.0, wah_col, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let w_on = self.params.wah_enabled.value();
+                            if pill_toggle(ui, if w_on { "WAH ON" } else { "MANUAL" }, w_on, wah_col) {
+                                self.set_param(setter, &self.params.wah_enabled, !w_on);
+                            }
+                            let auto_on = self.params.wah_auto_engage.value();
+                            if pill_toggle(
+                                ui,
+                                "AUTO",
+                                auto_on,
+                                Color32::from_rgb(110, 225, 150),
+                            ) {
+                                self.set_param(setter, &self.params.wah_auto_engage, !auto_on);
+                            }
+                        });
+                        ui.add_space(8.0);
+                        let active = self.telemetry.wah_active.load(Ordering::Relaxed);
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                            ui.painter().circle_filled(
+                                r.center(),
+                                4.5,
+                                if active {
+                                    wah_col
+                                } else {
+                                    Color32::from_rgb(55, 60, 72)
+                                },
+                            );
+                            ui.label(
+                                egui::RichText::new(if active { "ENGAGED" } else { "BYPASSED" })
+                                    .font(FontId::proportional(10.0))
+                                    .strong()
+                                    .color(if active {
+                                        wah_col
+                                    } else {
+                                        Color32::from_rgb(130, 138, 154)
+                                    }),
+                            );
+                        });
+                        ui.label(
+                            egui::RichText::new("MIDI CC 4 / CC 11 expression")
+                                .font(FontId::proportional(9.2))
+                                .color(Color32::from_rgb(124, 132, 148)),
+                        );
+                    });
+                    ui.add_space(26.0);
+                    draw_knob(ui, &self.params.wah_pos, setter, "PEDAL", 50.0, wah_col);
+                    ui.add_space(16.0);
+                    draw_knob(ui, &self.params.wah_q, setter, "Q PEAK", 46.0, wah_col);
+                });
+            });
+        });
+
+        ui.add_space(8.0);
+
+        // --- BOTTOM ROW: STEREO POST-FX RACK (144 + 8 + 216 + 8 + 264 + 8 + 200 = 848 px) ---
+        ui.horizontal(|ui| {
+            // 1. LIVE DOUBLER (144 px)
+            let dbl_col = Color32::from_rgb(176, 120, 255);
+            let dbl_on = self.params.doubler_enabled.value();
+            if fx_panel_with_toggle(ui, "DOUBLER", 144.0, 134.0, dbl_on, dbl_col, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(26.0);
+                    draw_knob(
+                        ui,
+                        &self.params.doubler_spread_ms,
+                        setter,
+                        "SPREAD",
+                        46.0,
+                        dbl_col,
+                    );
+                });
+            }) {
+                self.set_param(setter, &self.params.doubler_enabled, !dbl_on);
+            }
+
+            ui.add_space(8.0);
+
+            // 2. ANALOG BBD CHORUS (216 px)
+            let ch_col = Color32::from_rgb(72, 224, 185);
+            let ch_on = self.params.chorus_enabled.value();
+            if fx_panel_with_toggle(ui, "ANALOG CHORUS", 216.0, 134.0, ch_on, ch_col, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    draw_knob(ui, &self.params.chorus_rate_hz, setter, "RATE", 44.0, ch_col);
+                    draw_knob(ui, &self.params.chorus_depth, setter, "DEPTH", 44.0, ch_col);
+                    draw_knob(ui, &self.params.chorus_mix, setter, "MIX", 44.0, ch_col);
+                });
+            }) {
+                self.set_param(setter, &self.params.chorus_enabled, !ch_on);
+            }
+
+            ui.add_space(8.0);
+
+            // 3. DUCKING STEREO DELAY w/ TRAILS (264 px)
+            let dly_col = Color32::from_rgb(86, 196, 232);
+            let dly_on = self.params.delay_enabled.value();
+            if fx_panel_with_toggle(ui, "DELAY (TRAILS)", 264.0, 134.0, dly_on, dly_col, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    draw_knob(ui, &self.params.delay_time_ms, setter, "TIME", 44.0, dly_col);
+                    draw_knob(ui, &self.params.delay_feedback, setter, "FDBK", 44.0, dly_col);
+                    draw_knob(ui, &self.params.delay_mix, setter, "MIX", 44.0, dly_col);
+                    draw_knob(ui, &self.params.delay_duck, setter, "DUCK", 44.0, dly_col);
+                });
+            }) {
+                self.set_param(setter, &self.params.delay_enabled, !dly_on);
+            }
+
+            ui.add_space(8.0);
+
+            // 4. DATTORRO STUDIO REVERB w/ TRAILS (200 px)
+            let rev_col = Color32::from_rgb(138, 168, 255);
+            let rev_on = self.params.reverb_enabled.value();
+            if fx_panel_with_toggle(ui, "REVERB (TRAILS)", 200.0, 134.0, rev_on, rev_col, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    draw_knob(ui, &self.params.reverb_decay, setter, "DECAY", 44.0, rev_col);
+                    draw_knob(ui, &self.params.reverb_tone_hz, setter, "TONE", 44.0, rev_col);
+                    draw_knob(ui, &self.params.reverb_mix, setter, "MIX", 44.0, rev_col);
+                });
+            }) {
+                self.set_param(setter, &self.params.reverb_enabled, !rev_on);
+            }
+        });
+    }
+}
+
+/// Framed gunmetal section panel.
+fn section_panel(
+    ui: &mut Ui,
+    title: &str,
+    width: f32,
+    height: f32,
+    accent: Color32,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    egui::Frame::NONE
+        .fill(Color32::from_rgb(23, 26, 33))
+        .stroke(Stroke::new(1.0, Color32::from_rgb(44, 50, 62)))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_min_size(vec2(width - 24.0, height - 20.0));
+            ui.set_max_size(vec2(width - 24.0, height - 20.0));
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    let (dot_rect, _) = ui.allocate_exact_size(vec2(5.0, 11.0), Sense::hover());
+                    ui.painter().rect_filled(dot_rect, 1.5, accent);
+                    ui.label(
+                        egui::RichText::new(title)
+                            .font(FontId::proportional(10.0))
+                            .strong()
+                            .color(Color32::from_rgb(172, 180, 198)),
+                    );
+                });
+                ui.add_space(6.0);
+                add_contents(ui);
+            });
+        });
+}
+
+/// Compact FX rack module with an illuminated ON/OFF pill right in its header bar.
+fn fx_panel_with_toggle(
+    ui: &mut Ui,
+    title: &str,
+    width: f32,
+    height: f32,
+    active: bool,
+    accent: Color32,
+    add_contents: impl FnOnce(&mut Ui),
+) -> bool {
+    let mut toggled = false;
+    let border_col = if active {
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 110)
+    } else {
+        Color32::from_rgb(44, 50, 62)
+    };
+    egui::Frame::NONE
+        .fill(Color32::from_rgb(23, 26, 33))
+        .stroke(Stroke::new(1.0, border_col))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(10, 9))
+        .show(ui, |ui| {
+            ui.set_min_size(vec2(width - 20.0, height - 18.0));
+            ui.set_max_size(vec2(width - 20.0, height - 18.0));
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    let (dot_rect, _) = ui.allocate_exact_size(vec2(5.0, 11.0), Sense::hover());
+                    ui.painter().rect_filled(
+                        dot_rect,
+                        1.5,
+                        if active {
+                            accent
+                        } else {
+                            Color32::from_rgb(70, 76, 90)
+                        },
+                    );
+                    ui.label(
+                        egui::RichText::new(title)
+                            .font(FontId::proportional(9.5))
+                            .strong()
+                            .color(Color32::from_rgb(172, 180, 198)),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if mini_pill(ui, if active { "ON" } else { "OFF" }, active, accent) {
+                            toggled = true;
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+                add_contents(ui);
+            });
+        });
+    toggled
+}
+
+/// Rack tab selector button with live activity LED.
+fn rack_tab_button(
+    ui: &mut Ui,
+    label: &str,
+    selected: bool,
+    has_active: bool,
+    accent: Color32,
+) -> bool {
+    let desired = vec2(276.0, 26.0);
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    let bg = if selected {
+        Color32::from_rgb(31, 36, 46)
+    } else if response.hovered() {
+        Color32::from_rgb(24, 28, 36)
+    } else {
+        Color32::from_rgb(18, 21, 27)
+    };
+    let border = if selected {
+        Stroke::new(1.3, accent)
+    } else {
+        Stroke::new(1.0, Color32::from_rgb(44, 50, 62))
+    };
+    ui.painter()
+        .rect(rect, CornerRadius::same(4), bg, border, StrokeKind::Inside);
+
+    if has_active {
+        ui.painter()
+            .circle_filled(pos2(rect.left() + 12.0, rect.center().y), 3.0, accent);
+    }
+
+    ui.painter().text(
+        pos2(rect.center().x + 4.0, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(10.0),
+        if selected {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(148, 156, 174)
+        },
+    );
+    response.clicked()
+}
+
+/// Authentic Mesa Boogie Mark V vertical graphic EQ fader (`-12 dB .. +12 dB`).
+fn draw_geq_fader(
+    ui: &mut Ui,
+    param: &FloatParam,
+    setter: &ParamSetter,
+    label: &str,
+    accent: Color32,
+) {
+    ui.vertical(|ui| {
+        ui.set_width(50.0);
+        let track_h = 152.0;
+        let track_w = 24.0;
+
+        ui.vertical_centered(|ui| {
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(track_w, track_h), Sense::click_and_drag());
+
+            if response.drag_started() {
+                setter.begin_set_parameter(param);
+            }
+            if response.dragged() {
+                let fine = ui.input(|i| i.modifiers.shift);
+                let sens = if fine { 0.002 } else { 1.0 / (track_h - 14.0) };
+                let delta = -response.drag_delta().y * sens;
+                let new_norm = (param.unmodulated_normalized_value() + delta).clamp(0.0, 1.0);
+                setter.set_parameter_normalized(param, new_norm);
+            }
+            if response.drag_stopped() {
+                setter.end_set_parameter(param);
+            }
+            if response.double_clicked()
+                || (response.clicked() && ui.input(|i| i.modifiers.command || i.modifiers.ctrl))
+            {
+                setter.begin_set_parameter(param);
+                setter.set_parameter_normalized(param, param.default_normalized_value());
+                setter.end_set_parameter(param);
+            }
+
+            let painter = ui.painter();
+            let cx = rect.center().x;
+            let top = rect.top() + 8.0;
+            let bot = rect.bottom() - 8.0;
+            let mid_y = 0.5 * (top + bot);
+
+            // Recessed fader slot
+            let slot = Rect::from_min_max(pos2(cx - 3.0, top), pos2(cx + 3.0, bot));
+            painter.rect_filled(slot, 2.0, Color32::from_rgb(10, 12, 16));
+
+            // Center 0 dB tick marks
+            painter.line_segment(
+                [pos2(cx - 10.0, mid_y), pos2(cx - 4.0, mid_y)],
+                Stroke::new(1.0, Color32::from_rgb(78, 86, 102)),
+            );
+            painter.line_segment(
+                [pos2(cx + 4.0, mid_y), pos2(cx + 10.0, mid_y)],
+                Stroke::new(1.0, Color32::from_rgb(78, 86, 102)),
+            );
+
+            let norm = param.modulated_normalized_value();
+            let thumb_y = bot - norm * (bot - top);
+
+            // Glowing fill from 0 dB center to fader position
+            let fill_min = thumb_y.min(mid_y);
+            let fill_max = thumb_y.max(mid_y);
+            if (fill_max - fill_min) > 1.0 {
+                let fill = Rect::from_min_max(pos2(cx - 2.5, fill_min), pos2(cx + 2.5, fill_max));
+                painter.rect_filled(fill, 1.5, accent);
+            }
+
+            // Machined Mesa fader cap
+            let cap = Rect::from_center_size(pos2(cx, thumb_y), vec2(20.0, 12.0));
+            let cap_col = if response.dragged() || response.hovered() {
+                Color32::from_rgb(64, 70, 84)
+            } else {
+                Color32::from_rgb(44, 49, 60)
+            };
+            painter.rect(
+                cap,
+                CornerRadius::same(2),
+                cap_col,
+                Stroke::new(1.0, Color32::from_rgb(95, 104, 122)),
+                StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [pos2(cap.left() + 3.0, thumb_y), pos2(cap.right() - 3.0, thumb_y)],
+                Stroke::new(1.8, Color32::from_rgb(245, 248, 255)),
+            );
+
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(label)
+                    .font(FontId::proportional(9.5))
+                    .strong()
+                    .color(Color32::from_rgb(176, 184, 202)),
+            );
+            ui.label(
+                egui::RichText::new(param.to_string())
+                    .font(FontId::proportional(9.0))
+                    .color(Color32::from_rgb(122, 130, 146)),
+            );
+        });
+    });
+}
+
+/// Glowing channel selector footswitch.
+fn channel_switch(ui: &mut Ui, label: &str, active: bool, color: Color32) -> bool {
+    let desired = vec2(74.0, 28.0);
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    let bg = if active {
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 38)
+    } else if response.hovered() {
+        Color32::from_rgb(34, 39, 48)
+    } else {
+        Color32::from_rgb(24, 27, 34)
+    };
+    let border = if active {
+        Stroke::new(1.5, color)
+    } else {
+        Stroke::new(1.0, Color32::from_rgb(52, 58, 70))
+    };
+
+    ui.painter()
+        .rect(rect, CornerRadius::same(4), bg, border, StrokeKind::Inside);
+
+    let led_center = pos2(rect.left() + 12.0, rect.center().y);
+    ui.painter().circle_filled(
+        led_center,
+        3.2,
+        if active {
+            color
+        } else {
+            Color32::from_rgb(55, 60, 72)
+        },
+    );
+
+    ui.painter().text(
+        pos2(rect.center().x + 6.0, rect.center().y),
+        egui::Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(11.0),
+        if active {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(160, 168, 184)
+        },
+    );
+
+    response.clicked()
+}
+
+/// Compact pill toggle button.
+fn pill_toggle(ui: &mut Ui, label: &str, active: bool, color: Color32) -> bool {
+    let text = egui::RichText::new(label)
+        .font(FontId::proportional(10.0))
+        .strong()
+        .color(if active {
+            Color32::from_rgb(15, 18, 22)
+        } else {
+            Color32::from_rgb(175, 182, 198)
+        });
+    let btn = egui::Button::new(text)
+        .fill(if active {
+            color
+        } else {
+            Color32::from_rgb(32, 36, 46)
+        })
+        .stroke(Stroke::new(
+            1.0,
+            if active {
+                color
+            } else {
+                Color32::from_rgb(54, 60, 74)
+            },
+        ))
+        .corner_radius(CornerRadius::same(4));
+    ui.add(btn).clicked()
+}
+
+/// Ultra-compact mini selector pill (for Boost types, Dual Amp voices, GEQ presets, FX toggles).
+fn mini_pill(ui: &mut Ui, label: &str, active: bool, color: Color32) -> bool {
+    let text = egui::RichText::new(label)
+        .font(FontId::proportional(9.2))
+        .strong()
+        .color(if active {
+            Color32::from_rgb(15, 18, 22)
+        } else {
+            Color32::from_rgb(165, 174, 190)
+        });
+    let btn = egui::Button::new(text)
+        .min_size(vec2(26.0, 18.0))
+        .fill(if active {
+            color
+        } else {
+            Color32::from_rgb(28, 32, 41)
+        })
+        .stroke(Stroke::new(
+            1.0,
+            if active {
+                color
+            } else {
+                Color32::from_rgb(50, 56, 70)
+            },
+        ))
+        .corner_radius(CornerRadius::same(3));
+    ui.add(btn).clicked()
+}
+
+/// Compact peak level meter bar.
+fn draw_level_meter(ui: &mut Ui, label: &str, peak_linear: f32, color: Color32) {
+    let db = 20.0 * peak_linear.max(1e-5).log10();
+    let norm = ((db + 48.0) / 48.0).clamp(0.0, 1.0);
+    let meter_col = if db > -0.5 {
+        Color32::from_rgb(255, 70, 70)
+    } else {
+        color
+    };
+
+    ui.allocate_ui_with_layout(vec2(70.0, 26.0), Layout::top_down(Align::LEFT), |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.label(
+            egui::RichText::new(label)
+                .font(FontId::proportional(9.5))
+                .strong()
+                .color(Color32::from_rgb(148, 156, 174)),
+        );
+        let (rect, _) = ui.allocate_exact_size(vec2(68.0, 8.0), Sense::hover());
+        ui.painter()
+            .rect_filled(rect, 2.0, Color32::from_rgb(11, 13, 17));
+        if norm > 0.01 {
+            let fill = Rect::from_min_size(rect.min, vec2(rect.width() * norm, rect.height()));
+            ui.painter().rect_filled(fill, 2.0, meter_col);
+        }
+    });
+}
+
+/// Custom machined rotary amplifier knob bound to a `nice-plug` parameter.
+fn draw_knob<P: Param>(
+    ui: &mut Ui,
+    param: &P,
+    setter: &ParamSetter,
+    label: &str,
+    diameter: f32,
+    accent: Color32,
+) {
+    ui.vertical(|ui| {
+        ui.set_width(diameter + 6.0);
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::splat(diameter), Sense::click_and_drag());
+
+        if response.drag_started() {
+            setter.begin_set_parameter(param);
+        }
+        if response.dragged() {
+            let fine = ui.input(|i| i.modifiers.shift);
+            let sensitivity = if fine { 0.0012 } else { 0.0045 };
+            let delta = -response.drag_delta().y * sensitivity;
+            let new_norm = (param.unmodulated_normalized_value() + delta).clamp(0.0, 1.0);
+            setter.set_parameter_normalized(param, new_norm);
+        }
+        if response.drag_stopped() {
+            setter.end_set_parameter(param);
+        }
+        if response.double_clicked()
+            || (response.clicked() && ui.input(|i| i.modifiers.command || i.modifiers.ctrl))
+        {
+            setter.begin_set_parameter(param);
+            setter.set_parameter_normalized(param, param.default_normalized_value());
+            setter.end_set_parameter(param);
+        }
+
+        let painter = ui.painter();
+        let center = rect.center();
+        let radius = diameter * 0.42;
+        let norm = param.modulated_normalized_value();
+
+        let start_angle = 1.25 * PI;
+        let sweep = -1.5 * PI;
+        let current_angle = start_angle + sweep * norm;
+
+        paint_arc(
+            painter,
+            center,
+            radius + 4.0,
+            start_angle,
+            start_angle + sweep,
+            Stroke::new(3.0, Color32::from_rgb(38, 43, 54)),
+        );
+        if norm > 0.005 {
+            paint_arc(
+                painter,
+                center,
+                radius + 4.0,
+                start_angle,
+                current_angle,
+                Stroke::new(3.0, accent),
+            );
+        }
+
+        let body_col = if response.dragged() || response.hovered() {
+            Color32::from_rgb(42, 46, 56)
+        } else {
+            Color32::from_rgb(32, 36, 44)
+        };
+        painter.circle_filled(center, radius, body_col);
+        painter.circle_stroke(
+            center,
+            radius,
+            Stroke::new(1.2, Color32::from_rgb(66, 73, 88)),
+        );
+
+        let dir = vec2(current_angle.cos(), -current_angle.sin());
+        let p0 = center + dir * (radius * 0.25);
+        let p1 = center + dir * (radius * 0.86);
+        painter.line_segment([p0, p1], Stroke::new(2.2, Color32::from_rgb(245, 248, 255)));
+
+        ui.vertical_centered(|ui| {
+            ui.label(
+                egui::RichText::new(label)
+                    .font(FontId::proportional(9.5))
+                    .strong()
+                    .color(Color32::from_rgb(168, 176, 194)),
+            );
+            ui.label(
+                egui::RichText::new(param.to_string())
+                    .font(FontId::proportional(9.0))
+                    .color(Color32::from_rgb(122, 130, 146)),
+            );
+        });
+    });
+}
+
+fn paint_arc(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    start_angle: f32,
+    end_angle: f32,
+    stroke: Stroke,
+) {
+    let segments = 28;
+    let points: Vec<Pos2> = (0..=segments)
+        .map(|i| {
+            let t = i as f32 / segments as f32;
+            let a = start_angle + (end_angle - start_angle) * t;
+            pos2(center.x + radius * a.cos(), center.y - radius * a.sin())
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, stroke));
+}

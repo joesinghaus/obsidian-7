@@ -1,0 +1,799 @@
+//! Core 3-channel 7-string metal guitar amplifier DSP engine.
+//!
+//! Voiced for crushing, tight, musical 7-string tones (Nevermore / Andy Sneap style):
+//! - **Clean**: Dark, glassy, piano-like cleans with subtle optical leveling
+//! - **Rhythm**: Tight pre-shaped 4-stage cascaded tube preamp with dynamic bias
+//!   compression (percussive pick snap), real inter-stage coupling, and zero fuzz
+//! - **Lead**: Thick, singing vocal mids with fluid sustain and smooth top end
+//! - **Switchable Pre-Boost**: OD808 (classic TS/Maxon) | Grind 33 (Fortin 33 clank) | TC Pre
+//! - **Parallel Dual-Amp Blend**: Blend a complementary Amp B (`5150 Grind`, `Recto Modern`,
+//!   or `Clean Clarity`) right alongside the main amp for massive studio layering
+//! - **Optimized Real-Time Path**: All `exp()` envelope coefficients are precomputed on
+//!   sample-rate changes and SVF `tan()` coefficients only update when controls actually move.
+
+use crate::dsp::oversampler::Oversampler4x;
+use crate::dsp::svf::{OnePoleHp, OnePoleLp, SvfMode, TptSvf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmpChannel {
+    Acoustic = 0,
+    Clean = 1,
+    Rhythm = 2,
+    Lead = 3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoostMode {
+    /// Classic Maxon OD808 / TS9: tight low-cut + 1.15 kHz mid push + smooth diode clip
+    Od808 = 0,
+    /// Fortin 33 / Grind style: aggressive 260 Hz low cut + razor 1.8 kHz pick clank
+    Grind33 = 1,
+    /// TC Electronic Integrated Preamp: high-headroom clean boost + sculpted low/high contour
+    TcPre = 2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DualAmpVoice {
+    /// Tight, biting 5150-style upper-mid chainsaw layer
+    Grind5150 = 0,
+    /// Scooped, massive Modern Rectifier wall layer
+    RectoModern = 1,
+    /// Ultra-clean dynamic DI articulation layer (secret studio chord-definition trick)
+    CleanClarity = 2,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct AmpControl {
+    pub channel: AmpChannel,
+    pub gain: f32,          // 0.0..=1.0
+    pub tight_hz: f32,      // 60.0..=350.0 Hz pre-distortion high-pass
+    pub boost: bool,        // Enable pre-amp boost pedal
+    pub boost_mode: BoostMode,
+    pub bass: f32,          // 0.0..=1.0 (0.5 = neutral)
+    pub mid: f32,           // 0.0..=1.0 (0.5 = neutral)
+    pub treble: f32,        // 0.0..=1.0 (0.5 = neutral)
+    pub depth: f32,         // 0.0..=1.0 (0.5 = neutral) power-amp low resonance
+    pub presence: f32,      // 0.0..=1.0 (0.5 = neutral) power-amp high shelf
+    pub oversample: bool,
+    pub dual_amp: bool,     // Parallel Amp B blending
+    pub dual_voice: DualAmpVoice,
+    pub dual_blend: f32,    // 0.0..=1.0 wet ratio of Amp B
+}
+
+impl Default for AmpControl {
+    fn default() -> Self {
+        Self {
+            channel: AmpChannel::Rhythm,
+            gain: 0.58,
+            tight_hz: 195.0,
+            boost: true,
+            boost_mode: BoostMode::Od808,
+            bass: 0.54,
+            mid: 0.56,
+            treble: 0.56,
+            depth: 0.58,
+            presence: 0.54,
+            oversample: true,
+            dual_amp: false,
+            dual_voice: DualAmpVoice::Grind5150,
+            dual_blend: 0.35,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MetalAmp {
+    base_sr: f64,
+    os_sr: f64,
+    oversampler: Oversampler4x,
+
+    // Pre-computed envelope coefficients (ZERO exp() inside the sample loop!)
+    clean_att: f32,
+    clean_rel: f32,
+    grid_att: f32,
+    grid_rel_rhythm: f32,
+    grid_rel_lead: f32,
+    sag_att: f32,
+    sag_rel: f32,
+
+    // Pre-distortion input shaping (runs at oversampled rate)
+    tight_hpf: OnePoleHp,
+    boost_low_shelf: TptSvf,
+    boost_mid: TptSvf,
+    boost_lp: OnePoleLp,
+
+    // Clean & Acoustic channel optical leveling, pickup contour, and transient snap
+    clean_env: f32,
+    clean_scoop: TptSvf,
+    clean_air: TptSvf,
+    ac_dehumbuck: TptSvf,
+    ac_brilliance: TptSvf,
+    ac_sparkle: TptSvf,
+    ac_snap_hp: OnePoleHp,
+    ac_fast_env: f32,
+    ac_slow_env: f32,
+    ac_fast_att: f32,
+    ac_slow_att: f32,
+    ac_env_rel: f32,
+
+    // Main cascaded preamp inter-stage filters
+    stage1_bright: TptSvf,
+    inter1_hp: OnePoleHp,
+    inter1_lp: OnePoleLp,
+    inter2_mid_focus: TptSvf,
+    inter2_hp: OnePoleHp,
+    inter2_lp: OnePoleLp,
+    cold_dc: OnePoleHp,
+    inter3_lp: OnePoleLp,
+    stage4_dc: OnePoleHp,
+    grid_env: f32,
+
+    // Parallel Amp B (phase-aligned inside the same oversampled pass)
+    b_hp: OnePoleHp,
+    b_mid: TptSvf,
+    b_lp: OnePoleLp,
+    b_dc: OnePoleHp,
+    dual_mix: f32,
+
+    // Tone stack & Power amp (runs at base sample rate)
+    power_low_body: TptSvf,
+    power_dc: OnePoleHp,
+    tone_bass: TptSvf,
+    tone_mid: TptSvf,
+    tone_treble: TptSvf,
+    power_depth: TptSvf,
+    power_presence: TptSvf,
+    power_lp: OnePoleLp,
+    sag_env: f32,
+
+    boost_mix: f32,
+    last_oversample: bool,
+    coeff_tick: u8,
+
+    // Cached control snapshot so SVF tan() coefficients only recompute when knobs move
+    cache_valid: bool,
+    c_channel: AmpChannel,
+    c_boost_mode: BoostMode,
+    c_dual_voice: DualAmpVoice,
+    c_tight_hz: f32,
+    c_bass: f32,
+    c_mid: f32,
+    c_treble: f32,
+    c_depth: f32,
+    c_presence: f32,
+}
+
+impl MetalAmp {
+    pub fn new(sample_rate: f64) -> Self {
+        let base_sr = sample_rate.max(8000.0);
+        let os_sr = base_sr * 4.0;
+
+        let mut amp = Self {
+            base_sr,
+            os_sr,
+            oversampler: Oversampler4x::new(),
+
+            clean_att: 0.99,
+            clean_rel: 0.999,
+            grid_att: 0.99,
+            grid_rel_rhythm: 0.999,
+            grid_rel_lead: 0.999,
+            sag_att: 0.99,
+            sag_rel: 0.999,
+
+            tight_hpf: OnePoleHp::new(os_sr, 180.0),
+            boost_low_shelf: TptSvf::new(os_sr, SvfMode::LowShelf, 220.0, 0.707, -4.5),
+            boost_mid: TptSvf::new(os_sr, SvfMode::Bell, 1150.0, 1.1, 4.5),
+            boost_lp: OnePoleLp::new(os_sr, 4600.0),
+
+            clean_env: 0.0,
+            clean_scoop: TptSvf::new(os_sr, SvfMode::Bell, 360.0, 0.9, -3.0),
+            clean_air: TptSvf::new(os_sr, SvfMode::HighShelf, 5800.0, 0.707, 3.0),
+            ac_dehumbuck: TptSvf::new(os_sr, SvfMode::Bell, 480.0, 0.85, -6.5),
+            ac_brilliance: TptSvf::new(os_sr, SvfMode::HighShelf, 3600.0, 0.65, 7.5),
+            ac_sparkle: TptSvf::new(os_sr, SvfMode::HighShelf, 8200.0, 0.707, 4.0),
+            ac_snap_hp: OnePoleHp::new(os_sr, 2400.0),
+            ac_fast_env: 0.0,
+            ac_slow_env: 0.0,
+            ac_fast_att: 0.99,
+            ac_slow_att: 0.999,
+            ac_env_rel: 0.999,
+
+            stage1_bright: TptSvf::new(os_sr, SvfMode::HighShelf, 1800.0, 0.707, 2.5),
+            inter1_hp: OnePoleHp::new(os_sr, 65.0),
+            inter1_lp: OnePoleLp::new(os_sr, 5200.0),
+            inter2_mid_focus: TptSvf::new(os_sr, SvfMode::Bell, 1850.0, 1.2, 2.8),
+            inter2_hp: OnePoleHp::new(os_sr, 95.0),
+            inter2_lp: OnePoleLp::new(os_sr, 4500.0),
+            cold_dc: OnePoleHp::new(os_sr, 35.0),
+            inter3_lp: OnePoleLp::new(os_sr, 4200.0),
+            stage4_dc: OnePoleHp::new(os_sr, 25.0),
+            grid_env: 0.0,
+
+            b_hp: OnePoleHp::new(os_sr, 140.0),
+            b_mid: TptSvf::new(os_sr, SvfMode::Bell, 1650.0, 1.15, 4.0),
+            b_lp: OnePoleLp::new(os_sr, 4600.0),
+            b_dc: OnePoleHp::new(os_sr, 28.0),
+            dual_mix: 0.0,
+
+            power_low_body: TptSvf::new(base_sr, SvfMode::Bell, 420.0, 0.85, -3.5),
+            power_dc: OnePoleHp::new(base_sr, 18.0),
+            tone_bass: TptSvf::new(base_sr, SvfMode::LowShelf, 115.0, 0.72, 0.0),
+            tone_mid: TptSvf::new(base_sr, SvfMode::Bell, 720.0, 0.80, 0.0),
+            tone_treble: TptSvf::new(base_sr, SvfMode::HighShelf, 2400.0, 0.72, 0.0),
+            power_depth: TptSvf::new(base_sr, SvfMode::LowShelf, 100.0, 0.85, 0.0),
+            power_presence: TptSvf::new(base_sr, SvfMode::HighShelf, 3500.0, 0.75, 0.0),
+            power_lp: OnePoleLp::new(base_sr, 8500.0),
+            sag_env: 0.0,
+
+            boost_mix: 0.0,
+            last_oversample: true,
+            coeff_tick: 0,
+
+            cache_valid: false,
+            c_channel: AmpChannel::Rhythm,
+            c_boost_mode: BoostMode::Od808,
+            c_dual_voice: DualAmpVoice::Grind5150,
+            c_tight_hz: -1.0,
+            c_bass: -1.0,
+            c_mid: -1.0,
+            c_treble: -1.0,
+            c_depth: -1.0,
+            c_presence: -1.0,
+        };
+        amp.recompute_env_coeffs();
+        amp
+    }
+
+    fn recompute_env_coeffs(&mut self) {
+        let os = self.os_sr as f32;
+        let base = self.base_sr as f32;
+        self.clean_att = (-1.0 / (0.012 * os)).exp();
+        self.clean_rel = (-1.0 / (0.180 * os)).exp();
+        self.ac_fast_att = (-1.0 / (0.0015 * os)).exp();
+        self.ac_slow_att = (-1.0 / (0.032 * os)).exp();
+        self.ac_env_rel = (-1.0 / (0.085 * os)).exp();
+        self.grid_att = (-1.0 / (0.002 * os)).exp();
+        self.grid_rel_rhythm = (-1.0 / (0.045 * os)).exp();
+        self.grid_rel_lead = (-1.0 / (0.055 * os)).exp();
+        self.sag_att = (-1.0 / (0.014 * base)).exp();
+        self.sag_rel = (-1.0 / (0.105 * base)).exp();
+    }
+
+    pub fn set_sample_rate(&mut self, sample_rate: f64) {
+        self.base_sr = sample_rate.max(8000.0);
+        self.update_internal_rates(self.last_oversample);
+
+        self.power_low_body.set_sample_rate(self.base_sr);
+        self.power_dc.set_cutoff(self.base_sr, 18.0);
+        self.tone_bass.set_sample_rate(self.base_sr);
+        self.tone_mid.set_sample_rate(self.base_sr);
+        self.tone_treble.set_sample_rate(self.base_sr);
+        self.power_depth.set_sample_rate(self.base_sr);
+        self.power_presence.set_sample_rate(self.base_sr);
+        self.power_lp.set_cutoff(self.base_sr, 8500.0);
+        self.cache_valid = false;
+    }
+
+    fn update_internal_rates(&mut self, oversample: bool) {
+        self.last_oversample = oversample;
+        self.os_sr = if oversample {
+            self.base_sr * 4.0
+        } else {
+            self.base_sr
+        };
+        self.recompute_env_coeffs();
+
+        self.tight_hpf.set_cutoff(self.os_sr, 180.0);
+        self.boost_low_shelf.set_sample_rate(self.os_sr);
+        self.boost_mid.set_sample_rate(self.os_sr);
+        self.boost_lp.set_cutoff(self.os_sr, 4600.0);
+
+        self.clean_scoop.set_sample_rate(self.os_sr);
+        self.clean_air.set_sample_rate(self.os_sr);
+        self.ac_dehumbuck.set_sample_rate(self.os_sr);
+        self.ac_brilliance.set_sample_rate(self.os_sr);
+        self.ac_sparkle.set_sample_rate(self.os_sr);
+        self.ac_snap_hp.set_cutoff(self.os_sr, 2400.0);
+
+        self.stage1_bright.set_sample_rate(self.os_sr);
+        self.inter1_hp.set_cutoff(self.os_sr, 65.0);
+        self.inter1_lp.set_cutoff(self.os_sr, 5200.0);
+        self.inter2_mid_focus.set_sample_rate(self.os_sr);
+        self.inter2_hp.set_cutoff(self.os_sr, 95.0);
+        self.inter2_lp.set_cutoff(self.os_sr, 4500.0);
+        self.cold_dc.set_cutoff(self.os_sr, 35.0);
+        self.inter3_lp.set_cutoff(self.os_sr, 4200.0);
+        self.stage4_dc.set_cutoff(self.os_sr, 25.0);
+
+        self.b_hp.set_cutoff(self.os_sr, 140.0);
+        self.b_mid.set_sample_rate(self.os_sr);
+        self.b_lp.set_cutoff(self.os_sr, 4600.0);
+        self.b_dc.set_cutoff(self.os_sr, 28.0);
+        self.cache_valid = false;
+    }
+
+    pub fn reset(&mut self) {
+        self.oversampler.reset();
+        self.tight_hpf.reset();
+        self.boost_low_shelf.reset();
+        self.boost_mid.reset();
+        self.boost_lp.reset();
+        self.clean_env = 0.0;
+        self.clean_scoop.reset();
+        self.clean_air.reset();
+        self.ac_dehumbuck.reset();
+        self.ac_brilliance.reset();
+        self.ac_sparkle.reset();
+        self.ac_snap_hp.reset();
+        self.ac_fast_env = 0.0;
+        self.ac_slow_env = 0.0;
+        self.stage1_bright.reset();
+        self.inter1_hp.reset();
+        self.inter1_lp.reset();
+        self.inter2_mid_focus.reset();
+        self.inter2_hp.reset();
+        self.inter2_lp.reset();
+        self.cold_dc.reset();
+        self.inter3_lp.reset();
+        self.stage4_dc.reset();
+        self.grid_env = 0.0;
+        self.b_hp.reset();
+        self.b_mid.reset();
+        self.b_lp.reset();
+        self.b_dc.reset();
+        self.dual_mix = 0.0;
+        self.power_low_body.reset();
+        self.power_dc.reset();
+        self.tone_bass.reset();
+        self.tone_mid.reset();
+        self.tone_treble.reset();
+        self.power_depth.reset();
+        self.power_presence.reset();
+        self.power_lp.reset();
+        self.sag_env = 0.0;
+        self.coeff_tick = 0;
+        self.cache_valid = false;
+    }
+
+    /// Smooth algebraic tube-triode saturation (softer knee than `tanh` -> woody,
+    /// harmonic, less buzz-saw fizz, rich 2nd + 3rd order overtones).
+    #[inline(always)]
+    fn triode_stage(x: f32, drive: f32, bias: f32) -> f32 {
+        let s = x * drive + bias;
+        let shape = |v: f32| -> f32 {
+            if v >= 0.0 {
+                let a = v * 1.15;
+                a / (1.0 + a * a).sqrt() / 1.15
+            } else {
+                let a = v * 0.78;
+                a / (1.0 + a * a).sqrt() / 0.78
+            }
+        };
+        shape(s) - shape(bias)
+    }
+
+    /// Cold-clipper stage (39k cathode resistor style in SLO-100 / 5150).
+    #[inline(always)]
+    fn cold_clipper(x: f32, drive: f32, dyn_bias: f32) -> f32 {
+        let s = x * drive - dyn_bias;
+        let y = if s > 0.22 {
+            let d = (s - 0.22) * 1.4;
+            0.22 + (d / (1.0 + d * d).sqrt()) * 0.58
+        } else if s < -0.75 {
+            let d = (s + 0.75) * 0.7;
+            -0.75 + (d / (1.0 + d * d).sqrt()) * 0.48
+        } else {
+            s
+        };
+        y + dyn_bias * 0.5
+    }
+
+    #[inline(always)]
+    fn process_preamp_sample(&mut self, input: f32, ctrl: &AmpControl) -> f32 {
+        let raw = input * 0.78;
+        let mut x = self.tight_hpf.process(raw);
+
+        // Switchable Pre-Amp Boost Pedal (OD808 | Grind 33 | TC Pre)
+        let target_boost = if ctrl.boost { 1.0 } else { 0.0 };
+        self.boost_mix += (target_boost - self.boost_mix) * 0.004;
+        if self.boost_mix > 0.0005 {
+            let b = self.boost_low_shelf.process(x);
+            let b = self.boost_mid.process(b);
+            let b = match ctrl.boost_mode {
+                BoostMode::Od808 => {
+                    // Warm asymmetric TS/OD808 diode compression
+                    let s = b * 1.85;
+                    self.boost_lp.process(s / (1.0 + s * s).sqrt()) * 1.55
+                }
+                BoostMode::Grind33 => {
+                    // Fortin 33: high-headroom razor clank boost (minimal clipping)
+                    let s = b * 1.15;
+                    self.boost_lp.process(s / (1.0 + 0.18 * s * s).sqrt()) * 1.95
+                }
+                BoostMode::TcPre => {
+                    // TC Integrated Preamp: transparent high-voltage clean kick
+                    let s = b * 1.05;
+                    self.boost_lp.process(s / (1.0 + 0.10 * s * s).sqrt()) * 1.75
+                }
+            };
+            x = x * (1.0 - self.boost_mix) + b * self.boost_mix;
+        }
+
+        let main_out = match ctrl.channel {
+            AmpChannel::Acoustic => self.process_acoustic_preamp(x, ctrl.gain),
+            AmpChannel::Clean => self.process_clean_preamp(x, ctrl.gain),
+            AmpChannel::Rhythm => self.process_rhythm_preamp(x, ctrl.gain),
+            AmpChannel::Lead => self.process_lead_preamp(x, ctrl.gain),
+        };
+
+        // Optional Parallel Dual-Amp Blending (runs phase-aligned in the same OS pass!)
+        let target_dual = if ctrl.dual_amp {
+            ctrl.dual_blend.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.dual_mix += (target_dual - self.dual_mix) * 0.003;
+        if self.dual_mix > 0.0005 {
+            let b_out = self.process_amp_b(raw, x, ctrl.gain, ctrl.dual_voice);
+            // Constant-power-ish blend keeps volume consistent across the blend sweep
+            let a_g = (1.0 - self.dual_mix * 0.85).sqrt();
+            let b_g = (self.dual_mix * 1.05).sqrt();
+            main_out * a_g + b_out * b_g
+        } else {
+            main_out
+        }
+    }
+
+    #[inline(always)]
+    fn process_amp_b(&mut self, raw: f32, shaped: f32, gain: f32, voice: DualAmpVoice) -> f32 {
+        let g = gain.clamp(0.0, 1.0);
+        match voice {
+            DualAmpVoice::Grind5150 => {
+                // Tight 5150-style chainsaw crunch (extra tight lows, biting upper-mids)
+                let mut b = self.b_hp.process(shaped * 1.9);
+                b = Self::triode_stage(b, 2.1 + g * 2.8, 0.07);
+                b = self.b_mid.process(b);
+                b = Self::cold_clipper(b, 2.2 + g * 3.1, 0.08);
+                b = self.b_lp.process(self.b_dc.process(b));
+                b * 0.72
+            }
+            DualAmpVoice::RectoModern => {
+                // Huge Modern Rectifier wall (scooped low-mids, gritty asymmetric sizzle)
+                let mut b = self.b_hp.process(shaped * 1.7);
+                b = Self::triode_stage(b, 2.0 + g * 3.1, -0.14);
+                b = self.b_mid.process(b);
+                b = Self::triode_stage(b, 1.9 + g * 2.6, 0.16);
+                b = self.b_lp.process(self.b_dc.process(b));
+                b * 0.74
+            }
+            DualAmpVoice::CleanClarity => {
+                // Studio clean-DI articulation blend (adds pick transient & note separation)
+                let b = self.b_hp.process(raw * 1.8);
+                let b = self.b_mid.process(b);
+                let b = b / (1.0 + 0.35 * b * b).sqrt();
+                self.b_dc.process(b) * 0.88
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn process_acoustic_preamp(&mut self, input: f32, gain: f32) -> f32 {
+        // 1. Optical acoustic leveling evens out fingerpicking & chord strums
+        let abs_x = input.abs();
+        if abs_x > self.clean_env {
+            self.clean_env = self.clean_att * self.clean_env + (1.0 - self.clean_att) * abs_x;
+        } else {
+            self.clean_env = self.clean_rel * self.clean_env + (1.0 - self.clean_rel) * abs_x;
+        }
+        let comp = 1.0 / (1.0 + self.clean_env * 2.2);
+
+        // 2. Acoustic pick-snap transient shaper (emphasizes crisp steel-string attack)
+        if abs_x > self.ac_fast_env {
+            self.ac_fast_env = self.ac_fast_att * self.ac_fast_env + (1.0 - self.ac_fast_att) * abs_x;
+        } else {
+            self.ac_fast_env = self.ac_env_rel * self.ac_fast_env + (1.0 - self.ac_env_rel) * abs_x;
+        }
+        if abs_x > self.ac_slow_env {
+            self.ac_slow_env = self.ac_slow_att * self.ac_slow_env + (1.0 - self.ac_slow_att) * abs_x;
+        } else {
+            self.ac_slow_env = self.ac_env_rel * self.ac_slow_env + (1.0 - self.ac_env_rel) * abs_x;
+        }
+        let transient = ((self.ac_fast_env - self.ac_slow_env).max(0.0) * 6.0).min(1.8);
+
+        // 3. De-humbucker electric-to-piezo contour + dynamic pick sparkle
+        // `gain` knob controls acoustic top-end snap & body projection (0..10)
+        let sparkle_amt = 0.45 + gain.clamp(0.0, 1.0) * 1.15;
+        let leveled = input * comp * 1.35;
+        let snap = self.ac_snap_hp.process(leveled) * transient * 1.35 * sparkle_amt;
+
+        let mut x = self.ac_dehumbuck.process(leveled);
+        x = self.ac_brilliance.process(x);
+        x = self.ac_sparkle.process(x);
+        x = self.stage4_dc.process(x + snap);
+        x * 0.92
+    }
+
+    #[inline(always)]
+    fn process_clean_preamp(&mut self, input: f32, gain: f32) -> f32 {
+        let abs_x = input.abs();
+        if abs_x > self.clean_env {
+            self.clean_env = self.clean_att * self.clean_env + (1.0 - self.clean_att) * abs_x;
+        } else {
+            self.clean_env = self.clean_rel * self.clean_env + (1.0 - self.clean_rel) * abs_x;
+        }
+        let comp_gain = 1.0 / (1.0 + self.clean_env * 2.4);
+
+        let drive = 0.65 + gain * 1.65;
+        let mut x = input * comp_gain * 1.45;
+        x = Self::triode_stage(x, drive, 0.03);
+        x = self.clean_scoop.process(x);
+        x = self.clean_air.process(x);
+        x = self.stage4_dc.process(x);
+        x * 0.95
+    }
+
+    #[inline(always)]
+    fn process_rhythm_preamp(&mut self, input: f32, gain: f32) -> f32 {
+        let g = gain.clamp(0.0, 1.0);
+        let pot = 0.36 + g * 1.10 + g * g * 0.65;
+
+        let pos = input.max(0.0);
+        if pos > self.grid_env {
+            self.grid_env = self.grid_att * self.grid_env + (1.0 - self.grid_att) * pos;
+        } else {
+            self.grid_env =
+                self.grid_rel_rhythm * self.grid_env + (1.0 - self.grid_rel_rhythm) * pos;
+        }
+        let dyn_bias = (self.grid_env * 0.38).min(0.24);
+
+        let mut x = self.stage1_bright.process(input * 1.75);
+        x = Self::triode_stage(x, 1.65 + g * 2.15, 0.08);
+        x = self.inter1_lp.process(self.inter1_hp.process(x));
+
+        x *= pot;
+        x = self.inter2_mid_focus.process(x);
+        x = Self::triode_stage(x, 1.85 + g * 3.40, -0.09 - dyn_bias * 0.45);
+        x = self.inter2_lp.process(self.inter2_hp.process(x));
+
+        x *= 0.95 + g * 0.65;
+        x = Self::cold_clipper(x, 1.85 + g * 2.85, dyn_bias);
+        x = self.inter3_lp.process(self.cold_dc.process(x));
+
+        x = Self::triode_stage(x, 1.45 + g * 1.05, 0.05);
+        x = self.stage4_dc.process(x);
+        x * 0.72
+    }
+
+    #[inline(always)]
+    fn process_lead_preamp(&mut self, input: f32, gain: f32) -> f32 {
+        let g = gain.clamp(0.0, 1.0);
+        let pot = 0.40 + g * 1.10 + g * g * 0.65;
+
+        let pos = input.max(0.0);
+        if pos > self.grid_env {
+            self.grid_env = self.grid_att * self.grid_env + (1.0 - self.grid_att) * pos;
+        } else {
+            self.grid_env = self.grid_rel_lead * self.grid_env + (1.0 - self.grid_rel_lead) * pos;
+        }
+        let dyn_bias = (self.grid_env * 0.42).min(0.26);
+
+        let mut x = self.stage1_bright.process(input * 1.95);
+        x = Self::triode_stage(x, 1.85 + g * 2.45, 0.10);
+        x = self.inter1_lp.process(self.inter1_hp.process(x));
+
+        x *= pot;
+        x = self.inter2_mid_focus.process(x);
+        x = Self::triode_stage(x, 2.05 + g * 3.80, -0.07 - dyn_bias * 0.4);
+        x = self.inter2_lp.process(self.inter2_hp.process(x));
+
+        x *= 0.95 + g * 0.60;
+        x = Self::cold_clipper(x, 1.85 + g * 2.90, dyn_bias);
+        x = self.inter3_lp.process(self.cold_dc.process(x));
+
+        x = Self::triode_stage(x, 1.45 + g * 1.05, 0.06);
+        x = self.stage4_dc.process(x);
+        x * 0.62
+    }
+
+    fn update_controls(&mut self, ctrl: &AmpControl) {
+        if ctrl.oversample != self.last_oversample {
+            self.update_internal_rates(ctrl.oversample);
+        }
+
+        let eps = 1e-4_f32;
+        let ch_changed = !self.cache_valid || ctrl.channel != self.c_channel;
+        let boost_changed = !self.cache_valid || ctrl.boost_mode != self.c_boost_mode;
+        let dual_changed = !self.cache_valid || ctrl.dual_voice != self.c_dual_voice;
+
+        if ch_changed || (ctrl.tight_hz - self.c_tight_hz).abs() > 0.1 {
+            let effective_tight = match ctrl.channel {
+                AmpChannel::Acoustic => (ctrl.tight_hz * 0.45).clamp(55.0, 140.0) as f64,
+                AmpChannel::Clean => (ctrl.tight_hz * 0.40).clamp(40.0, 120.0) as f64,
+                AmpChannel::Rhythm => ctrl.tight_hz.clamp(60.0, 350.0) as f64,
+                AmpChannel::Lead => (ctrl.tight_hz * 0.70).clamp(55.0, 230.0) as f64,
+            };
+            self.tight_hpf.set_cutoff(self.os_sr, effective_tight);
+            self.c_tight_hz = ctrl.tight_hz;
+        }
+
+        if boost_changed {
+            match ctrl.boost_mode {
+                BoostMode::Od808 => {
+                    self.boost_low_shelf
+                        .set_params(SvfMode::LowShelf, 220.0, 0.707, -4.5);
+                    self.boost_mid.set_params(SvfMode::Bell, 1150.0, 1.1, 4.5);
+                    self.boost_lp.set_cutoff(self.os_sr, 4600.0);
+                }
+                BoostMode::Grind33 => {
+                    self.boost_low_shelf
+                        .set_params(SvfMode::LowShelf, 280.0, 0.75, -8.0);
+                    self.boost_mid.set_params(SvfMode::Bell, 1850.0, 1.25, 7.5);
+                    self.boost_lp.set_cutoff(self.os_sr, 6200.0);
+                }
+                BoostMode::TcPre => {
+                    self.boost_low_shelf
+                        .set_params(SvfMode::LowShelf, 190.0, 0.72, -6.0);
+                    self.boost_mid
+                        .set_params(SvfMode::HighShelf, 2100.0, 0.75, 5.5);
+                    self.boost_lp.set_cutoff(self.os_sr, 7200.0);
+                }
+            }
+            self.c_boost_mode = ctrl.boost_mode;
+        }
+
+        if dual_changed {
+            match ctrl.dual_voice {
+                DualAmpVoice::Grind5150 => {
+                    self.b_hp.set_cutoff(self.os_sr, 165.0);
+                    self.b_mid.set_params(SvfMode::Bell, 1900.0, 1.15, 4.2);
+                    self.b_lp.set_cutoff(self.os_sr, 4600.0);
+                }
+                DualAmpVoice::RectoModern => {
+                    self.b_hp.set_cutoff(self.os_sr, 110.0);
+                    self.b_mid.set_params(SvfMode::Bell, 520.0, 0.9, -4.5);
+                    self.b_lp.set_cutoff(self.os_sr, 4900.0);
+                }
+                DualAmpVoice::CleanClarity => {
+                    self.b_hp.set_cutoff(self.os_sr, 130.0);
+                    self.b_mid
+                        .set_params(SvfMode::HighShelf, 2200.0, 0.75, 3.5);
+                    self.b_lp.set_cutoff(self.os_sr, 6500.0);
+                }
+            }
+            self.c_dual_voice = ctrl.dual_voice;
+        }
+
+        if ch_changed {
+            match ctrl.channel {
+                AmpChannel::Rhythm => {
+                    self.inter2_mid_focus
+                        .set_params(SvfMode::Bell, 1850.0, 1.2, 2.8);
+                    self.inter3_lp.set_cutoff(self.os_sr, 4400.0);
+                    self.power_low_body
+                        .set_params(SvfMode::Bell, 420.0, 0.85, -3.5);
+                }
+                AmpChannel::Lead => {
+                    self.inter2_mid_focus
+                        .set_params(SvfMode::Bell, 1050.0, 1.0, 3.8);
+                    self.inter3_lp.set_cutoff(self.os_sr, 3900.0);
+                    self.power_low_body
+                        .set_params(SvfMode::Bell, 420.0, 0.85, -1.8);
+                }
+                AmpChannel::Clean | AmpChannel::Acoustic => {
+                    self.power_low_body
+                        .set_params(SvfMode::Bell, 420.0, 0.85, -2.5);
+                }
+            }
+            self.c_channel = ctrl.channel;
+        }
+
+        if !self.cache_valid || (ctrl.bass - self.c_bass).abs() > eps {
+            let bass_db = ((ctrl.bass - 0.5) * 24.0) as f64;
+            self.tone_bass
+                .set_params(SvfMode::LowShelf, 115.0, 0.72, bass_db);
+            self.c_bass = ctrl.bass;
+        }
+        if !self.cache_valid || (ctrl.mid - self.c_mid).abs() > eps {
+            let mid_db = ((ctrl.mid - 0.5) * 26.0) as f64;
+            self.tone_mid
+                .set_params(SvfMode::Bell, 720.0, 0.80, mid_db);
+            self.c_mid = ctrl.mid;
+        }
+        if !self.cache_valid || (ctrl.treble - self.c_treble).abs() > eps {
+            let treble_db = ((ctrl.treble - 0.5) * 24.0) as f64;
+            self.tone_treble
+                .set_params(SvfMode::HighShelf, 2400.0, 0.72, treble_db);
+            self.c_treble = ctrl.treble;
+        }
+        if !self.cache_valid || (ctrl.depth - self.c_depth).abs() > eps {
+            let depth_db = ((ctrl.depth - 0.5) * 20.0) as f64;
+            self.power_depth
+                .set_params(SvfMode::LowShelf, 100.0, 0.85, depth_db);
+            self.c_depth = ctrl.depth;
+        }
+        if !self.cache_valid || (ctrl.presence - self.c_presence).abs() > eps {
+            let presence_db = ((ctrl.presence - 0.5) * 20.0) as f64;
+            self.power_presence
+                .set_params(SvfMode::HighShelf, 3500.0, 0.75, presence_db);
+            self.c_presence = ctrl.presence;
+        }
+
+        self.cache_valid = true;
+    }
+
+    #[inline(always)]
+    pub fn process(&mut self, input: f32, ctrl: &AmpControl) -> f32 {
+        self.coeff_tick = self.coeff_tick.wrapping_add(1);
+        if (self.coeff_tick & 7 == 0) || !self.cache_valid || ctrl.oversample != self.last_oversample
+        {
+            self.update_controls(ctrl);
+        }
+
+        // 1. Oversampled nonlinear preamp (+ optional parallel Amp B), zero struct copies!
+        let pre_out = if ctrl.oversample {
+            let mut os_buf = self.oversampler.upsample4(input);
+            for s in &mut os_buf {
+                *s = self.process_preamp_sample(*s, ctrl);
+            }
+            self.oversampler.downsample4(os_buf)
+        } else {
+            self.process_preamp_sample(input, ctrl)
+        };
+
+        // 2. High-headroom Class-AB Push-Pull Power Stage + Subtle Dynamic Sag
+        let mut x = if matches!(ctrl.channel, AmpChannel::Clean | AmpChannel::Acoustic) {
+            let gain_scale = if ctrl.channel == AmpChannel::Acoustic {
+                10.2
+            } else {
+                6.4
+            };
+            let c = pre_out * gain_scale;
+            let lim = if c.abs() > 2.2 {
+                let sgn = c.signum();
+                let over = (c.abs() - 2.2) * 0.65;
+                sgn * (2.2 + over / (1.0 + over * over).sqrt() * 1.4)
+            } else {
+                c
+            };
+            self.power_dc.process(lim)
+        } else {
+            let sag_depth = match ctrl.channel {
+                AmpChannel::Rhythm => 0.12,
+                AmpChannel::Lead => 0.22,
+                AmpChannel::Clean | AmpChannel::Acoustic => 0.0,
+            };
+            let abs_x = pre_out.abs();
+            if abs_x > self.sag_env {
+                self.sag_env = self.sag_att * self.sag_env + (1.0 - self.sag_att) * abs_x;
+            } else {
+                self.sag_env = self.sag_rel * self.sag_env + (1.0 - self.sag_rel) * abs_x;
+            }
+            let rail = 1.0 / (1.0 + self.sag_env * sag_depth);
+
+            let power_drive = match ctrl.channel {
+                AmpChannel::Rhythm => 1.05,
+                AmpChannel::Lead => 1.20,
+                AmpChannel::Clean | AmpChannel::Acoustic => 1.0,
+            };
+            let s = pre_out * power_drive * rail;
+            let y = s / (1.0 + 0.55 * s * s).sqrt();
+            self.power_low_body.process(self.power_dc.process(y))
+        };
+
+        // 3. Authoritative 3-band Tone Stack (Bass / Mid / Treble)
+        x = self.tone_bass.process(x);
+        x = self.tone_mid.process(x);
+        x = self.tone_treble.process(x);
+
+        // 4. Negative-Feedback Depth & Presence + Output Transformer HF Polish
+        x = self.power_depth.process(x);
+        x = self.power_presence.process(x);
+        if ctrl.channel != AmpChannel::Acoustic {
+            x = self.power_lp.process(x);
+        }
+
+        // Calibrated output level (~-3 to -1 dBFS peak after cab IR, zero digital clipping)
+        x * 0.44
+    }
+}

@@ -1,0 +1,681 @@
+//! Plugin parameters, persistent IR state, and lock-free UI/audio telemetry.
+
+use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
+use crate::dsp::cab::BuiltinCab;
+use nice_plug::prelude::*;
+use nice_plug_egui::EguiEditorState;
+use std::sync::atomic::{AtomicBool, AtomicI32};
+use std::sync::{Arc, Mutex};
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelParam {
+    #[id = "acoustic"]
+    #[name = "Acoustic"]
+    Acoustic,
+    #[id = "clean"]
+    #[name = "Clean"]
+    Clean,
+    #[id = "rhythm"]
+    #[name = "Rhythm"]
+    Rhythm,
+    #[id = "lead"]
+    #[name = "Lead"]
+    Lead,
+}
+
+impl From<ChannelParam> for AmpChannel {
+    fn from(value: ChannelParam) -> Self {
+        match value {
+            ChannelParam::Acoustic => AmpChannel::Acoustic,
+            ChannelParam::Clean => AmpChannel::Clean,
+            ChannelParam::Rhythm => AmpChannel::Rhythm,
+            ChannelParam::Lead => AmpChannel::Lead,
+        }
+    }
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoostModeParam {
+    #[id = "od808"]
+    #[name = "OD808"]
+    Od808,
+    #[id = "grind33"]
+    #[name = "Grind 33"]
+    Grind33,
+    #[id = "tc_pre"]
+    #[name = "TC Pre"]
+    TcPre,
+}
+
+impl From<BoostModeParam> for BoostMode {
+    fn from(value: BoostModeParam) -> Self {
+        match value {
+            BoostModeParam::Od808 => BoostMode::Od808,
+            BoostModeParam::Grind33 => BoostMode::Grind33,
+            BoostModeParam::TcPre => BoostMode::TcPre,
+        }
+    }
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DualVoiceParam {
+    #[id = "grind_5150"]
+    #[name = "5150 Grind"]
+    Grind5150,
+    #[id = "recto_modern"]
+    #[name = "Recto Wall"]
+    RectoModern,
+    #[id = "clean_clarity"]
+    #[name = "Clean Blend"]
+    CleanClarity,
+}
+
+impl From<DualVoiceParam> for DualAmpVoice {
+    fn from(value: DualVoiceParam) -> Self {
+        match value {
+            DualVoiceParam::Grind5150 => DualAmpVoice::Grind5150,
+            DualVoiceParam::RectoModern => DualAmpVoice::RectoModern,
+            DualVoiceParam::CleanClarity => DualAmpVoice::CleanClarity,
+        }
+    }
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CabPresetParam {
+    #[id = "obsidian_v30"]
+    #[name = "Obsidian 4x12 V30"]
+    ObsidianV30,
+    #[id = "shadow_dark"]
+    #[name = "Shadow 4x12 Dark"]
+    ShadowDark,
+    #[id = "glass_open"]
+    #[name = "Glass 2x12 Open"]
+    GlassOpen,
+    #[id = "acoustic_dread"]
+    #[name = "Acoustic Dreadnought"]
+    AcousticDread,
+}
+
+impl From<CabPresetParam> for BuiltinCab {
+    fn from(value: CabPresetParam) -> Self {
+        match value {
+            CabPresetParam::ObsidianV30 => BuiltinCab::ObsidianV30,
+            CabPresetParam::ShadowDark => BuiltinCab::ShadowDark,
+            CabPresetParam::GlassOpen => BuiltinCab::GlassOpen,
+            CabPresetParam::AcousticDread => BuiltinCab::AcousticDread,
+        }
+    }
+}
+
+/// Lock-free telemetry shared between the audio thread and egui editor.
+pub struct SharedTelemetry {
+    pub input_peak: AtomicF32,
+    pub output_peak: AtomicF32,
+    pub gate_gain: AtomicF32,
+    pub chug_gr_db: AtomicF32,
+    pub delay_duck_db: AtomicF32,
+    pub wah_active: AtomicBool,
+    /// Pending MIDI Program Change scene (0=Acoustic, 1=Clean, 2=Rhythm, 3=Lead, -1=none).
+    pub pending_midi_scene: AtomicI32,
+    /// Pending FCB1010 stompbox CC updates (`[boost, geq, doubler, chorus, delay, reverb, room_thump]`: -1=none, 0=off, 1=on).
+    pub pending_midi_fx: [AtomicI32; 7],
+    pub sample_rate: AtomicF32,
+    /// GUI-only display metadata (never locked on the audio thread).
+    pub active_ir_label: Mutex<String>,
+    pub ir_status_msg: Mutex<String>,
+}
+
+impl Default for SharedTelemetry {
+    fn default() -> Self {
+        Self {
+            input_peak: AtomicF32::new(0.0),
+            output_peak: AtomicF32::new(0.0),
+            gate_gain: AtomicF32::new(1.0),
+            chug_gr_db: AtomicF32::new(0.0),
+            delay_duck_db: AtomicF32::new(0.0),
+            wah_active: AtomicBool::new(false),
+            pending_midi_scene: AtomicI32::new(-1),
+            pending_midi_fx: [
+                AtomicI32::new(-1),
+                AtomicI32::new(-1),
+                AtomicI32::new(-1),
+                AtomicI32::new(-1),
+                AtomicI32::new(-1),
+                AtomicI32::new(-1),
+                AtomicI32::new(-1),
+            ],
+            sample_rate: AtomicF32::new(48_000.0),
+            active_ir_label: Mutex::new(BuiltinCab::ObsidianV30.name().to_string()),
+            ir_status_msg: Mutex::new("Built-in studio cab active".to_string()),
+        }
+    }
+}
+
+/// Lock-free IR hot-swap bridge:
+/// - GUI pushes new IR buffers into `to_audio`.
+/// - Audio thread installs them via `FFTConvolver::set_response` and pushes the
+///   consumed `Vec<f32>` into `from_audio` so deallocation NEVER happens on the
+///   real-time audio thread.
+pub struct IrSwapGuiHandle {
+    pub to_audio: Mutex<rtrb::Producer<Vec<f32>>>,
+    pub from_audio: Mutex<rtrb::Consumer<Vec<f32>>>,
+}
+
+impl IrSwapGuiHandle {
+    pub fn drain_recycled(&self) {
+        if let Ok(mut rx) = self.from_audio.lock() {
+            while rx.pop().is_ok() {}
+        }
+    }
+
+    pub fn send_ir(&self, ir: Vec<f32>) {
+        self.drain_recycled();
+        if let Ok(mut tx) = self.to_audio.lock() {
+            let _ = tx.push(ir);
+        }
+    }
+}
+
+#[derive(Params)]
+pub struct ObsidianParams {
+    #[id = "channel"]
+    pub channel: EnumParam<ChannelParam>,
+
+    #[id = "input_db"]
+    pub input_db: FloatParam,
+
+    #[id = "gate_thresh"]
+    pub gate_thresh_db: FloatParam,
+
+    #[id = "gate_rel"]
+    pub gate_release_ms: FloatParam,
+
+    // --- Pre-amp Stompboxes: Drop-Tune & Auto-Engage Wah ---
+    #[id = "drop_semi"]
+    pub drop_semitones: IntParam,
+
+    #[id = "drop_mix"]
+    pub drop_mix: FloatParam,
+
+    #[id = "wah_on"]
+    pub wah_enabled: BoolParam,
+
+    #[id = "wah_auto"]
+    pub wah_auto_engage: BoolParam,
+
+    #[id = "wah_pos"]
+    pub wah_pos: FloatParam,
+
+    #[id = "wah_q"]
+    pub wah_q: FloatParam,
+
+    // --- Preamp & Switchable Boost ---
+    #[id = "boost"]
+    pub boost: BoolParam,
+
+    #[id = "boost_mode"]
+    pub boost_mode: EnumParam<BoostModeParam>,
+
+    #[id = "tight_hz"]
+    pub tight_hz: FloatParam,
+
+    #[id = "gain"]
+    pub gain: FloatParam,
+
+    // --- Parallel Dual-Amp Blending ---
+    #[id = "dual_on"]
+    pub dual_amp_enabled: BoolParam,
+
+    #[id = "dual_voice"]
+    pub dual_amp_voice: EnumParam<DualVoiceParam>,
+
+    #[id = "dual_blend"]
+    pub dual_amp_blend: FloatParam,
+
+    // --- Tone Stack & Power Amp ---
+    #[id = "bass"]
+    pub bass: FloatParam,
+
+    #[id = "mid"]
+    pub mid: FloatParam,
+
+    #[id = "treble"]
+    pub treble: FloatParam,
+
+    #[id = "depth"]
+    pub depth: FloatParam,
+
+    #[id = "presence"]
+    pub presence: FloatParam,
+
+    // --- Mesa Mark V-Style 5-Band Graphic EQ (80 / 240 / 750 / 2200 / 6600 Hz) ---
+    #[id = "geq_on"]
+    pub mark_eq_enabled: BoolParam,
+
+    #[id = "geq_80"]
+    pub mark_eq_80: FloatParam,
+
+    #[id = "geq_240"]
+    pub mark_eq_240: FloatParam,
+
+    #[id = "geq_750"]
+    pub mark_eq_750: FloatParam,
+
+    #[id = "geq_2200"]
+    pub mark_eq_2200: FloatParam,
+
+    #[id = "geq_6600"]
+    pub mark_eq_6600: FloatParam,
+
+    // --- Post-Cab Chug Control & Live/Studio Low-End ---
+    #[id = "chug_tamer"]
+    pub chug_tamer: FloatParam,
+
+    #[id = "room_thump"]
+    pub room_thump: BoolParam,
+
+    // --- Post-Cab Stereo FX Rack (Doubler | Chorus | Delay | Reverb) ---
+    #[id = "doubler_on"]
+    pub doubler_enabled: BoolParam,
+
+    #[id = "doubler_ms"]
+    pub doubler_spread_ms: FloatParam,
+
+    #[id = "chorus_on"]
+    pub chorus_enabled: BoolParam,
+
+    #[id = "chorus_rate"]
+    pub chorus_rate_hz: FloatParam,
+
+    #[id = "chorus_depth"]
+    pub chorus_depth: FloatParam,
+
+    #[id = "chorus_mix"]
+    pub chorus_mix: FloatParam,
+
+    #[id = "delay_on"]
+    pub delay_enabled: BoolParam,
+
+    #[id = "delay_ms"]
+    pub delay_time_ms: FloatParam,
+
+    #[id = "delay_fb"]
+    pub delay_feedback: FloatParam,
+
+    #[id = "delay_mix"]
+    pub delay_mix: FloatParam,
+
+    #[id = "delay_duck"]
+    pub delay_duck: FloatParam,
+
+    #[id = "rev_on"]
+    pub reverb_enabled: BoolParam,
+
+    #[id = "rev_decay"]
+    pub reverb_decay: FloatParam,
+
+    #[id = "rev_tone"]
+    pub reverb_tone_hz: FloatParam,
+
+    #[id = "rev_mix"]
+    pub reverb_mix: FloatParam,
+
+    // --- Cabinet & Master ---
+    #[id = "cab_on"]
+    pub cab_enabled: BoolParam,
+
+    #[id = "cab_preset"]
+    pub builtin_cab: EnumParam<CabPresetParam>,
+
+    #[id = "oversample"]
+    pub oversample_4x: BoolParam,
+
+    #[id = "output_db"]
+    pub output_db: FloatParam,
+
+    /// Persisted path to a user-loaded custom `.wav` cabinet IR.
+    #[persist = "custom_ir_path"]
+    pub custom_ir_path: Arc<Mutex<Option<String>>>,
+
+    /// Editor window sizing/open state (not serialized as a DAW param).
+    pub editor_state: Arc<EguiEditorState>,
+}
+
+fn format_ten_scale() -> Arc<dyn Fn(f32) -> String + Send + Sync> {
+    Arc::new(|v| format!("{:.1}", v * 10.0))
+}
+
+fn parse_ten_scale() -> Arc<dyn Fn(&str) -> Option<f32> + Send + Sync> {
+    Arc::new(|s| s.trim().parse::<f32>().ok().map(|v| (v / 10.0).clamp(0.0, 1.0)))
+}
+
+fn make_geq_band(name: &str) -> FloatParam {
+    FloatParam::new(
+        name,
+        0.0,
+        FloatRange::Linear {
+            min: -12.0,
+            max: 12.0,
+        },
+    )
+    .with_smoother(SmoothingStyle::Linear(12.0))
+    .with_unit(" dB")
+    .with_value_to_string(Arc::new(|v| format!("{v:+.1}")))
+}
+
+impl Default for ObsidianParams {
+    fn default() -> Self {
+        Self {
+            channel: EnumParam::new("Channel", ChannelParam::Rhythm),
+
+            input_db: FloatParam::new(
+                "Input",
+                0.0,
+                FloatRange::Linear {
+                    min: -18.0,
+                    max: 18.0,
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(10.0))
+            .with_unit(" dB")
+            .with_value_to_string(formatters::v2s_f32_rounded(1)),
+
+            gate_thresh_db: FloatParam::new(
+                "Gate Threshold",
+                -56.0,
+                FloatRange::Linear {
+                    min: -80.0,
+                    max: -20.0,
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(8.0))
+            .with_unit(" dB")
+            .with_value_to_string(Arc::new(|v| {
+                if v <= -79.5 {
+                    "OFF".to_string()
+                } else {
+                    format!("{v:.1}")
+                }
+            })),
+
+            gate_release_ms: FloatParam::new(
+                "Gate Release",
+                55.0,
+                FloatRange::Skewed {
+                    min: 15.0,
+                    max: 250.0,
+                    factor: FloatRange::skew_factor(-1.2),
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(10.0))
+            .with_unit(" ms")
+            .with_value_to_string(formatters::v2s_f32_rounded(0)),
+
+            drop_semitones: IntParam::new("Drop Tune", 0, IntRange::Linear { min: -12, max: 12 })
+                .with_value_to_string(Arc::new(|v| {
+                    if v == 0 {
+                        "OFF".to_string()
+                    } else {
+                        format!("{v:+} st")
+                    }
+                })),
+
+            drop_mix: FloatParam::new(
+                "Drop Mix",
+                1.0,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(12.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            wah_enabled: BoolParam::new("Wah Engage", false),
+            wah_auto_engage: BoolParam::new("Wah Auto-Engage", true),
+
+            wah_pos: FloatParam::new(
+                "Wah Pedal",
+                0.0,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(8.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            wah_q: FloatParam::new("Wah Q", 0.50, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_smoother(SmoothingStyle::Linear(12.0))
+                .with_value_to_string(format_ten_scale())
+                .with_string_to_value(parse_ten_scale()),
+
+            boost: BoolParam::new("Pre-Boost", true),
+            boost_mode: EnumParam::new("Boost Pedal", BoostModeParam::Od808),
+
+            tight_hz: FloatParam::new(
+                "Tight HPF",
+                195.0,
+                FloatRange::Skewed {
+                    min: 60.0,
+                    max: 350.0,
+                    factor: FloatRange::skew_factor(-1.0),
+                },
+            )
+            .with_smoother(SmoothingStyle::Logarithmic(15.0))
+            .with_unit(" Hz")
+            .with_value_to_string(formatters::v2s_f32_rounded(0)),
+
+            gain: FloatParam::new("Gain", 0.58, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_smoother(SmoothingStyle::Linear(12.0))
+                .with_value_to_string(format_ten_scale())
+                .with_string_to_value(parse_ten_scale()),
+
+            dual_amp_enabled: BoolParam::new("Dual Amp", false),
+            dual_amp_voice: EnumParam::new("Amp B Voice", DualVoiceParam::Grind5150),
+            dual_amp_blend: FloatParam::new(
+                "Amp B Blend",
+                0.35,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            bass: FloatParam::new("Bass", 0.54, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_smoother(SmoothingStyle::Linear(15.0))
+                .with_value_to_string(format_ten_scale())
+                .with_string_to_value(parse_ten_scale()),
+
+            mid: FloatParam::new("Mid", 0.56, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_smoother(SmoothingStyle::Linear(15.0))
+                .with_value_to_string(format_ten_scale())
+                .with_string_to_value(parse_ten_scale()),
+
+            treble: FloatParam::new("Treble", 0.56, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_smoother(SmoothingStyle::Linear(15.0))
+                .with_value_to_string(format_ten_scale())
+                .with_string_to_value(parse_ten_scale()),
+
+            depth: FloatParam::new("Depth", 0.58, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_smoother(SmoothingStyle::Linear(15.0))
+                .with_value_to_string(format_ten_scale())
+                .with_string_to_value(parse_ten_scale()),
+
+            presence: FloatParam::new("Presence", 0.54, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_smoother(SmoothingStyle::Linear(15.0))
+                .with_value_to_string(format_ten_scale())
+                .with_string_to_value(parse_ten_scale()),
+
+            mark_eq_enabled: BoolParam::new("Mark V 5-Band EQ", false),
+            mark_eq_80: make_geq_band("GEQ 80 Hz"),
+            mark_eq_240: make_geq_band("GEQ 240 Hz"),
+            mark_eq_750: make_geq_band("GEQ 750 Hz"),
+            mark_eq_2200: make_geq_band("GEQ 2200 Hz"),
+            mark_eq_6600: make_geq_band("GEQ 6600 Hz"),
+
+            chug_tamer: FloatParam::new(
+                "Low-Mid Tamer",
+                0.50,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            room_thump: BoolParam::new("Room Thump (Live Low-End)", true),
+
+            doubler_enabled: BoolParam::new("Live Doubler", false),
+
+            doubler_spread_ms: FloatParam::new(
+                "Doubler Spread",
+                15.0,
+                FloatRange::Linear {
+                    min: 6.0,
+                    max: 28.0,
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(25.0))
+            .with_unit(" ms")
+            .with_value_to_string(formatters::v2s_f32_rounded(1)),
+
+            chorus_enabled: BoolParam::new("Analog Chorus", false),
+
+            chorus_rate_hz: FloatParam::new(
+                "Chorus Rate",
+                0.65,
+                FloatRange::Skewed {
+                    min: 0.15,
+                    max: 4.0,
+                    factor: FloatRange::skew_factor(-1.1),
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(20.0))
+            .with_unit(" Hz")
+            .with_value_to_string(formatters::v2s_f32_rounded(2)),
+
+            chorus_depth: FloatParam::new(
+                "Chorus Depth",
+                0.55,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            chorus_mix: FloatParam::new(
+                "Chorus Mix",
+                0.42,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            delay_enabled: BoolParam::new("Stereo Delay", false),
+
+            delay_time_ms: FloatParam::new(
+                "Delay Time",
+                380.0,
+                FloatRange::Skewed {
+                    min: 80.0,
+                    max: 900.0,
+                    factor: FloatRange::skew_factor(-0.8),
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(30.0))
+            .with_unit(" ms")
+            .with_value_to_string(formatters::v2s_f32_rounded(0)),
+
+            delay_feedback: FloatParam::new(
+                "Delay Feedback",
+                0.38,
+                FloatRange::Linear {
+                    min: 0.0,
+                    max: 0.75,
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            delay_mix: FloatParam::new(
+                "Delay Mix",
+                0.30,
+                FloatRange::Linear {
+                    min: 0.0,
+                    max: 0.65,
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            delay_duck: FloatParam::new(
+                "Delay Ducking",
+                0.65,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            reverb_enabled: BoolParam::new("Studio Reverb", false),
+
+            reverb_decay: FloatParam::new(
+                "Reverb Decay",
+                0.62,
+                FloatRange::Linear {
+                    min: 0.20,
+                    max: 0.90,
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(20.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            reverb_tone_hz: FloatParam::new(
+                "Reverb Tone",
+                4200.0,
+                FloatRange::Skewed {
+                    min: 1500.0,
+                    max: 8000.0,
+                    factor: FloatRange::skew_factor(-0.9),
+                },
+            )
+            .with_smoother(SmoothingStyle::Logarithmic(20.0))
+            .with_unit(" Hz")
+            .with_value_to_string(formatters::v2s_f32_rounded(0)),
+
+            reverb_mix: FloatParam::new(
+                "Reverb Mix",
+                0.24,
+                FloatRange::Linear {
+                    min: 0.0,
+                    max: 0.60,
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            cab_enabled: BoolParam::new("Cab Sim", true),
+            builtin_cab: EnumParam::new("Built-in Cab", CabPresetParam::ObsidianV30),
+            oversample_4x: BoolParam::new("4x Oversampling", true),
+
+            output_db: FloatParam::new(
+                "Output",
+                0.0,
+                FloatRange::Linear {
+                    min: -24.0,
+                    max: 12.0,
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(10.0))
+            .with_unit(" dB")
+            .with_value_to_string(formatters::v2s_f32_rounded(1)),
+
+            custom_ir_path: Arc::new(Mutex::new(None)),
+            editor_state: EguiEditorState::from_size(
+                nice_plug::editor::dpi::LogicalSize::new(880.0_f32, 608.0_f32),
+                1.0,
+            ),
+        }
+    }
+}

@@ -1,0 +1,1029 @@
+//! **Obsidian-7** — 3-Channel 7-String Metal Guitar Amplifier & Rack (VST3 & CLAP).
+//!
+//! Full zero-allocation real-time signal chain:
+//! `Input -> DI Noise Gate -> Drop-Tune Pitch Shifter -> Auto-Engage Inductor Wah ->`
+//! `Switchable Boost (OD808 / Grind 33 / TC Pre) -> 4x Oversampled 3-Channel Amp`
+//! `(+ Parallel Dual-Amp Blend) -> Mesa Mark V 5-Band Graphic EQ -> Partitioned FFT`
+//! `Cab IR Convolver -> 170 Hz Dynamic Chug Tamer + Room Thump / Mix Cut ->`
+//! `Live Stereo Doubler -> Analog BBD Chorus -> Ducking Stereo Delay (Trails) ->`
+//! `Dattorro Studio Reverb (Trails) -> Master Output`
+//!
+//! Includes real-time MIDI input (`Program Change 0/1/2` = Clean/Rhythm/Lead,
+//! `CC 4 / CC 11` = Auto-Engage Expression Wah).
+
+pub mod dsp;
+pub mod editor;
+pub mod params;
+
+use crate::dsp::amp::{AmpChannel, AmpControl, MetalAmp};
+use crate::dsp::cab::{BuiltinCab, CabConvolver, load_wav_ir, synthesize_builtin_ir};
+use crate::dsp::chorus::StereoChorus;
+use crate::dsp::delay::DuckingStereoDelay;
+use crate::dsp::doubler::StereoDoubler;
+use crate::dsp::drop_tune::DropTuner;
+use crate::dsp::gate::NoiseGate;
+use crate::dsp::mark_eq::MarkGraphicEq;
+use crate::dsp::reverb::StudioReverb;
+use crate::dsp::sneap_eq::PostCabPolish;
+use crate::dsp::wah::InductorWah;
+use crate::editor::ObsidianEguiApp;
+use crate::params::{IrSwapGuiHandle, ObsidianParams, SharedTelemetry};
+use nice_plug::prelude::*;
+use nice_plug_egui::{EguiEditor, EguiNiceSettings, RepaintNotifier, create_egui_editor};
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+pub struct Obsidian7 {
+    params: Arc<ObsidianParams>,
+    telemetry: Arc<SharedTelemetry>,
+    repaint_notifier: RepaintNotifier,
+
+    // Lock-free IR hot-swap queues (GUI -> Audio and Audio -> GUI for zero-RT-dealloc)
+    ir_gui_handle: Arc<IrSwapGuiHandle>,
+    ir_rx: rtrb::Consumer<Vec<f32>>,
+    ir_recycle_tx: rtrb::Producer<Vec<f32>>,
+
+    // Dual-channel pre-cab DSP instances (supports mono-to-stereo & stereo tracking)
+    gates: [NoiseGate; 2],
+    drop_tuners: [DropTuner; 2],
+    wahs: [InductorWah; 2],
+    amps: [MetalAmp; 2],
+    mark_eqs: [MarkGraphicEq; 2],
+    cabs: [CabConvolver; 2],
+    post_eqs: [PostCabPolish; 2],
+
+    // Stereo Post-FX Rack
+    doubler: StereoDoubler,
+    chorus: StereoChorus,
+    delay: DuckingStereoDelay,
+    reverb: StudioReverb,
+
+    // Real-time FCB1010 MIDI overrides (Wah CC 4/11/27, Volume Swell CC 7, PC 0-3, Stomps CC 20-26)
+    midi_wah_pos: Option<f32>,
+    last_param_wah_pos: f32,
+    midi_swell_target: f32,
+    midi_swell_smooth: f32,
+    midi_channel_override: Option<AmpChannel>,
+    last_param_channel: AmpChannel,
+    midi_fx_override: [Option<bool>; 7],
+    last_param_fx: [bool; 7],
+
+    // Pre-allocated audio-thread work buffers
+    block_buf: [Vec<f32>; 2],
+    sample_rate: f32,
+    last_cab_preset: BuiltinCab,
+}
+
+impl Default for Obsidian7 {
+    fn default() -> Self {
+        let (to_audio, ir_rx) = rtrb::RingBuffer::new(8);
+        let (ir_recycle_tx, from_audio) = rtrb::RingBuffer::new(8);
+
+        let sr = 48_000.0;
+        Self {
+            params: Arc::new(ObsidianParams::default()),
+            telemetry: Arc::new(SharedTelemetry::default()),
+            repaint_notifier: RepaintNotifier::new(),
+            ir_gui_handle: Arc::new(IrSwapGuiHandle {
+                to_audio: Mutex::new(to_audio),
+                from_audio: Mutex::new(from_audio),
+            }),
+            ir_rx,
+            ir_recycle_tx,
+            gates: [NoiseGate::new(sr), NoiseGate::new(sr)],
+            drop_tuners: [DropTuner::new(sr), DropTuner::new(sr)],
+            wahs: [InductorWah::new(sr), InductorWah::new(sr)],
+            amps: [MetalAmp::new(sr as f64), MetalAmp::new(sr as f64)],
+            mark_eqs: [MarkGraphicEq::new(sr as f64), MarkGraphicEq::new(sr as f64)],
+            cabs: [CabConvolver::new(), CabConvolver::new()],
+            post_eqs: [PostCabPolish::new(sr), PostCabPolish::new(sr)],
+            doubler: StereoDoubler::new(sr),
+            chorus: StereoChorus::new(sr),
+            delay: DuckingStereoDelay::new(sr),
+            reverb: StudioReverb::new(sr),
+            midi_wah_pos: None,
+            last_param_wah_pos: 0.0,
+            midi_swell_target: 1.0,
+            midi_swell_smooth: 1.0,
+            midi_channel_override: None,
+            last_param_channel: AmpChannel::Rhythm,
+            midi_fx_override: [None; 7],
+            last_param_fx: [true, false, false, false, false, false, true],
+            block_buf: [Vec::new(), Vec::new()],
+            sample_rate: sr,
+            last_cab_preset: BuiltinCab::ObsidianV30,
+        }
+    }
+}
+
+impl Obsidian7 {
+    /// Load either the persisted custom `.wav` IR or the selected built-in studio cab IR.
+    fn build_initial_ir(&self, sample_rate: f64) -> Vec<f32> {
+        let saved_path = self
+            .params
+            .custom_ir_path
+            .lock()
+            .ok()
+            .and_then(|p| p.clone());
+
+        if let Some(path_str) = saved_path {
+            if let Ok(loaded) = load_wav_ir(Path::new(&path_str), sample_rate) {
+                if let Ok(mut label) = self.telemetry.active_ir_label.lock() {
+                    *label = loaded.name;
+                }
+                if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                    *status = "Custom .WAV IR restored".to_string();
+                }
+                return loaded.samples;
+            }
+        }
+
+        let preset: BuiltinCab = self.params.builtin_cab.value().into();
+        if let Ok(mut label) = self.telemetry.active_ir_label.lock() {
+            *label = preset.name().to_string();
+        }
+        synthesize_builtin_ir(preset, sample_rate)
+    }
+}
+
+impl Plugin for Obsidian7 {
+    const NAME: &'static str = "Obsidian-7";
+    const VENDOR: &'static str = "Obsidian Audio";
+    const URL: &'static str = "https://github.com/obsidian-audio/obsidian-7";
+    const EMAIL: &'static str = "dev@obsidianaudio.local";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
+
+    // Support stereo (default for DAW tracks), mono-in/stereo-out, and mono
+    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[
+        AudioIOLayout {
+            main_input_channels: NonZeroU32::new(2),
+            main_output_channels: NonZeroU32::new(2),
+            ..AudioIOLayout::const_default()
+        },
+        AudioIOLayout {
+            main_input_channels: NonZeroU32::new(1),
+            main_output_channels: NonZeroU32::new(2),
+            ..AudioIOLayout::const_default()
+        },
+        AudioIOLayout {
+            main_input_channels: NonZeroU32::new(1),
+            main_output_channels: NonZeroU32::new(1),
+            ..AudioIOLayout::const_default()
+        },
+    ];
+
+    const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
+    const SAMPLE_ACCURATE_AUTOMATION: bool = false;
+
+    type Editor = EguiEditor<ObsidianEguiApp>;
+    type SysExMessage = ();
+    type BackgroundTask = ();
+
+    fn params(&self) -> Arc<dyn Params> {
+        self.params.clone()
+    }
+
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        let app = ObsidianEguiApp::new(
+            self.params.clone(),
+            self.telemetry.clone(),
+            self.ir_gui_handle.clone(),
+        );
+        create_egui_editor(
+            self.params.editor_state.clone(),
+            self.repaint_notifier.clone(),
+            EguiNiceSettings::new().with_tile("Obsidian-7 — 7-String Metal Amplifier"),
+            app,
+        )
+    }
+
+    fn activate(
+        &mut self,
+        _audio_io_layout: &AudioIOLayout,
+        buffer_config: &BufferConfig,
+        _context: &mut impl ActivateContext<Self>,
+    ) -> bool {
+        self.sample_rate = buffer_config.sample_rate.max(8000.0);
+        self.telemetry
+            .sample_rate
+            .store(self.sample_rate, Ordering::Relaxed);
+
+        let max_len = (buffer_config.max_buffer_size as usize).max(256);
+        let initial_ir = self.build_initial_ir(self.sample_rate as f64);
+        self.last_cab_preset = self.params.builtin_cab.value().into();
+
+        for ch in 0..2 {
+            self.gates[ch].set_sample_rate(self.sample_rate);
+            self.drop_tuners[ch].set_sample_rate(self.sample_rate);
+            self.wahs[ch].set_sample_rate(self.sample_rate);
+            self.amps[ch].set_sample_rate(self.sample_rate as f64);
+            self.mark_eqs[ch].set_sample_rate(self.sample_rate as f64);
+            self.cabs[ch].prepare(max_len, &initial_ir);
+            self.post_eqs[ch].set_sample_rate(self.sample_rate);
+            self.block_buf[ch].resize(max_len, 0.0);
+        }
+        self.doubler.set_sample_rate(self.sample_rate);
+        self.chorus.set_sample_rate(self.sample_rate);
+        self.delay.set_sample_rate(self.sample_rate);
+        self.reverb.set_sample_rate(self.sample_rate);
+
+        true
+    }
+
+    fn reset(&mut self) {
+        for ch in 0..2 {
+            self.gates[ch].reset();
+            self.drop_tuners[ch].reset();
+            self.wahs[ch].reset();
+            self.amps[ch].reset();
+            self.mark_eqs[ch].reset();
+            self.cabs[ch].reset();
+            self.post_eqs[ch].reset();
+        }
+        self.doubler.reset();
+        self.chorus.reset();
+        self.delay.reset();
+        self.reverb.reset();
+    }
+
+    fn process(
+        &mut self,
+        buffer: &mut Buffer,
+        _aux: &mut AuxiliaryBuffers,
+        context: &mut impl ProcessContext<Self>,
+    ) -> ProcessStatus {
+        // 0. Handle incoming FCB1010 / MIDI footswitch & dual expression pedal events
+        while let Some(event) = context.next_event() {
+            match event {
+                NoteEvent::MidiCC { cc, value, .. } => {
+                    let v = value.clamp(0.0, 1.0);
+                    match cc {
+                        // Expression Pedal A (CC 4 Foot, CC 11 Expr, or FCB1010 factory CC 27) -> Auto-Wah
+                        4 | 11 | 27 => {
+                            self.midi_wah_pos = Some(v);
+                        }
+                        // Expression Pedal B (CC 7 Volume) -> Pre-FX ambient Volume Swell!
+                        7 => {
+                            self.midi_swell_target = v;
+                        }
+                        // Top-row Stompbox Toggles (CC 20..=26): Boost, GEQ, Doubler, Chorus, Delay, Reverb, RoomThump
+                        20..=26 => {
+                            let idx = (cc - 20) as usize;
+                            let state = v >= 0.5;
+                            self.midi_fx_override[idx] = Some(state);
+                            self.telemetry.pending_midi_fx[idx]
+                                .store(if state { 1 } else { 0 }, Ordering::Relaxed);
+                        }
+                        _ => {}
+                    }
+                }
+                NoteEvent::MidiProgramChange { program, .. } => {
+                    // PC 0 = Acoustic, PC 1 = Clean, PC 2 = Rhythm, PC 3 = Lead
+                    let idx = (program % 4) as i32;
+                    self.midi_channel_override = Some(match idx {
+                        0 => AmpChannel::Acoustic,
+                        1 => AmpChannel::Clean,
+                        2 => AmpChannel::Rhythm,
+                        _ => AmpChannel::Lead,
+                    });
+                    self.telemetry
+                        .pending_midi_scene
+                        .store(idx, Ordering::Relaxed);
+                }
+                _ => {}
+            }
+        }
+
+        // 1. Check lock-free IR hot-swap queue (zero allocations / zero deallocations)
+        while let Ok(new_ir) = self.ir_rx.pop() {
+            self.cabs[0].set_ir_realtime(&new_ir);
+            self.cabs[1].set_ir_realtime(&new_ir);
+            let _ = self.ir_recycle_tx.push(new_ir);
+        }
+
+        let num_samples = buffer.samples();
+        let num_channels = buffer.channels().min(2);
+        if num_samples == 0 || num_channels == 0 {
+            return ProcessStatus::Normal;
+        }
+
+        // Resolve channel (GUI/DAW param wins if user moved it after MIDI PC)
+        let param_channel: AmpChannel = self.params.channel.value().into();
+        if param_channel != self.last_param_channel {
+            self.last_param_channel = param_channel;
+            self.midi_channel_override = None;
+        }
+        let channel = self.midi_channel_override.unwrap_or(param_channel);
+
+        // Snapshot discrete switches (GUI/DAW param change clears any prior MIDI CC override)
+        let param_fx = [
+            self.params.boost.value(),
+            self.params.mark_eq_enabled.value(),
+            self.params.doubler_enabled.value(),
+            self.params.chorus_enabled.value(),
+            self.params.delay_enabled.value(),
+            self.params.reverb_enabled.value(),
+            self.params.room_thump.value(),
+        ];
+        for idx in 0..7 {
+            if param_fx[idx] != self.last_param_fx[idx] {
+                self.last_param_fx[idx] = param_fx[idx];
+                self.midi_fx_override[idx] = None;
+            }
+        }
+        let boost = self.midi_fx_override[0].unwrap_or(param_fx[0]);
+        let mark_eq_on = self.midi_fx_override[1].unwrap_or(param_fx[1]);
+        let doubler_on = self.midi_fx_override[2].unwrap_or(param_fx[2]);
+        let chorus_on = self.midi_fx_override[3].unwrap_or(param_fx[3]);
+        let delay_on = self.midi_fx_override[4].unwrap_or(param_fx[4]);
+        let reverb_on = self.midi_fx_override[5].unwrap_or(param_fx[5]);
+        let room_thump = self.midi_fx_override[6].unwrap_or(param_fx[6]);
+
+        let boost_mode = self.params.boost_mode.value().into();
+        let dual_amp = self.params.dual_amp_enabled.value();
+        let dual_voice = self.params.dual_amp_voice.value().into();
+        let drop_semi = self.params.drop_semitones.value();
+        let wah_on = self.params.wah_enabled.value();
+        let wah_auto = self.params.wah_auto_engage.value();
+        let cab_enabled = self.params.cab_enabled.value();
+        let oversample = self.params.oversample_4x.value();
+
+        let channel_slices = buffer.as_slice();
+        let max_chunk = self.block_buf[0].len().max(1);
+        let mut offset = 0;
+
+        let mut in_peak = 0.0_f32;
+        let mut out_peak = 0.0_f32;
+        let mut last_gate_gain = 1.0_f32;
+        let mut max_chug_gr = 0.0_f32;
+        let mut max_delay_duck = 0.0_f32;
+        let mut any_wah_active = false;
+
+        while offset < num_samples {
+            let chunk = (num_samples - offset).min(max_chunk);
+
+            // Step A: Gate -> Drop-Tune -> Auto-Engage Wah -> 4x Amp (+ Dual Amp) -> Mark V 5-Band EQ
+            for i in 0..chunk {
+                let in_gain = util::db_to_gain(self.params.input_db.smoothed.next());
+                let gate_thresh = self.params.gate_thresh_db.smoothed.next();
+                let gate_rel = self.params.gate_release_ms.smoothed.next();
+                let drop_mix = self.params.drop_mix.smoothed.next();
+                let param_wah_pos = self.params.wah_pos.smoothed.next();
+                if (param_wah_pos - self.last_param_wah_pos).abs() > 0.002 {
+                    self.last_param_wah_pos = param_wah_pos;
+                    self.midi_wah_pos = None;
+                }
+                let wah_pos = self.midi_wah_pos.unwrap_or(param_wah_pos);
+                let wah_q = self.params.wah_q.smoothed.next();
+
+                let tight_hz = self.params.tight_hz.smoothed.next();
+                let gain = self.params.gain.smoothed.next();
+                let dual_blend = self.params.dual_amp_blend.smoothed.next();
+                let bass = self.params.bass.smoothed.next();
+                let mid = self.params.mid.smoothed.next();
+                let treble = self.params.treble.smoothed.next();
+                let depth = self.params.depth.smoothed.next();
+                let presence = self.params.presence.smoothed.next();
+
+                let geq_gains = [
+                    self.params.mark_eq_80.smoothed.next(),
+                    self.params.mark_eq_240.smoothed.next(),
+                    self.params.mark_eq_750.smoothed.next(),
+                    self.params.mark_eq_2200.smoothed.next(),
+                    self.params.mark_eq_6600.smoothed.next(),
+                ];
+
+                let ctrl = AmpControl {
+                    channel,
+                    gain,
+                    tight_hz,
+                    boost,
+                    boost_mode,
+                    bass,
+                    mid,
+                    treble,
+                    depth,
+                    presence,
+                    oversample,
+                    dual_amp,
+                    dual_voice,
+                    dual_blend,
+                };
+
+                for ch in 0..num_channels {
+                    let dry = channel_slices[ch][offset + i] * in_gain;
+                    in_peak = in_peak.max(dry.abs());
+
+                    let (gated, g_gain) = self.gates[ch].process(dry, gate_thresh, gate_rel);
+                    if ch == 0 {
+                        last_gate_gain = g_gain;
+                    }
+
+                    let pitched = self.drop_tuners[ch].process(gated, drop_semi, drop_mix);
+                    let (wahed, w_act) =
+                        self.wahs[ch].process(pitched, wah_on, wah_auto, wah_pos, wah_q);
+                    if ch == 0 {
+                        any_wah_active |= w_act;
+                    }
+
+                    let amped = self.amps[ch].process(wahed, &ctrl);
+                    self.block_buf[ch][i] = self.mark_eqs[ch].process(amped, mark_eq_on, geq_gains);
+                }
+            }
+
+            // Step B: Zero-latency Partitioned FFT Cabinet Convolution
+            if cab_enabled {
+                for ch in 0..num_channels {
+                    self.cabs[ch].process_block_in_place(&mut self.block_buf[ch][..chunk]);
+                }
+            }
+
+            // Step C: Chug/Room-Thump -> Live Doubler -> Analog Chorus -> Delay (Trails) -> Reverb (Trails)
+            for i in 0..chunk {
+                let chug_amt = self.params.chug_tamer.smoothed.next();
+                let spread_ms = self.params.doubler_spread_ms.smoothed.next();
+                let chorus_rate = self.params.chorus_rate_hz.smoothed.next();
+                let chorus_depth = self.params.chorus_depth.smoothed.next();
+                let chorus_mix = self.params.chorus_mix.smoothed.next();
+                let delay_ms = self.params.delay_time_ms.smoothed.next();
+                let delay_fb = self.params.delay_feedback.smoothed.next();
+                let delay_mix = self.params.delay_mix.smoothed.next();
+                let delay_duck = self.params.delay_duck.smoothed.next();
+                let rev_decay = self.params.reverb_decay.smoothed.next();
+                let rev_tone = self.params.reverb_tone_hz.smoothed.next();
+                let rev_mix = self.params.reverb_mix.smoothed.next();
+                let out_gain = util::db_to_gain(self.params.output_db.smoothed.next());
+
+                // Smooth ~15 ms Pre-FX Volume Swell (FCB1010 Pedal B / CC 7):
+                // Fading down lets Delay & Reverb trails ring out naturally!
+                let swell_alpha = 1.0 / (0.015 * self.sample_rate).max(1.0);
+                self.midi_swell_smooth += (self.midi_swell_target - self.midi_swell_smooth) * swell_alpha;
+                // Audio-taper volume curve (`x^2`) feels natural under your foot
+                let swell_gain = self.midi_swell_smooth * self.midi_swell_smooth;
+
+                let mut ch_out = [0.0_f32; 2];
+                for ch in 0..num_channels {
+                    let (polished, gr_db) = self.post_eqs[ch].process(
+                        self.block_buf[ch][i],
+                        chug_amt,
+                        cab_enabled,
+                        room_thump,
+                    );
+                    if ch == 0 {
+                        max_chug_gr = max_chug_gr.max(gr_db);
+                    }
+                    ch_out[ch] = polished * swell_gain;
+                }
+
+                if num_channels >= 2 {
+                    let (dl, dr) =
+                        self.doubler
+                            .process(ch_out[0], ch_out[1], doubler_on, spread_ms);
+                    let (cl, cr) = self.chorus.process(
+                        dl,
+                        dr,
+                        chorus_on,
+                        chorus_rate,
+                        chorus_depth,
+                        chorus_mix,
+                    );
+                    let ((tl, tr), duck_db) = self.delay.process(
+                        cl, cr, delay_on, delay_ms, delay_fb, delay_mix, delay_duck,
+                    );
+                    let (yl, yr) =
+                        self.reverb
+                            .process(tl, tr, reverb_on, rev_decay, rev_tone, rev_mix);
+                    max_delay_duck = max_delay_duck.max(duck_db);
+                    ch_out[0] = yl;
+                    ch_out[1] = yr;
+                } else {
+                    let (cl, _) = self.chorus.process(
+                        ch_out[0],
+                        ch_out[0],
+                        chorus_on,
+                        chorus_rate,
+                        chorus_depth,
+                        chorus_mix,
+                    );
+                    let ((tl, _), duck_db) = self.delay.process(
+                        cl, cl, delay_on, delay_ms, delay_fb, delay_mix, delay_duck,
+                    );
+                    let (yl, _) =
+                        self.reverb
+                            .process(tl, tl, reverb_on, rev_decay, rev_tone, rev_mix);
+                    max_delay_duck = max_delay_duck.max(duck_db);
+                    ch_out[0] = yl;
+                }
+
+                for ch in 0..num_channels {
+                    let y = (ch_out[ch] * out_gain).clamp(-2.0, 2.0);
+                    out_peak = out_peak.max(y.abs());
+                    channel_slices[ch][offset + i] = y;
+                }
+            }
+
+            offset += chunk;
+        }
+
+        // Update UI telemetry with smooth decay (lock-free atomics)
+        let prev_in = self.telemetry.input_peak.load(Ordering::Relaxed);
+        let prev_out = self.telemetry.output_peak.load(Ordering::Relaxed);
+        self.telemetry
+            .input_peak
+            .store(in_peak.max(prev_in * 0.85), Ordering::Relaxed);
+        self.telemetry
+            .output_peak
+            .store(out_peak.max(prev_out * 0.85), Ordering::Relaxed);
+        self.telemetry
+            .gate_gain
+            .store(last_gate_gain, Ordering::Relaxed);
+        self.telemetry
+            .chug_gr_db
+            .store(max_chug_gr, Ordering::Relaxed);
+        self.telemetry
+            .delay_duck_db
+            .store(max_delay_duck, Ordering::Relaxed);
+        self.telemetry
+            .wah_active
+            .store(any_wah_active, Ordering::Relaxed);
+
+        if self.params.editor_state.is_open() {
+            self.repaint_notifier.request_repaint();
+        }
+
+        ProcessStatus::Normal
+    }
+}
+
+impl ClapPlugin for Obsidian7 {
+    const CLAP_ID: &'static str = "com.obsidian-audio.obsidian-7";
+    const CLAP_DESCRIPTION: Option<&'static str> = Some(
+        "3-channel 7-string metal guitar amp with Mark V 5-band EQ, Wah, Drop-Tune, Cab IR & stereo FX",
+    );
+    const CLAP_MANUAL_URL: Option<&'static str> = Some(Self::URL);
+    const CLAP_SUPPORT_URL: Option<&'static str> = None;
+    const CLAP_FEATURES: &'static [ClapFeature] = &[
+        ClapFeature::AudioEffect,
+        ClapFeature::Distortion,
+        ClapFeature::Stereo,
+        ClapFeature::Mono,
+    ];
+}
+
+impl Vst3Plugin for Obsidian7 {
+    const VST3_CLASS_ID: [u8; 16] = *b"Obsidian7MtlAmp!";
+    const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = &[
+        Vst3SubCategory::Fx,
+        Vst3SubCategory::Distortion,
+        Vst3SubCategory::Custom("Guitar"),
+    ];
+}
+
+nice_export_clap!(Obsidian7);
+nice_export_vst3!(Obsidian7);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
+    use std::f32::consts::PI;
+
+    fn synthetic_7string_di(sr: f32, num_samples: usize) -> Vec<f32> {
+        (0..num_samples)
+            .map(|n| {
+                let t = n as f32 / sr;
+                let env = (-t * 2.2).exp();
+                let b1 = (2.0 * PI * 61.74 * t).sin();
+                let fsharp2 = 0.65 * (2.0 * PI * 92.50 * t).sin();
+                let pick = 0.35 * (2.0 * PI * 1450.0 * t).sin() * (-t * 40.0).exp();
+                (b1 + fsharp2 + pick) * 0.25 * env
+            })
+            .collect()
+    }
+
+    #[test]
+    fn all_three_channels_produce_finite_non_silent_audio() {
+        let sr = 48_000.0;
+        let di = synthetic_7string_di(sr, 4096);
+        let ir = synthesize_builtin_ir(BuiltinCab::ObsidianV30, sr as f64);
+
+        for channel in [
+            AmpChannel::Acoustic,
+            AmpChannel::Clean,
+            AmpChannel::Rhythm,
+            AmpChannel::Lead,
+        ] {
+            let mut amp = MetalAmp::new(sr as f64);
+            let mut cab = CabConvolver::new();
+            let cab_ir = if channel == AmpChannel::Acoustic {
+                synthesize_builtin_ir(BuiltinCab::AcousticDread, sr as f64)
+            } else {
+                ir.clone()
+            };
+            cab.prepare(512, &cab_ir);
+            let mut polish = PostCabPolish::new(sr);
+
+            let ctrl = AmpControl {
+                channel,
+                gain: 0.65,
+                boost: !matches!(channel, AmpChannel::Clean | AmpChannel::Acoustic),
+                ..AmpControl::default()
+            };
+
+            let mut out: Vec<f32> = di.iter().map(|&s| amp.process(s, &ctrl)).collect();
+            cab.process_block_in_place(&mut out);
+            for s in &mut out {
+                let (y, _) = polish.process(*s, 0.5, true, false);
+                assert!(y.is_finite(), "Channel {channel:?} emitted NaN/Inf");
+                *s = y;
+            }
+
+            let rms = (out.iter().map(|s| s * s).sum::<f32>() / out.len() as f32).sqrt();
+            assert!(rms > 0.01 && rms < 1.5, "Channel {channel:?} RMS out of range: {rms}");
+        }
+    }
+
+    #[test]
+    fn noise_gate_clamps_silence_and_opens_on_pick_attack() {
+        let sr = 48_000.0;
+        let mut gate = NoiseGate::new(sr);
+
+        let mut hum_out = 0.0_f32;
+        for n in 0..4800 {
+            let hum = 0.0004 * (2.0 * PI * 60.0 * n as f32 / sr).sin();
+            let (y, _) = gate.process(hum, -50.0, 40.0);
+            hum_out = y.abs();
+        }
+        assert!(hum_out < 1e-5, "Gate failed to clamp hum: {hum_out}");
+
+        let mut peak_gain = 0.0_f32;
+        for n in 0..200 {
+            let hit = 0.25 * (2.0 * PI * 440.0 * n as f32 / sr).sin();
+            let (_, g) = gate.process(hit, -50.0, 40.0);
+            peak_gain = peak_gain.max(g);
+        }
+        assert!(peak_gain > 0.9, "Gate failed to open fast on attack: {peak_gain}");
+    }
+
+    #[test]
+    fn oversampler_preserves_passband_and_attenuates_aliasing() {
+        let sr = 48_000.0;
+
+        for freq in [100.0_f32, 1000.0, 5000.0, 12000.0, 18000.0] {
+            let mut os = crate::dsp::oversampler::Oversampler4x::new();
+            let mut sum_sq = 0.0_f64;
+            let mut count = 0usize;
+            for n in 0..8192 {
+                let x = (2.0 * PI * freq * n as f32 / sr).sin();
+                let y = os.process_sample(x, |s| s);
+                if n >= 1024 {
+                    sum_sq += (y as f64) * (y as f64);
+                    count += 1;
+                }
+            }
+            let amp = ((sum_sq / count as f64).sqrt() * std::f64::consts::SQRT_2) as f32;
+            assert!((amp - 1.0).abs() < 0.015, "Passband drift at {freq} Hz: {amp}");
+        }
+
+        let mut os = crate::dsp::oversampler::Oversampler4x::new();
+        let n_len = 4096usize;
+        let mut out_1x = Vec::with_capacity(n_len);
+        let mut out_4x = Vec::with_capacity(n_len);
+        for n in 0..n_len {
+            let x = (2.0 * PI * 10_000.0 * n as f32 / sr).sin();
+            out_1x.push((x * 6.0).tanh());
+            out_4x.push(os.process_sample(x, |s| (s * 6.0).tanh()));
+        }
+        let dft_mag = |buf: &[f32], target_hz: f32| -> f32 {
+            let mut re = 0.0_f64;
+            let mut im = 0.0_f64;
+            let slice = &buf[1024..];
+            for (i, &s) in slice.iter().enumerate() {
+                let ph = 2.0 * std::f64::consts::PI * (target_hz as f64) * (i as f64) / (sr as f64);
+                re += (s as f64) * ph.cos();
+                im -= (s as f64) * ph.sin();
+            }
+            ((re * re + im * im).sqrt() / slice.len() as f64) as f32
+        };
+        let suppression_db =
+            20.0 * (dft_mag(&out_1x, 18_000.0) / dft_mag(&out_4x, 18_000.0).max(1e-9)).log10();
+        assert!(suppression_db > 28.0, "Aliasing suppression too low: {suppression_db:.1} dB");
+    }
+
+    #[test]
+    fn tone_stack_knobs_measurably_shape_bass_mid_and_treble() {
+        let sr = 48_000.0_f64;
+        let measure_band_rms = |freq: f32, bass: f32, mid: f32, treble: f32| -> f32 {
+            let mut amp = MetalAmp::new(sr);
+            let ctrl = AmpControl {
+                gain: 0.52,
+                tight_hz: 160.0,
+                bass,
+                mid,
+                treble,
+                depth: 0.5,
+                presence: 0.5,
+                ..AmpControl::default()
+            };
+            let n_len = 4096;
+            let mut buf = Vec::with_capacity(n_len);
+            for n in 0..n_len {
+                let t = n as f32 / sr as f32;
+                let x =
+                    0.15 * (2.0 * PI * freq * t).sin() + 0.08 * (2.0 * PI * 82.4 * t).sin();
+                buf.push(amp.process(x, &ctrl));
+            }
+            let mut re = 0.0_f64;
+            let mut im = 0.0_f64;
+            for (i, &s) in buf[1024..].iter().enumerate() {
+                let ph = 2.0 * std::f64::consts::PI * (freq as f64) * (i as f64) / sr;
+                re += (s as f64) * ph.cos();
+                im -= (s as f64) * ph.sin();
+            }
+            ((re * re + im * im).sqrt() / (n_len - 1024) as f64) as f32
+        };
+
+        let bass_delta_db = 20.0
+            * (measure_band_rms(85.0, 1.0, 0.5, 0.5)
+                / measure_band_rms(85.0, 0.0, 0.5, 0.5).max(1e-9))
+            .log10();
+        let mid_delta_db = 20.0
+            * (measure_band_rms(680.0, 0.5, 1.0, 0.5)
+                / measure_band_rms(680.0, 0.5, 0.0, 0.5).max(1e-9))
+            .log10();
+        let treb_delta_db = 20.0
+            * (measure_band_rms(3200.0, 0.5, 0.5, 1.0)
+                / measure_band_rms(3200.0, 0.5, 0.5, 0.0).max(1e-9))
+            .log10();
+
+        assert!(bass_delta_db > 14.0);
+        assert!(mid_delta_db > 20.0);
+        assert!(treb_delta_db > 14.0);
+    }
+
+    #[test]
+    fn builtin_cabs_and_wav_roundtrip_work() {
+        let sr = 48_000.0;
+        for cab in [
+            BuiltinCab::ObsidianV30,
+            BuiltinCab::ShadowDark,
+            BuiltinCab::GlassOpen,
+            BuiltinCab::AcousticDread,
+        ] {
+            let ir = synthesize_builtin_ir(cab, sr);
+            assert_eq!(ir.len(), 2048);
+            assert!(ir.iter().all(|s| s.is_finite()));
+            let energy: f32 = ir.iter().map(|s| s * s).sum();
+            assert!((energy.sqrt() - 0.45).abs() < 0.05);
+        }
+
+        let tmp_path = std::env::temp_dir().join("obsidian7_test_ir.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 44_100,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let ir_44k = synthesize_builtin_ir(BuiltinCab::ObsidianV30, 44_100.0);
+        {
+            let mut writer = hound::WavWriter::create(&tmp_path, spec).unwrap();
+            for s in &ir_44k {
+                writer.write_sample(*s).unwrap();
+            }
+            writer.finalize().unwrap();
+        }
+        let loaded = load_wav_ir(&tmp_path, 48_000.0).expect("WAV IR should load cleanly");
+        let _ = std::fs::remove_file(&tmp_path);
+        assert!(loaded.samples.len() > ir_44k.len());
+        assert!(loaded.samples.iter().all(|s| s.is_finite()));
+    }
+
+    #[test]
+    fn live_doubler_widens_mono_signal_and_bypasses_cleanly() {
+        let sr = 48_000.0;
+        let mut doubler = StereoDoubler::new(sr);
+        assert_eq!(doubler.process(0.5, 0.5, false, 15.0), (0.5, 0.5));
+
+        let mut diff_energy = 0.0_f32;
+        let mut sum_energy = 0.0_f32;
+        for n in 0..4096 {
+            let x = 0.3 * (2.0 * PI * 220.0 * n as f32 / sr).sin()
+                + 0.2 * (2.0 * PI * 1320.0 * n as f32 / sr).sin();
+            let (dl, dr) = doubler.process(x, x, true, 16.0);
+            assert!(dl.is_finite() && dr.is_finite());
+            if n > 1500 {
+                diff_energy += (dl - dr) * (dl - dr);
+                sum_energy += (dl + dr) * (dl + dr);
+            }
+        }
+        assert!(diff_energy > 10.0 && sum_energy > 10.0);
+    }
+
+    #[test]
+    fn ducking_delay_ducks_and_preserves_trails_on_bypass() {
+        let sr = 48_000.0;
+        let mut delay = DuckingStereoDelay::new(sr);
+
+        let mut max_duck = 0.0_f32;
+        let mut trails_after_bypass = 0.0_f32;
+        for n in 0..36_000 {
+            let dry = if n < 4800 {
+                0.35 * (2.0 * PI * 440.0 * n as f32 / sr).sin()
+            } else {
+                0.0
+            };
+            // Turn delay OFF right at n=4800 -> repeats MUST still spill over cleanly!
+            let enabled = n < 4800;
+            let ((yl, yr), duck_db) = delay.process(dry, dry, enabled, 300.0, 0.45, 0.40, 0.75);
+            assert!(yl.is_finite() && yr.is_finite());
+            if n > 1000 && n < 4800 {
+                max_duck = max_duck.max(duck_db);
+            }
+            if n > 12_000 {
+                trails_after_bypass += yl * yl + yr * yr;
+            }
+        }
+        assert!(max_duck > 4.0, "Delay ducking too weak: {max_duck:.1} dB");
+        assert!(
+            trails_after_bypass > 0.5,
+            "Delay trails cut off on bypass: {trails_after_bypass}"
+        );
+    }
+
+    #[test]
+    fn stereo_chorus_creates_wide_shimmer_and_bypasses_cleanly() {
+        let sr = 48_000.0;
+        let mut chorus = StereoChorus::new(sr);
+        assert_eq!(chorus.process(0.4, 0.4, false, 0.65, 0.55, 0.45), (0.4, 0.4));
+
+        let mut diff_energy = 0.0_f32;
+        let mut sum_energy = 0.0_f32;
+        for n in 0..8192 {
+            let t = n as f32 / sr;
+            let x = 0.22 * (2.0 * PI * 330.0 * t).sin() + 0.18 * (2.0 * PI * 659.25 * t).sin();
+            let (cl, cr) = chorus.process(x, x, true, 0.70, 0.60, 0.50);
+            assert!(cl.is_finite() && cr.is_finite());
+            if n > 2000 {
+                diff_energy += (cl - cr) * (cl - cr);
+                sum_energy += (cl + cr) * (cl + cr);
+            }
+        }
+        assert!(diff_energy > 2.0 && sum_energy > 20.0);
+    }
+
+    #[test]
+    fn room_thump_boosts_low_b_weight_over_mix_cut() {
+        let sr = 48_000.0;
+        let mut eq_mix = PostCabPolish::new(sr);
+        let mut eq_room = PostCabPolish::new(sr);
+        let mut mix_sq = 0.0_f64;
+        let mut room_sq = 0.0_f64;
+        for n in 0..4800 {
+            let t = n as f32 / sr;
+            let x = 0.25 * (2.0 * PI * 61.74 * t).sin() + 0.20 * (2.0 * PI * 92.5 * t).sin();
+            let (ym, _) = eq_mix.process(x, 0.0, true, false);
+            let (yr, _) = eq_room.process(x, 0.0, true, true);
+            if n >= 1600 {
+                mix_sq += (ym as f64) * (ym as f64);
+                room_sq += (yr as f64) * (yr as f64);
+            }
+        }
+        let delta_db = 10.0 * (room_sq / mix_sq.max(1e-12)).log10();
+        assert!(delta_db > 5.0, "Room Thump delta too small: {delta_db:.1} dB");
+    }
+
+    #[test]
+    fn mark_v_graphic_eq_carves_750hz_and_boosts_2200hz() {
+        let sr = 48_000.0;
+        let mut eq = MarkGraphicEq::new(sr);
+        let scoop = [6.0_f32, 0.0, -10.0, 8.0, 3.0];
+
+        let measure = |eq: &mut MarkGraphicEq, freq: f32| -> f32 {
+            eq.reset();
+            let mut sum = 0.0_f64;
+            for n in 0..4096 {
+                let x = (2.0 * PI * freq * n as f32 / sr as f32).sin();
+                let y = eq.process(x, true, scoop);
+                if n >= 1500 {
+                    sum += (y as f64) * (y as f64);
+                }
+            }
+            ((sum / (4096 - 1500) as f64).sqrt() * std::f64::consts::SQRT_2) as f32
+        };
+
+        let m750 = 20.0 * measure(&mut eq, 750.0).log10();
+        let m2200 = 20.0 * measure(&mut eq, 2200.0).log10();
+        assert!(m750 < -7.5, "750 Hz Mark V scoop too weak: {m750:.1} dB");
+        assert!(m2200 > 5.5, "2200 Hz Mark V bite too weak: {m2200:.1} dB");
+    }
+
+    #[test]
+    fn wah_auto_engages_and_sweeps_resonant_peak() {
+        let sr = 48_000.0;
+        let mut wah = InductorWah::new(sr);
+
+        // Heel-down -> auto-bypassed cleanly
+        let (y, act) = wah.process(0.5, false, true, 0.0, 0.5);
+        assert!(!act && (y - 0.5).abs() < 1e-5);
+
+        // Toe-down -> engages and boosts ~1.9 kHz over 400 Hz
+        let mut hi_sq = 0.0_f64;
+        let mut lo_sq = 0.0_f64;
+        for n in 0..4096 {
+            let x = (2.0 * PI * 1900.0 * n as f32 / sr).sin();
+            let (y, act) = wah.process(x, false, true, 0.92, 0.6);
+            assert!(act);
+            if n >= 1500 {
+                hi_sq += (y as f64) * (y as f64);
+            }
+        }
+        wah.reset();
+        for n in 0..4096 {
+            let x = (2.0 * PI * 400.0 * n as f32 / sr).sin();
+            let (y, _) = wah.process(x, false, true, 0.92, 0.6);
+            if n >= 1500 {
+                lo_sq += (y as f64) * (y as f64);
+            }
+        }
+        let ratio_db = 10.0 * (hi_sq / lo_sq.max(1e-12)).log10();
+        assert!(ratio_db > 8.0, "Wah toe resonance too weak: {ratio_db:.1} dB");
+    }
+
+    #[test]
+    fn drop_tuner_bypasses_at_zero_and_shifts_down_cleanly() {
+        let sr = 48_000.0;
+        let mut dt = DropTuner::new(sr);
+        assert_eq!(dt.process(0.42, 0, 1.0), 0.42);
+
+        // Drop 440 Hz down -12 semitones -> should produce strong 220 Hz energy!
+        let mut out = Vec::with_capacity(8192);
+        for n in 0..8192 {
+            let x = 0.5 * (2.0 * PI * 440.0 * n as f32 / sr).sin();
+            out.push(dt.process(x, -12, 1.0));
+        }
+        let dft = |f: f32| -> f32 {
+            let (mut re, mut im) = (0.0_f64, 0.0_f64);
+            for (i, &s) in out[3000..].iter().enumerate() {
+                let ph = 2.0 * std::f64::consts::PI * (f as f64) * (i as f64) / (sr as f64);
+                re += (s as f64) * ph.cos();
+                im -= (s as f64) * ph.sin();
+            }
+            ((re * re + im * im).sqrt() / (out.len() - 3000) as f64) as f32
+        };
+        assert!(dft(220.0) > dft(440.0) * 3.0, "Drop-tune -12 st did not shift to 220 Hz");
+    }
+
+    #[test]
+    fn studio_reverb_creates_stereo_tails_and_preserves_trails_on_bypass() {
+        let sr = 48_000.0;
+        let mut rev = StudioReverb::new(sr);
+        let mut tail_l = 0.0_f32;
+        let mut tail_r = 0.0_f32;
+        for n in 0..32_000 {
+            let dry = if n < 4000 {
+                0.35 * (2.0 * PI * 523.25 * n as f32 / sr).sin()
+            } else {
+                0.0
+            };
+            let enabled = n < 4000;
+            let (yl, yr) = rev.process(dry, dry, enabled, 0.72, 4500.0, 0.35);
+            assert!(yl.is_finite() && yr.is_finite());
+            if n > 8000 {
+                tail_l += yl * yl;
+                tail_r += yr * yr;
+            }
+        }
+        assert!(tail_l > 0.5 && tail_r > 0.5, "Reverb trails missing: L={tail_l} R={tail_r}");
+    }
+
+    #[test]
+    fn boost_modes_and_dual_amp_voices_all_work_cleanly() {
+        let sr = 48_000.0;
+        let di = synthetic_7string_di(sr, 2048);
+        for bm in [BoostMode::Od808, BoostMode::Grind33, BoostMode::TcPre] {
+            for dv in [
+                DualAmpVoice::Grind5150,
+                DualAmpVoice::RectoModern,
+                DualAmpVoice::CleanClarity,
+            ] {
+                let mut amp = MetalAmp::new(sr as f64);
+                let ctrl = AmpControl {
+                    boost: true,
+                    boost_mode: bm,
+                    dual_amp: true,
+                    dual_voice: dv,
+                    dual_blend: 0.40,
+                    ..AmpControl::default()
+                };
+                let mut sq = 0.0_f32;
+                for &s in &di {
+                    let y = amp.process(s, &ctrl);
+                    assert!(y.is_finite());
+                    sq += y * y;
+                }
+                assert!(sq > 0.1, "Silent output for {bm:?} + {dv:?}");
+            }
+        }
+    }
+}
