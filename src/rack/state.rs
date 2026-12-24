@@ -367,6 +367,7 @@ impl RackParams {
 /// Real-time lock-free telemetry written by the audio thread and read by WebSockets.
 pub struct RackTelemetry {
     pub in_peak: AtomicF32,
+    pub in_peak_hold: AtomicF32,
     pub foh_peak: AtomicF32,
     pub iem_peak: AtomicF32,
     pub gate_gain: AtomicF32,
@@ -382,6 +383,7 @@ impl Default for RackTelemetry {
     fn default() -> Self {
         Self {
             in_peak: AtomicF32::new(0.0),
+            in_peak_hold: AtomicF32::new(0.0),
             foh_peak: AtomicF32::new(0.0),
             iem_peak: AtomicF32::new(0.0),
             gate_gain: AtomicF32::new(1.0),
@@ -398,6 +400,7 @@ impl Default for RackTelemetry {
 #[derive(Debug, Clone, Serialize)]
 pub struct TelemetrySnapshot {
     pub in_peak: f32,
+    pub in_peak_hold: f32,
     pub foh_peak: f32,
     pub iem_peak: f32,
     pub gate_open: bool,
@@ -587,6 +590,7 @@ impl RackShared {
     pub fn telemetry_snapshot(&self) -> TelemetrySnapshot {
         TelemetrySnapshot {
             in_peak: self.telemetry.in_peak.load(Ordering::Relaxed),
+            in_peak_hold: self.telemetry.in_peak_hold.load(Ordering::Relaxed),
             foh_peak: self.telemetry.foh_peak.load(Ordering::Relaxed),
             iem_peak: self.telemetry.iem_peak.load(Ordering::Relaxed),
             gate_open: self.telemetry.gate_gain.load(Ordering::Relaxed) > 0.5,

@@ -49,6 +49,7 @@ pub struct RackDspProcessor {
     // Optional built-in demo riff buffer for testing without a guitar plugged in
     demo_buf: Vec<f32>,
     demo_pos: usize,
+    in_hold_samples: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +101,7 @@ impl RackDspProcessor {
             block_buf: vec![0.0; 2048],
             demo_buf,
             demo_pos: 0,
+            in_hold_samples: 0,
         }
     }
 
@@ -338,6 +340,18 @@ impl RackDspProcessor {
         let t = &shared.telemetry;
         t.in_peak
             .store(in_pk.max(t.in_peak.load(Ordering::Relaxed) * 0.85), Ordering::Relaxed);
+        let cur_hold = t.in_peak_hold.load(Ordering::Relaxed);
+        if in_pk >= cur_hold {
+            t.in_peak_hold.store(in_pk, Ordering::Relaxed);
+            self.in_hold_samples = (self.sr * 2.5) as u32;
+        } else if self.in_hold_samples > frames as u32 {
+            self.in_hold_samples -= frames as u32;
+        } else {
+            self.in_hold_samples = 0;
+            let decayed = cur_hold * 0.96;
+            t.in_peak_hold
+                .store(if decayed < 1e-4 { 0.0 } else { decayed }, Ordering::Relaxed);
+        }
         t.foh_peak
             .store(foh_pk.max(t.foh_peak.load(Ordering::Relaxed) * 0.85), Ordering::Relaxed);
         t.iem_peak

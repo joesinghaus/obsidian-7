@@ -507,10 +507,13 @@ impl NiceEguiApp for ObsidianEguiApp {
 
                         ui.add_space(10.0);
                         let in_pk = self.telemetry.input_peak.load(Ordering::Relaxed);
+                        let in_hold = self.telemetry.input_peak_hold.load(Ordering::Relaxed);
                         let out_pk = self.telemetry.output_peak.load(Ordering::Relaxed);
                         draw_level_meter(ui, "OUT", out_pk, accent);
                         ui.add_space(10.0);
-                        draw_level_meter(ui, "IN", in_pk, Color32::from_rgb(100, 210, 160));
+                        if draw_input_cal_meter(ui, in_pk, in_hold) {
+                            self.telemetry.input_peak_hold.store(0.0, Ordering::Relaxed);
+                        }
                     });
                 });
 
@@ -564,11 +567,45 @@ impl NiceEguiApp for ObsidianEguiApp {
                                             .color(led_col),
                                     );
                                 });
-                                ui.label(
-                                    egui::RichText::new("DI Sidechain")
-                                        .font(FontId::proportional(9.2))
-                                        .color(Color32::from_rgb(125, 132, 148)),
+                                ui.add_space(4.0);
+                                let in_hold = self.telemetry.input_peak_hold.load(Ordering::Relaxed);
+                                let (cal_db_txt, cal_status, cal_col) = input_cal_status(in_hold);
+                                let (badge_rect, badge_resp) =
+                                    ui.allocate_exact_size(vec2(82.0, 32.0), Sense::click());
+                                let badge_bg = if badge_resp.hovered() {
+                                    Color32::from_rgb(28, 33, 44)
+                                } else {
+                                    Color32::from_rgb(15, 18, 24)
+                                };
+                                ui.painter().rect(
+                                    badge_rect,
+                                    CornerRadius::same(4),
+                                    badge_bg,
+                                    Stroke::new(1.0, cal_col.linear_multiply(0.65)),
+                                    StrokeKind::Inside,
                                 );
+                                ui.painter().text(
+                                    pos2(badge_rect.center().x, badge_rect.top() + 10.0),
+                                    egui::Align2::CENTER_CENTER,
+                                    cal_db_txt,
+                                    FontId::proportional(9.5),
+                                    Color32::from_rgb(232, 238, 248),
+                                );
+                                ui.painter().text(
+                                    pos2(badge_rect.center().x, badge_rect.bottom() - 9.0),
+                                    egui::Align2::CENTER_CENTER,
+                                    cal_status,
+                                    FontId::proportional(8.8),
+                                    cal_col,
+                                );
+                                if badge_resp
+                                    .on_hover_text(
+                                        "Peak-hold DI level (target: -12 to -6 dBFS on hard palm-mutes).\nClick to reset peak hold.",
+                                    )
+                                    .clicked()
+                                {
+                                    self.telemetry.input_peak_hold.store(0.0, Ordering::Relaxed);
+                                }
                             });
                         });
                     });
@@ -1530,6 +1567,103 @@ fn mini_pill(ui: &mut Ui, label: &str, active: bool, color: Color32) -> bool {
         text_col,
     );
     response.clicked()
+}
+
+/// Classify input peak-hold level against the optimal `-12 to -6 dBFS` DI calibration zone.
+fn input_cal_status(hold_linear: f32) -> (String, &'static str, Color32) {
+    if hold_linear < 0.0056 {
+        // Below -45 dBFS: idle
+        return (
+            "PK  -- dB".to_string(),
+            "AIM -12..-6",
+            Color32::from_rgb(124, 132, 148),
+        );
+    }
+    let db = 20.0 * hold_linear.max(1e-5).log10();
+    let db_str = format!("PK {db:+.1} dB");
+    if db >= -1.0 {
+        (db_str, "CLIP! -GAIN", Color32::from_rgb(255, 72, 72))
+    } else if db > -6.0 {
+        (db_str, "HOT  (-TRIM)", Color32::from_rgb(251, 146, 60))
+    } else if db >= -12.0 {
+        (db_str, "SWEET SPOT", Color32::from_rgb(76, 220, 130))
+    } else if db >= -18.0 {
+        (db_str, "SOFT (+GAIN)", Color32::from_rgb(251, 191, 36))
+    } else {
+        (db_str, "LOW  (+GAIN)", Color32::from_rgb(96, 165, 250))
+    }
+}
+
+/// Calibrated input level meter with highlighted `-12..-6 dBFS` sweet-spot zone & peak-hold tick.
+/// Returns `true` if clicked to reset peak-hold.
+fn draw_input_cal_meter(ui: &mut Ui, peak_linear: f32, hold_linear: f32) -> bool {
+    let db = 20.0 * peak_linear.max(1e-5).log10();
+    let hold_db = 20.0 * hold_linear.max(1e-5).log10();
+    let norm = ((db + 48.0) / 48.0).clamp(0.0, 1.0);
+    let hold_norm = ((hold_db + 48.0) / 48.0).clamp(0.0, 1.0);
+    let (_, _, zone_col) = input_cal_status(hold_linear.max(peak_linear));
+
+    let mut reset_clicked = false;
+    ui.allocate_ui_with_layout(vec2(78.0, 26.0), Layout::top_down(Align::LEFT), |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        let lbl = if hold_linear >= 0.0056 {
+            format!("IN {hold_db:.0}dB")
+        } else {
+            "IN (-12..-6)".to_string()
+        };
+        ui.label(
+            egui::RichText::new(lbl)
+                .font(FontId::proportional(9.2))
+                .strong()
+                .color(if hold_linear >= 0.0056 {
+                    zone_col
+                } else {
+                    Color32::from_rgb(148, 156, 174)
+                }),
+        );
+        let (rect, resp) = ui.allocate_exact_size(vec2(76.0, 8.0), Sense::click());
+        if resp
+            .on_hover_text("Input DI Meter — green zone is -12 to -6 dBFS. Click to reset peak hold.")
+            .clicked()
+        {
+            reset_clicked = true;
+        }
+        ui.painter()
+            .rect_filled(rect, 2.0, Color32::from_rgb(11, 13, 17));
+
+        // Subtle green target window (-12 dB = 75%, -6 dB = 87.5% on -48..0 scale)
+        let z0 = rect.left() + rect.width() * 0.75;
+        let z1 = rect.left() + rect.width() * 0.875;
+        let zone_rect = Rect::from_min_max(pos2(z0, rect.top()), pos2(z1, rect.bottom()));
+        ui.painter().rect_filled(
+            zone_rect,
+            0.0,
+            Color32::from_rgba_unmultiplied(76, 220, 130, 48),
+        );
+
+        if norm > 0.01 {
+            let fill = Rect::from_min_size(rect.min, vec2(rect.width() * norm, rect.height()));
+            ui.painter().rect_filled(fill, 2.0, zone_col);
+        }
+
+        // Peak-hold tick needle
+        if hold_linear >= 0.0056 {
+            let hx = rect.left() + rect.width() * hold_norm;
+            ui.painter().line_segment(
+                [pos2(hx, rect.top()), pos2(hx, rect.bottom())],
+                Stroke::new(1.8, Color32::WHITE),
+            );
+        }
+
+        // Top/bottom bracket ticks marking -12 dB and -6 dB
+        for x in [z0, z1] {
+            ui.painter().line_segment(
+                [pos2(x, rect.top()), pos2(x, rect.bottom())],
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 240, 165, 130)),
+            );
+        }
+    });
+    reset_clicked
 }
 
 /// Compact peak level meter bar.

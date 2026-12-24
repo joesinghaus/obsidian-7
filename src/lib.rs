@@ -76,6 +76,7 @@ pub struct Obsidian7 {
     block_buf: [Vec<f32>; 2],
     sample_rate: f32,
     last_cab_preset: BuiltinCab,
+    input_hold_samples: u32,
 }
 
 impl Default for Obsidian7 {
@@ -116,6 +117,7 @@ impl Default for Obsidian7 {
             block_buf: [Vec::new(), Vec::new()],
             sample_rate: sr,
             last_cab_preset: BuiltinCab::ObsidianV30,
+            input_hold_samples: 0,
         }
     }
 }
@@ -529,7 +531,7 @@ impl Plugin for Obsidian7 {
             offset += chunk;
         }
 
-        // Update UI telemetry with smooth decay (lock-free atomics)
+        // Update UI telemetry with smooth decay + 2.5 s peak-hold for input calibration
         let prev_in = self.telemetry.input_peak.load(Ordering::Relaxed);
         let prev_out = self.telemetry.output_peak.load(Ordering::Relaxed);
         self.telemetry
@@ -538,6 +540,22 @@ impl Plugin for Obsidian7 {
         self.telemetry
             .output_peak
             .store(out_peak.max(prev_out * 0.85), Ordering::Relaxed);
+
+        let cur_hold = self.telemetry.input_peak_hold.load(Ordering::Relaxed);
+        if in_peak >= cur_hold {
+            self.telemetry
+                .input_peak_hold
+                .store(in_peak, Ordering::Relaxed);
+            self.input_hold_samples = (self.sample_rate * 2.5) as u32;
+        } else if self.input_hold_samples > num_samples as u32 {
+            self.input_hold_samples -= num_samples as u32;
+        } else {
+            self.input_hold_samples = 0;
+            let decayed = cur_hold * 0.96;
+            self.telemetry
+                .input_peak_hold
+                .store(if decayed < 1e-4 { 0.0 } else { decayed }, Ordering::Relaxed);
+        }
         self.telemetry
             .gate_gain
             .store(last_gate_gain, Ordering::Relaxed);

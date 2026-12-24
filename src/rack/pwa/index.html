@@ -230,6 +230,17 @@
           <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">INPUT</span><span class="ctrl-val" id="v-input_db">0.0 dB</span></div><input type="range" id="s-input_db" min="-18" max="18" step="0.5" oninput="setNum('input_db', this.value)" /></div>
           <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">DI GATE <span id="gate-led" style="color:#4cd982;">●</span></span><span class="ctrl-val" id="v-gate_thresh_db">-56 dB</span></div><input type="range" id="s-gate_thresh_db" min="-80" max="-20" step="0.5" oninput="setNum('gate_thresh_db', this.value)" /></div>
         </div>
+        <div id="in-cal-box" onclick="resetInputPeak()" style="margin-top:10px;padding:8px 10px;border-radius:6px;background:#10131a;border:1px solid #262c3a;cursor:pointer;">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-bottom:5px;">
+            <span style="color:var(--muted);font-weight:700;">DI LEVEL <span style="font-weight:500;">(target -12 to -6 dBFS)</span></span>
+            <span id="in-cal-badge" style="font-weight:800;font-family:ui-monospace,monospace;color:var(--muted);">-- dB • IDLE</span>
+          </div>
+          <div style="position:relative;height:9px;background:#090b10;border-radius:4px;overflow:hidden;border:1px solid #232938;">
+            <div style="position:absolute;left:75%;width:12.5%;top:0;bottom:0;background:rgba(76,220,130,0.22);border-left:1px solid rgba(110,240,165,0.65);border-right:1px solid rgba(110,240,165,0.65);z-index:1;"></div>
+            <div id="in-cal-fill" style="height:100%;width:0%;background:#4cd982;transition:width 0.04s linear;"></div>
+            <div id="in-cal-hold" style="position:absolute;top:0;bottom:0;left:0%;width:2px;background:#fff;opacity:0;z-index:2;"></div>
+          </div>
+        </div>
       </div>
 
       <div class="card">
@@ -693,6 +704,9 @@
     }
 
     let lastCpuUiMs = 0;
+    function resetInputPeak() {
+      send({ cmd: 'reset_peak_hold' });
+    }
     function renderTelemetry(t) {
       const mIn = document.getElementById('m-in');
       const mOut = document.getElementById('m-out');
@@ -702,6 +716,31 @@
       mIn.classList.toggle('hot', t.in_peak > 0.94);
       mOut.style.width = pOut + '%';
       mOut.classList.toggle('hot', Math.max(t.foh_peak, t.iem_peak) > 0.94);
+
+      // Input DI Calibration (-12..-6 dBFS sweet spot)
+      const hold = t.in_peak_hold || 0;
+      const badge = document.getElementById('in-cal-badge');
+      const calFill = document.getElementById('in-cal-fill');
+      const calHold = document.getElementById('in-cal-hold');
+      calFill.style.width = pIn + '%';
+      if (hold < 0.0056) {
+        badge.textContent = '-- dB • HIT CHUGS';
+        badge.style.color = '#94a3b8';
+        calFill.style.background = '#4cd982';
+        calHold.style.opacity = '0';
+      } else {
+        const db = 20 * Math.log10(Math.max(hold, 1e-5));
+        let status = 'SWEET SPOT', col = '#4cd982';
+        if (db >= -1.0) { status = 'CLIP! ↓GAIN'; col = '#ff4848'; }
+        else if (db > -6.0) { status = 'HOT ↓TRIM'; col = '#fb923c'; }
+        else if (db < -18.0) { status = 'LOW ↑GAIN'; col = '#60a5fa'; }
+        else if (db < -12.0) { status = 'SOFT +GAIN'; col = '#fbbf24'; }
+        badge.textContent = `${db.toFixed(1)} dB • ${status}`;
+        badge.style.color = col;
+        calFill.style.background = col;
+        calHold.style.left = peakPct(hold) + '%';
+        calHold.style.opacity = '1';
+      }
 
       const now = performance.now();
       if (now - lastCpuUiMs > 280) {

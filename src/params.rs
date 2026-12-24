@@ -110,6 +110,7 @@ impl From<CabPresetParam> for BuiltinCab {
 /// Lock-free telemetry shared between the audio thread and egui editor.
 pub struct SharedTelemetry {
     pub input_peak: AtomicF32,
+    pub input_peak_hold: AtomicF32,
     pub output_peak: AtomicF32,
     pub gate_gain: AtomicF32,
     pub chug_gr_db: AtomicF32,
@@ -129,6 +130,7 @@ impl Default for SharedTelemetry {
     fn default() -> Self {
         Self {
             input_peak: AtomicF32::new(0.0),
+            input_peak_hold: AtomicF32::new(0.0),
             output_peak: AtomicF32::new(0.0),
             gate_gain: AtomicF32::new(1.0),
             chug_gr_db: AtomicF32::new(0.0),

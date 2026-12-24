@@ -67,6 +67,7 @@ enum ClientCommand {
     SavePreset { name: String },
     LoadPreset { name: String },
     DeletePreset { name: String },
+    ResetPeakHold,
 }
 
 pub fn build_router(shared: Arc<RackShared>) -> Router {
@@ -484,5 +485,11 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             Ok(()) => shared.broadcast_notice("ok", format!("Deleted '{name}'")),
             Err(e) => shared.broadcast_notice("err", e),
         },
+        ClientCommand::ResetPeakHold => {
+            shared
+                .telemetry
+                .in_peak_hold
+                .store(0.0, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 }
