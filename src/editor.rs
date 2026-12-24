@@ -263,6 +263,14 @@ impl NiceEguiApp for ObsidianEguiApp {
         visuals.panel_fill = Color32::from_rgb(16, 18, 23);
         visuals.window_fill = Color32::from_rgb(16, 18, 23);
         visuals.override_text_color = Some(Color32::from_rgb(228, 232, 240));
+        // Disable egui's default +1px button hover expansion so buttons never jump on hover
+        visuals.widgets.noninteractive.expansion = 0.0;
+        visuals.widgets.inactive.expansion = 0.0;
+        visuals.widgets.hovered.expansion = 0.0;
+        visuals.widgets.active.expansion = 0.0;
+        visuals.widgets.open.expansion = 0.0;
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(95, 108, 132));
+        visuals.widgets.active.bg_stroke = Stroke::new(1.0, Color32::from_rgb(130, 145, 175));
         egui_ctx.set_visuals(visuals);
 
         self.gui_ctx = Some(nice_gui_ctx);
@@ -405,8 +413,9 @@ impl NiceEguiApp for ObsidianEguiApp {
 
                 ui.add_space(8.0);
 
-                // === ROW 2: MAIN AMP FACEPLATE (184 + 8 + 226 + 8 + 422 = 848 px) ===
+                // === ROW 2: MAIN AMP FACEPLATE (184 + 8 + 226 + 8 + 422 = 848 px exact) ===
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     // --- PANEL A: INPUT & DI NOISE GATE (184 px) ---
                     section_panel(ui, "INPUT / DI GATE", 184.0, 224.0, accent, |ui| {
                         ui.horizontal(|ui| {
@@ -461,8 +470,6 @@ impl NiceEguiApp for ObsidianEguiApp {
                         });
                     });
 
-                    ui.add_space(8.0);
-
                     // --- PANEL B: PREAMP & SWITCHABLE BOOST (226 px) ---
                     section_panel(ui, "PREAMP / BOOST", 226.0, 224.0, accent, |ui| {
                         ui.horizontal(|ui| {
@@ -512,8 +519,6 @@ impl NiceEguiApp for ObsidianEguiApp {
                             draw_knob(ui, &self.params.gain, &setter, "GAIN", 74.0, accent);
                         });
                     });
-
-                    ui.add_space(8.0);
 
                     // --- PANEL C: TONE STACK, POWER AMP & PARALLEL DUAL AMP (422 px) ---
                     section_panel(ui, "TONE STACK / DUAL POWER", 422.0, 224.0, accent, |ui| {
@@ -657,6 +662,7 @@ impl ObsidianEguiApp {
         let eq_col = Color32::from_rgb(244, 184, 76);
 
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             // --- LEFT (368 x 276): MESA MARK V 5-BAND GRAPHIC EQ ---
             section_panel(ui, "MARK V 5-BAND GRAPHIC EQ", 368.0, 276.0, eq_col, |ui| {
                 ui.horizontal(|ui| {
@@ -693,10 +699,9 @@ impl ObsidianEguiApp {
                 });
             });
 
-            ui.add_space(8.0);
-
-            // --- RIGHT STACK (472 px wide = 848 - 368 - 8) ---
+            // --- RIGHT STACK (472 px wide = 848 - 368 - 8; 140 + 8 + 128 = 276 px tall) ---
             ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
                 // CABINET IR CONVOLVER (472 x 140)
                 section_panel(ui, "CABINET IR CONVOLVER", 472.0, 140.0, accent, |ui| {
                     ui.horizontal(|ui| {
@@ -801,8 +806,6 @@ impl ObsidianEguiApp {
                         });
                 });
 
-                ui.add_space(8.0);
-
                 // CHUG CONTROL & ROOM THUMP / MIX CUT (472 x 128)
                 section_panel(ui, "CHUG CONTROL & LOW-END (170 Hz)", 472.0, 128.0, accent, |ui| {
                     ui.horizontal(|ui| {
@@ -868,166 +871,164 @@ impl ObsidianEguiApp {
 
     /// Tab 2: Pre-Amp Stompboxes (Drop-Tune + Auto-Engage Wah) & Post-Cab Stereo FX Rack
     fn ui_tab_pedals_fx(&mut self, ui: &mut Ui, setter: &ParamSetter, _accent: Color32) {
-        // --- TOP ROW: PRE-AMP STOMPBOXES (360 + 8 + 480 = 848 px, 134 px tall) ---
-        ui.horizontal(|ui| {
-            let drop_col = Color32::from_rgb(225, 108, 255);
-            section_panel(ui, "DROP-TUNE PITCH (PRE-AMP)", 360.0, 134.0, drop_col, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.add_space(4.0);
-                        let semi = self.params.drop_semitones.value();
-                        ui.horizontal(|ui| {
-                            for (val, lbl) in [(0, "OFF"), (-1, "-1"), (-2, "-2"), (-5, "-5"), (-12, "-12")] {
-                                if mini_pill(ui, lbl, semi == val, drop_col) {
-                                    self.set_param(setter, &self.params.drop_semitones, val);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+
+            // --- TOP ROW: PRE-AMP STOMPBOXES (360 + 8 + 480 = 848 px exact, 134 px tall) ---
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let drop_col = Color32::from_rgb(225, 108, 255);
+                section_panel(ui, "DROP-TUNE PITCH (PRE-AMP)", 360.0, 134.0, drop_col, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.add_space(4.0);
+                            let semi = self.params.drop_semitones.value();
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for (val, lbl) in [(0, "OFF"), (-1, "-1"), (-2, "-2"), (-5, "-5"), (-12, "-12")] {
+                                    if mini_pill(ui, lbl, semi == val, drop_col) {
+                                        self.set_param(setter, &self.params.drop_semitones, val);
+                                    }
                                 }
-                            }
-                        });
-                        ui.add_space(8.0);
-                        ui.label(
-                            egui::RichText::new("Zero-latency bypass at OFF\nLower MIX for octave blend")
-                                .font(FontId::proportional(9.5))
-                                .color(Color32::from_rgb(128, 136, 152)),
-                        );
-                    });
-                    ui.add_space(10.0);
-                    draw_knob(ui, &self.params.drop_semitones, setter, "SHIFT", 44.0, drop_col);
-                    ui.add_space(6.0);
-                    draw_knob(ui, &self.params.drop_mix, setter, "MIX", 44.0, drop_col);
-                });
-            });
-
-            ui.add_space(8.0);
-
-            let wah_col = Color32::from_rgb(255, 198, 72);
-            section_panel(ui, "INDUCTOR WAH (PRE-AMP • AUTO-ENGAGE)", 480.0, 134.0, wah_col, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            let w_on = self.params.wah_enabled.value();
-                            if pill_toggle(ui, if w_on { "WAH ON" } else { "MANUAL" }, w_on, wah_col) {
-                                self.set_param(setter, &self.params.wah_enabled, !w_on);
-                            }
-                            let auto_on = self.params.wah_auto_engage.value();
-                            if pill_toggle(
-                                ui,
-                                "AUTO",
-                                auto_on,
-                                Color32::from_rgb(110, 225, 150),
-                            ) {
-                                self.set_param(setter, &self.params.wah_auto_engage, !auto_on);
-                            }
-                        });
-                        ui.add_space(8.0);
-                        let active = self.telemetry.wah_active.load(Ordering::Relaxed);
-                        ui.horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                            ui.painter().circle_filled(
-                                r.center(),
-                                4.5,
-                                if active {
-                                    wah_col
-                                } else {
-                                    Color32::from_rgb(55, 60, 72)
-                                },
-                            );
+                            });
+                            ui.add_space(8.0);
                             ui.label(
-                                egui::RichText::new(if active { "ENGAGED" } else { "BYPASSED" })
-                                    .font(FontId::proportional(10.0))
-                                    .strong()
-                                    .color(if active {
+                                egui::RichText::new("Zero-latency bypass at OFF\nLower MIX for octave blend")
+                                    .font(FontId::proportional(9.5))
+                                    .color(Color32::from_rgb(128, 136, 152)),
+                            );
+                        });
+                        ui.add_space(10.0);
+                        draw_knob(ui, &self.params.drop_semitones, setter, "SHIFT", 44.0, drop_col);
+                        ui.add_space(6.0);
+                        draw_knob(ui, &self.params.drop_mix, setter, "MIX", 44.0, drop_col);
+                    });
+                });
+
+                let wah_col = Color32::from_rgb(255, 198, 72);
+                section_panel(ui, "INDUCTOR WAH (PRE-AMP • AUTO-ENGAGE)", 480.0, 134.0, wah_col, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let w_on = self.params.wah_enabled.value();
+                                if pill_toggle(ui, if w_on { "WAH ON" } else { "MANUAL" }, w_on, wah_col) {
+                                    self.set_param(setter, &self.params.wah_enabled, !w_on);
+                                }
+                                let auto_on = self.params.wah_auto_engage.value();
+                                if pill_toggle(
+                                    ui,
+                                    "AUTO",
+                                    auto_on,
+                                    Color32::from_rgb(110, 225, 150),
+                                ) {
+                                    self.set_param(setter, &self.params.wah_auto_engage, !auto_on);
+                                }
+                            });
+                            ui.add_space(8.0);
+                            let active = self.telemetry.wah_active.load(Ordering::Relaxed);
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                                ui.painter().circle_filled(
+                                    r.center(),
+                                    4.5,
+                                    if active {
                                         wah_col
                                     } else {
-                                        Color32::from_rgb(130, 138, 154)
-                                    }),
+                                        Color32::from_rgb(55, 60, 72)
+                                    },
+                                );
+                                ui.label(
+                                    egui::RichText::new(if active { "ENGAGED" } else { "BYPASSED" })
+                                        .font(FontId::proportional(10.0))
+                                        .strong()
+                                        .color(if active {
+                                            wah_col
+                                        } else {
+                                            Color32::from_rgb(130, 138, 154)
+                                        }),
+                                );
+                            });
+                            ui.label(
+                                egui::RichText::new("MIDI CC 4 / CC 11 expression")
+                                    .font(FontId::proportional(9.2))
+                                    .color(Color32::from_rgb(124, 132, 148)),
                             );
                         });
-                        ui.label(
-                            egui::RichText::new("MIDI CC 4 / CC 11 expression")
-                                .font(FontId::proportional(9.2))
-                                .color(Color32::from_rgb(124, 132, 148)),
-                        );
+                        ui.add_space(26.0);
+                        draw_knob(ui, &self.params.wah_pos, setter, "PEDAL", 50.0, wah_col);
+                        ui.add_space(16.0);
+                        draw_knob(ui, &self.params.wah_q, setter, "Q PEAK", 46.0, wah_col);
                     });
-                    ui.add_space(26.0);
-                    draw_knob(ui, &self.params.wah_pos, setter, "PEDAL", 50.0, wah_col);
-                    ui.add_space(16.0);
-                    draw_knob(ui, &self.params.wah_q, setter, "Q PEAK", 46.0, wah_col);
                 });
             });
-        });
 
-        ui.add_space(8.0);
+            // --- BOTTOM ROW: STEREO POST-FX RACK (144 + 8 + 216 + 8 + 264 + 8 + 200 = 848 px exact) ---
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                // 1. LIVE DOUBLER (144 px)
+                let dbl_col = Color32::from_rgb(176, 120, 255);
+                let dbl_on = self.params.doubler_enabled.value();
+                if fx_panel_with_toggle(ui, "DOUBLER", 144.0, 134.0, dbl_on, dbl_col, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(26.0);
+                        draw_knob(
+                            ui,
+                            &self.params.doubler_spread_ms,
+                            setter,
+                            "SPREAD",
+                            46.0,
+                            dbl_col,
+                        );
+                    });
+                }) {
+                    self.set_param(setter, &self.params.doubler_enabled, !dbl_on);
+                }
 
-        // --- BOTTOM ROW: STEREO POST-FX RACK (144 + 8 + 216 + 8 + 264 + 8 + 200 = 848 px) ---
-        ui.horizontal(|ui| {
-            // 1. LIVE DOUBLER (144 px)
-            let dbl_col = Color32::from_rgb(176, 120, 255);
-            let dbl_on = self.params.doubler_enabled.value();
-            if fx_panel_with_toggle(ui, "DOUBLER", 144.0, 134.0, dbl_on, dbl_col, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_space(26.0);
-                    draw_knob(
-                        ui,
-                        &self.params.doubler_spread_ms,
-                        setter,
-                        "SPREAD",
-                        46.0,
-                        dbl_col,
-                    );
-                });
-            }) {
-                self.set_param(setter, &self.params.doubler_enabled, !dbl_on);
-            }
+                // 2. ANALOG BBD CHORUS (216 px)
+                let ch_col = Color32::from_rgb(72, 224, 185);
+                let ch_on = self.params.chorus_enabled.value();
+                if fx_panel_with_toggle(ui, "ANALOG CHORUS", 216.0, 134.0, ch_on, ch_col, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        draw_knob(ui, &self.params.chorus_rate_hz, setter, "RATE", 44.0, ch_col);
+                        draw_knob(ui, &self.params.chorus_depth, setter, "DEPTH", 44.0, ch_col);
+                        draw_knob(ui, &self.params.chorus_mix, setter, "MIX", 44.0, ch_col);
+                    });
+                }) {
+                    self.set_param(setter, &self.params.chorus_enabled, !ch_on);
+                }
 
-            ui.add_space(8.0);
+                // 3. DUCKING STEREO DELAY w/ TRAILS (264 px)
+                let dly_col = Color32::from_rgb(86, 196, 232);
+                let dly_on = self.params.delay_enabled.value();
+                if fx_panel_with_toggle(ui, "DELAY (TRAILS)", 264.0, 134.0, dly_on, dly_col, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        draw_knob(ui, &self.params.delay_time_ms, setter, "TIME", 44.0, dly_col);
+                        draw_knob(ui, &self.params.delay_feedback, setter, "FDBK", 44.0, dly_col);
+                        draw_knob(ui, &self.params.delay_mix, setter, "MIX", 44.0, dly_col);
+                        draw_knob(ui, &self.params.delay_duck, setter, "DUCK", 44.0, dly_col);
+                    });
+                }) {
+                    self.set_param(setter, &self.params.delay_enabled, !dly_on);
+                }
 
-            // 2. ANALOG BBD CHORUS (216 px)
-            let ch_col = Color32::from_rgb(72, 224, 185);
-            let ch_on = self.params.chorus_enabled.value();
-            if fx_panel_with_toggle(ui, "ANALOG CHORUS", 216.0, 134.0, ch_on, ch_col, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    draw_knob(ui, &self.params.chorus_rate_hz, setter, "RATE", 44.0, ch_col);
-                    draw_knob(ui, &self.params.chorus_depth, setter, "DEPTH", 44.0, ch_col);
-                    draw_knob(ui, &self.params.chorus_mix, setter, "MIX", 44.0, ch_col);
-                });
-            }) {
-                self.set_param(setter, &self.params.chorus_enabled, !ch_on);
-            }
-
-            ui.add_space(8.0);
-
-            // 3. DUCKING STEREO DELAY w/ TRAILS (264 px)
-            let dly_col = Color32::from_rgb(86, 196, 232);
-            let dly_on = self.params.delay_enabled.value();
-            if fx_panel_with_toggle(ui, "DELAY (TRAILS)", 264.0, 134.0, dly_on, dly_col, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    draw_knob(ui, &self.params.delay_time_ms, setter, "TIME", 44.0, dly_col);
-                    draw_knob(ui, &self.params.delay_feedback, setter, "FDBK", 44.0, dly_col);
-                    draw_knob(ui, &self.params.delay_mix, setter, "MIX", 44.0, dly_col);
-                    draw_knob(ui, &self.params.delay_duck, setter, "DUCK", 44.0, dly_col);
-                });
-            }) {
-                self.set_param(setter, &self.params.delay_enabled, !dly_on);
-            }
-
-            ui.add_space(8.0);
-
-            // 4. DATTORRO STUDIO REVERB w/ TRAILS (200 px)
-            let rev_col = Color32::from_rgb(138, 168, 255);
-            let rev_on = self.params.reverb_enabled.value();
-            if fx_panel_with_toggle(ui, "REVERB (TRAILS)", 200.0, 134.0, rev_on, rev_col, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    draw_knob(ui, &self.params.reverb_decay, setter, "DECAY", 44.0, rev_col);
-                    draw_knob(ui, &self.params.reverb_tone_hz, setter, "TONE", 44.0, rev_col);
-                    draw_knob(ui, &self.params.reverb_mix, setter, "MIX", 44.0, rev_col);
-                });
-            }) {
-                self.set_param(setter, &self.params.reverb_enabled, !rev_on);
-            }
+                // 4. DATTORRO STUDIO REVERB w/ TRAILS (200 px)
+                let rev_col = Color32::from_rgb(138, 168, 255);
+                let rev_on = self.params.reverb_enabled.value();
+                if fx_panel_with_toggle(ui, "REVERB (TRAILS)", 200.0, 134.0, rev_on, rev_col, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        draw_knob(ui, &self.params.reverb_decay, setter, "DECAY", 44.0, rev_col);
+                        draw_knob(ui, &self.params.reverb_tone_hz, setter, "TONE", 44.0, rev_col);
+                        draw_knob(ui, &self.params.reverb_mix, setter, "MIX", 44.0, rev_col);
+                    });
+                }) {
+                    self.set_param(setter, &self.params.reverb_enabled, !rev_on);
+                }
+            });
         });
     }
 }
@@ -1315,61 +1316,110 @@ fn channel_switch(ui: &mut Ui, label: &str, active: bool, color: Color32) -> boo
     response.clicked()
 }
 
-/// Compact pill toggle button.
+/// Compact pill toggle button (custom-painted so hover never shifts or expands layout).
 fn pill_toggle(ui: &mut Ui, label: &str, active: bool, color: Color32) -> bool {
-    let text = egui::RichText::new(label)
-        .font(FontId::proportional(10.0))
-        .strong()
-        .color(if active {
-            Color32::from_rgb(15, 18, 22)
+    let font = FontId::proportional(10.0);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, Color32::WHITE);
+    let desired = vec2((galley.size().x + 14.0).max(40.0), 21.0);
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+
+    let hovered = response.hovered();
+    let bg = if active {
+        if hovered {
+            Color32::from_rgb(
+                color.r().saturating_add(16),
+                color.g().saturating_add(16),
+                color.b().saturating_add(16),
+            )
         } else {
-            Color32::from_rgb(175, 182, 198)
-        });
-    let btn = egui::Button::new(text)
-        .fill(if active {
             color
-        } else {
-            Color32::from_rgb(32, 36, 46)
-        })
-        .stroke(Stroke::new(
-            1.0,
-            if active {
-                color
-            } else {
-                Color32::from_rgb(54, 60, 74)
-            },
-        ))
-        .corner_radius(CornerRadius::same(4));
-    ui.add(btn).clicked()
+        }
+    } else if hovered {
+        Color32::from_rgb(44, 50, 64)
+    } else {
+        Color32::from_rgb(32, 36, 46)
+    };
+    let border_col = if active {
+        color
+    } else if hovered {
+        Color32::from_rgb(92, 102, 124)
+    } else {
+        Color32::from_rgb(54, 60, 74)
+    };
+    let text_col = if active {
+        Color32::from_rgb(15, 18, 22)
+    } else {
+        Color32::from_rgb(185, 192, 208)
+    };
+
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(4),
+        bg,
+        Stroke::new(1.0, border_col),
+        StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(10.0),
+        text_col,
+    );
+    response.clicked()
 }
 
-/// Ultra-compact mini selector pill (for Boost types, Dual Amp voices, GEQ presets, FX toggles).
+/// Ultra-compact mini selector pill (custom-painted with zero hover expansion/jump).
 fn mini_pill(ui: &mut Ui, label: &str, active: bool, color: Color32) -> bool {
-    let text = egui::RichText::new(label)
-        .font(FontId::proportional(9.2))
-        .strong()
-        .color(if active {
-            Color32::from_rgb(15, 18, 22)
+    let font = FontId::proportional(9.2);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, Color32::WHITE);
+    let desired = vec2((galley.size().x + 10.0).max(26.0), 18.0);
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+
+    let hovered = response.hovered();
+    let bg = if active {
+        if hovered {
+            Color32::from_rgb(
+                color.r().saturating_add(16),
+                color.g().saturating_add(16),
+                color.b().saturating_add(16),
+            )
         } else {
-            Color32::from_rgb(165, 174, 190)
-        });
-    let btn = egui::Button::new(text)
-        .min_size(vec2(26.0, 18.0))
-        .fill(if active {
             color
-        } else {
-            Color32::from_rgb(28, 32, 41)
-        })
-        .stroke(Stroke::new(
-            1.0,
-            if active {
-                color
-            } else {
-                Color32::from_rgb(50, 56, 70)
-            },
-        ))
-        .corner_radius(CornerRadius::same(3));
-    ui.add(btn).clicked()
+        }
+    } else if hovered {
+        Color32::from_rgb(40, 46, 58)
+    } else {
+        Color32::from_rgb(28, 32, 41)
+    };
+    let border_col = if active {
+        color
+    } else if hovered {
+        Color32::from_rgb(88, 98, 120)
+    } else {
+        Color32::from_rgb(50, 56, 70)
+    };
+    let text_col = if active {
+        Color32::from_rgb(15, 18, 22)
+    } else {
+        Color32::from_rgb(175, 184, 200)
+    };
+
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(3),
+        bg,
+        Stroke::new(1.0, border_col),
+        StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(9.2),
+        text_col,
+    );
+    response.clicked()
 }
 
 /// Compact peak level meter bar.
