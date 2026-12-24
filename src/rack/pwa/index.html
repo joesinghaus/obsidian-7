@@ -442,6 +442,18 @@
 
       <div class="card">
         <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:#ef4444"></span>Show Mode &amp; RF Coexistence</div>
+          <button class="pill mute-on" id="btn-show-mode" onclick="triggerShowMode()">RADIO SILENCE</button>
+        </div>
+        <div style="font-size:12px;color:var(--muted);line-height:1.55;">
+          <div>Hotspot: <strong style="color:var(--ok);">5 GHz UNII-1 Ch 36 (5.18 GHz) • 4 dBm</strong></div>
+          <div>Clear of Shure GLX-D+ <code>2.4 GHz</code> &amp; <code>5.8 GHz</code> hopping bands.</div>
+          <div style="margin-top:4px;">Wired fallback: Ethernet (<code>obsidian-rack.local</code>) or USB-C. Reboot re-enables Wi-Fi.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
           <div class="card-title"><span class="card-pip" style="background:var(--fx)"></span>Hardware &amp; Test Riff</div>
           <button class="pill" id="btn-demo" onclick="toggleBool('demo_loop')">DEMO RIFF</button>
         </div>
@@ -738,6 +750,22 @@
       if (!name) return showToast('Enter a preset name first');
       send({ cmd: 'save_preset', name });
       inp.value = '';
+    }
+
+    async function triggerShowMode() {
+      const ok = confirm(
+        'Enable SHOW MODE (Radio Silence)?\n\n' +
+        'This shuts off the Raspberry Pi Wi-Fi radio for zero RF interference with your Shure GLX-D+.\n' +
+        'Audio, FCB1010 MIDI, and wired Ethernet/USB-C stay active. Power-cycling the rack re-enables Wi-Fi.'
+      );
+      if (!ok) return;
+      try {
+        const res = await fetch('/api/radio/silence', { method: 'POST' });
+        const data = await res.json();
+        showToast(data.message || 'Show Mode enabled');
+      } catch (e) {
+        showToast('Show Mode command sent');
+      }
     }
 
     async function uploadIr(input) {

@@ -77,6 +77,9 @@ pub fn build_router(shared: Arc<RackShared>) -> Router {
         .route("/icon.svg", get(serve_icon))
         .route("/api/state", get(api_get_state))
         .route("/api/ir", post(api_upload_ir))
+        .route("/api/radio/status", get(api_radio_status))
+        .route("/api/radio/silence", post(api_radio_silence))
+        .route("/api/radio/enable", post(api_radio_enable))
         .route("/ws", get(ws_upgrade))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024)) // Up to 8 MB .wav IR upload
         .with_state(shared)
@@ -147,6 +150,79 @@ async fn api_upload_ir(
     (
         StatusCode::BAD_REQUEST,
         Json(serde_json::json!({ "ok": false, "error": "No .wav file received" })),
+    )
+}
+
+async fn api_radio_status() -> impl IntoResponse {
+    let platform = std::env::consts::OS;
+    let is_linux = cfg!(target_os = "linux");
+    Json(serde_json::json!({
+        "platform": platform,
+        "hardware_rf_control": is_linux,
+        "policy": "5 GHz UNII-1 Ch 36 (5.18 GHz) @ 4 dBm — clear of Shure GLX-D+ 2.4/5.8 GHz",
+        "wired_fallback": "Ethernet (obsidian-rack.local) or USB-C gadget (usb0)"
+    }))
+}
+
+/// Show Mode / Radio Silence: turns off the Raspberry Pi Wi-Fi radio (`rfkill block wifi`)
+/// after soundcheck so zero 2.4/5 GHz RF is emitted during the live show.
+/// Audio, FCB1010 MIDI, and wired Ethernet/USB-C control stay active; reboot re-enables Wi-Fi.
+async fn api_radio_silence(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
+    shared.broadcast_notice(
+        "ok",
+        "SHOW MODE active — Pi Wi-Fi silencing (FCB1010 & wired control stay active)",
+    );
+
+    #[cfg(target_os = "linux")]
+    {
+        // Delay 450 ms so the HTTP response & WebSocket toast reach Android before wlan0 drops
+        tokio::spawn(async {
+            tokio::time::sleep(Duration::from_millis(450)).await;
+            let _ = std::process::Command::new("sudo")
+                .args(["-n", "rfkill", "block", "wifi"])
+                .status();
+            let _ = std::process::Command::new("sudo")
+                .args(["-n", "nmcli", "radio", "wifi", "off"])
+                .status();
+        });
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "simulated": false,
+                "message": "Pi Wi-Fi radio shutting down for Show Mode. Reboot rack or use wired Eth/USB-C to re-enable."
+            })),
+        );
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "simulated": true,
+                "message": "Show Mode simulated on macOS (on Raspberry Pi 5 this runs `rfkill block wifi`)."
+            })),
+        )
+    }
+}
+
+/// Re-enable Pi Wi-Fi radio (accessible over wired Ethernet or USB-C gadget fallback).
+async fn api_radio_enable(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("sudo")
+            .args(["-n", "rfkill", "unblock", "wifi"])
+            .status();
+        let _ = std::process::Command::new("sudo")
+            .args(["-n", "nmcli", "radio", "wifi", "on"])
+            .status();
+    }
+    shared.broadcast_notice("ok", "Wi-Fi radio re-enabled (UNII-1 Ch 36 @ 4 dBm)");
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "message": "Wi-Fi radio enabled" })),
     )
 }
 
