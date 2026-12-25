@@ -638,6 +638,23 @@ pub fn start_hardware(
         host.default_input_device(),
         opts.device_hint.as_deref(),
     );
+    // Safety guard: never auto-open a built-in laptop microphone into built-in speakers
+    // (causes instant acoustic feedback through a high-gain guitar amp!).
+    let out_lower = dev_name.to_lowercase();
+    let in_dev = in_dev.filter(|d| {
+        if opts.device_hint.is_some() {
+            return true;
+        }
+        let in_name = d.name().unwrap_or_default().to_lowercase();
+        let is_builtin_mic = in_name.contains("macbook")
+            || in_name.contains("built-in")
+            || in_name.contains("microphone")
+            || in_name.contains("mic");
+        let is_builtin_spk = out_lower.contains("macbook")
+            || out_lower.contains("built-in")
+            || out_lower.contains("speakers");
+        !(is_builtin_mic && is_builtin_spk)
+    });
     let in_stream = in_dev.and_then(|in_dev| {
         let in_default = in_dev.default_input_config().ok()?;
         let in_ranges: Vec<_> = in_dev
@@ -663,6 +680,11 @@ pub fn start_hardware(
         let _ = stream.play();
         Some(stream)
     });
+    if in_stream.is_none() {
+        if let Ok(mut name) = shared.audio_device_name.write() {
+            *name = format!("{dev_name} ({out_ch} ch @ {actual_sr} Hz, {buf_label} • mic muted)");
+        }
+    }
 
     let init_ir = shared.build_initial_ir(sr as f64);
     let mut dsp = RackDspProcessor::new(sr, &init_ir);
