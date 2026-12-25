@@ -502,7 +502,7 @@ impl Plugin for Obsidian7 {
                 let phaser_mix = self.params.phaser_mix.smoothed.next();
                 let trem_rate = self.params.trem_rate_hz.smoothed.next();
                 let trem_depth = self.params.trem_depth.smoothed.next();
-                let trem_shape = self.params.trem_shape.smoothed.next();
+                let trem_stereo = self.params.trem_stereo.smoothed.next();
                 let out_gain = util::db_to_gain(self.params.output_db.smoothed.next());
 
                 // Smooth ~15 ms Pre-FX Volume Swell (FCB1010 Pedal B / CC 7):
@@ -549,7 +549,7 @@ impl Plugin for Obsidian7 {
                     );
                     let (trl, trr) =
                         self.tremolo
-                            .process(pl, pr, trem_on, trem_rate, trem_depth, trem_shape);
+                            .process(pl, pr, trem_on, trem_rate, trem_depth, trem_stereo);
                     let (dl, dr) = self.doubler.process(trl, trr, doubler_on, spread_ms);
                     let (cl, cr) = self.chorus.process(
                         dl,
@@ -597,7 +597,7 @@ impl Plugin for Obsidian7 {
                     );
                     let (trl, _) =
                         self.tremolo
-                            .process(pl, pl, trem_on, trem_rate, trem_depth, trem_shape);
+                            .process(pl, pl, trem_on, trem_rate, trem_depth, trem_stereo);
                     let (cl, _) = self.chorus.process(
                         trl,
                         trl,
@@ -1223,18 +1223,21 @@ mod tests {
         }
         assert!(shim_diff > 10.0, "Shimmer octave tail missing: {shim_diff}");
 
-        // Tremolo optical & hard-chop depth verification
+        // Tremolo optical depth + stereo auto-pan separation verification
         let mut trem = StereoTremolo::new(sr);
         let mut min_env = 10.0_f32;
         let mut max_env = 0.0_f32;
+        let mut stereo_diff = 0.0_f32;
         for n in 0..16_000 {
-            let (yl, yr) = trem.process(0.5, 0.5, true, 6.0, 0.90, 0.85);
+            let (yl, yr) = trem.process(0.5, 0.5, true, 4.0, 0.85, 1.0);
             assert!(yl.is_finite() && yr.is_finite());
             if n > 2000 {
                 min_env = min_env.min(yl.abs());
                 max_env = max_env.max(yl.abs());
+                stereo_diff += (yl - yr).abs();
             }
         }
-        assert!(max_env > min_env * 4.0, "Tremolo modulation too shallow: min={min_env} max={max_env}");
+        assert!(max_env > min_env * 3.0, "Tremolo modulation too shallow: min={min_env} max={max_env}");
+        assert!(stereo_diff > 500.0, "Tremolo stereo pan separation too small: {stereo_diff}");
     }
 }

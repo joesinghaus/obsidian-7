@@ -99,7 +99,8 @@ pub struct RackParams {
     pub trem_enabled: bool,
     pub trem_rate_hz: f32,
     pub trem_depth: f32,
-    pub trem_shape: f32,
+    #[serde(alias = "trem_shape")]
+    pub trem_stereo: f32,
 
     // Master & 4-Output FOH / IEM Independent Routing
     pub output_db: f32,
@@ -180,9 +181,9 @@ impl Default for RackParams {
             phaser_feedback: 0.45,
             phaser_mix: 0.50,
             trem_enabled: false,
-            trem_rate_hz: 4.5,
-            trem_depth: 0.70,
-            trem_shape: 0.20,
+            trem_rate_hz: 3.8,
+            trem_depth: 0.68,
+            trem_stereo: 0.50,
             output_db: 0.0,
             swell_pedal: 1.0,
             foh_trim_db: 0.0,
@@ -420,9 +421,9 @@ impl RackParams {
         self.phaser_depth = self.phaser_depth.clamp(0.0, 1.0);
         self.phaser_feedback = self.phaser_feedback.clamp(0.0, 0.85);
         self.phaser_mix = self.phaser_mix.clamp(0.0, 1.0);
-        self.trem_rate_hz = self.trem_rate_hz.clamp(0.5, 16.0);
+        self.trem_rate_hz = self.trem_rate_hz.clamp(0.4, 12.0);
         self.trem_depth = self.trem_depth.clamp(0.0, 1.0);
-        self.trem_shape = self.trem_shape.clamp(0.0, 1.0);
+        self.trem_stereo = self.trem_stereo.clamp(0.0, 1.0);
         self.output_db = self.output_db.clamp(-24.0, 12.0);
         self.swell_pedal = self.swell_pedal.clamp(0.0, 1.0);
         self.foh_trim_db = self.foh_trim_db.clamp(-24.0, 12.0);

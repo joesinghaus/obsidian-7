@@ -1392,9 +1392,9 @@ impl ObsidianEguiApp {
                     self.set_param(setter, &self.params.phaser_enabled, !ph_on);
                 }
 
-                // BOTTOM RIGHT: OPTICAL / CHOP TREMOLO (368 x 134)
+                // BOTTOM RIGHT: OPTICAL & STEREO PAN TREMOLO (368 x 134)
                 let tr_on = self.params.trem_enabled.value();
-                if fx_panel_with_toggle(ui, "OPTICAL / CHOP TREMOLO (CC 30)", 368.0, 134.0, tr_on, tr_col, |ui| {
+                if fx_panel_with_toggle(ui, "OPTICAL / STEREO TREMOLO (CC 30)", 368.0, 134.0, tr_on, tr_col, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 4.0;
@@ -1402,25 +1402,25 @@ impl ObsidianEguiApp {
                                 self.set_param(setter, &self.params.trem_enabled, true);
                                 self.set_param(setter, &self.params.trem_rate_hz, 3.8);
                                 self.set_param(setter, &self.params.trem_depth, 0.65);
-                                self.set_param(setter, &self.params.trem_shape, 0.10);
+                                self.set_param(setter, &self.params.trem_stereo, 0.0);
                             }
-                            if mini_pill(ui, "STUTTER", false, tr_col) {
+                            if mini_pill(ui, "AUTO-PAN", false, tr_col) {
                                 self.set_param(setter, &self.params.trem_enabled, true);
-                                self.set_param(setter, &self.params.trem_rate_hz, 8.5);
-                                self.set_param(setter, &self.params.trem_depth, 0.96);
-                                self.set_param(setter, &self.params.trem_shape, 0.95);
+                                self.set_param(setter, &self.params.trem_rate_hz, 2.4);
+                                self.set_param(setter, &self.params.trem_depth, 0.82);
+                                self.set_param(setter, &self.params.trem_stereo, 1.0);
                             }
                             ui.label(
-                                egui::RichText::new("Sine → Square")
+                                egui::RichText::new("Mono → L/R Pan")
                                     .font(FontId::proportional(8.5))
                                     .color(Color32::from_rgb(122, 130, 148)),
                             );
                         });
-                        ui.add_space(18.0);
+                        ui.add_space(16.0);
                         ui.spacing_mut().item_spacing.x = 18.0;
                         draw_knob(ui, &self.params.trem_rate_hz, setter, "RATE", 44.0, tr_col);
                         draw_knob(ui, &self.params.trem_depth, setter, "DEPTH", 44.0, tr_col);
-                        draw_knob(ui, &self.params.trem_shape, setter, "SHAPE", 44.0, tr_col);
+                        draw_knob(ui, &self.params.trem_stereo, setter, "STEREO", 44.0, tr_col);
                     });
                 }) {
                     self.set_param(setter, &self.params.trem_enabled, !tr_on);

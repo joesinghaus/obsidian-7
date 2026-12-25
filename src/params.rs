@@ -453,7 +453,7 @@ pub struct ObsidianParams {
     #[id = "phaser_mix"]
     pub phaser_mix: FloatParam,
 
-    // --- Optical / Bias / Hard-Chop Stutter Tremolo ---
+    // --- Vintage Optical & Stereo Auto-Pan Tremolo ---
     #[id = "trem_on"]
     pub trem_enabled: BoolParam,
 
@@ -463,8 +463,8 @@ pub struct ObsidianParams {
     #[id = "trem_depth"]
     pub trem_depth: FloatParam,
 
-    #[id = "trem_shape"]
-    pub trem_shape: FloatParam,
+    #[id = "trem_stereo"]
+    pub trem_stereo: FloatParam,
 
     // --- Cabinet & Master ---
     #[id = "cab_on"]
@@ -876,10 +876,10 @@ impl Default for ObsidianParams {
 
             trem_rate_hz: FloatParam::new(
                 "Tremolo Rate",
-                4.5,
+                3.8,
                 FloatRange::Skewed {
-                    min: 0.5,
-                    max: 16.0,
+                    min: 0.4,
+                    max: 12.0,
                     factor: FloatRange::skew_factor(-0.9),
                 },
             )
@@ -889,16 +889,16 @@ impl Default for ObsidianParams {
 
             trem_depth: FloatParam::new(
                 "Tremolo Depth",
-                0.70,
+                0.68,
                 FloatRange::Linear { min: 0.0, max: 1.0 },
             )
             .with_smoother(SmoothingStyle::Linear(15.0))
             .with_value_to_string(formatters::v2s_f32_percentage(0))
             .with_string_to_value(formatters::s2v_f32_percentage()),
 
-            trem_shape: FloatParam::new(
-                "Tremolo Shape",
-                0.20,
+            trem_stereo: FloatParam::new(
+                "Tremolo Stereo",
+                0.50,
                 FloatRange::Linear { min: 0.0, max: 1.0 },
             )
             .with_smoother(SmoothingStyle::Linear(15.0))

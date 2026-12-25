@@ -283,7 +283,7 @@ impl RackDspProcessor {
                 p.trem_enabled,
                 p.trem_rate_hz,
                 p.trem_depth,
-                p.trem_shape,
+                p.trem_stereo,
             );
             let (dl, dr) =
                 self.foh_doubler
@@ -354,7 +354,7 @@ impl RackDspProcessor {
                     p.trem_enabled,
                     p.trem_rate_hz,
                     p.trem_depth,
-                    p.trem_shape,
+                    p.trem_stereo,
                 );
                 let (idl, idr) =
                     self.iem_doubler

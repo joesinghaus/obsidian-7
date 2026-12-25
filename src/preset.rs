@@ -104,7 +104,8 @@ pub struct ObsidianPreset {
     pub trem_enabled: bool,
     pub trem_rate_hz: f32,
     pub trem_depth: f32,
-    pub trem_shape: f32,
+    #[serde(alias = "trem_shape")]
+    pub trem_stereo: f32,
 
     // Master Output
     pub output_db: f32,
@@ -178,9 +179,9 @@ impl Default for ObsidianPreset {
             phaser_feedback: 0.45,
             phaser_mix: 0.50,
             trem_enabled: false,
-            trem_rate_hz: 4.5,
-            trem_depth: 0.70,
-            trem_shape: 0.20,
+            trem_rate_hz: 3.8,
+            trem_depth: 0.68,
+            trem_stereo: 0.50,
             output_db: 0.0,
         }
     }
@@ -227,9 +228,9 @@ impl ObsidianPreset {
         self.phaser_depth = self.phaser_depth.clamp(0.0, 1.0);
         self.phaser_feedback = self.phaser_feedback.clamp(0.0, 0.85);
         self.phaser_mix = self.phaser_mix.clamp(0.0, 1.0);
-        self.trem_rate_hz = self.trem_rate_hz.clamp(0.5, 16.0);
+        self.trem_rate_hz = self.trem_rate_hz.clamp(0.4, 12.0);
         self.trem_depth = self.trem_depth.clamp(0.0, 1.0);
-        self.trem_shape = self.trem_shape.clamp(0.0, 1.0);
+        self.trem_stereo = self.trem_stereo.clamp(0.0, 1.0);
         self.output_db = self.output_db.clamp(-24.0, 12.0);
     }
 
@@ -359,7 +360,7 @@ impl ObsidianPreset {
             trem_enabled: params.trem_enabled.value(),
             trem_rate_hz: params.trem_rate_hz.value(),
             trem_depth: params.trem_depth.value(),
-            trem_shape: params.trem_shape.value(),
+            trem_stereo: params.trem_stereo.value(),
             output_db: params.output_db.value(),
         }
     }
@@ -493,7 +494,7 @@ impl ObsidianPreset {
         set_p(setter, &params.trem_enabled, p.trem_enabled);
         set_p(setter, &params.trem_rate_hz, p.trem_rate_hz);
         set_p(setter, &params.trem_depth, p.trem_depth);
-        set_p(setter, &params.trem_shape, p.trem_shape);
+        set_p(setter, &params.trem_stereo, p.trem_stereo);
         set_p(setter, &params.output_db, p.output_db);
     }
 

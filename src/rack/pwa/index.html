@@ -421,17 +421,17 @@
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#5ce8a8"></span>Optical / Chop Tremolo</div>
+          <div class="card-title"><span class="card-pip" style="background:#5ce8a8"></span>Optical / Stereo Pan Tremolo</div>
           <div class="pill-row">
-            <button class="pill" onclick="patch({trem_enabled:true,trem_rate_hz:3.8,trem_depth:0.65,trem_shape:0.10})">OPTICAL</button>
-            <button class="pill" onclick="patch({trem_enabled:true,trem_rate_hz:8.5,trem_depth:0.96,trem_shape:0.95})">CHOP</button>
+            <button class="pill" onclick="patch({trem_enabled:true,trem_rate_hz:3.8,trem_depth:0.65,trem_stereo:0.0})">OPTICAL</button>
+            <button class="pill" onclick="patch({trem_enabled:true,trem_rate_hz:2.4,trem_depth:0.82,trem_stereo:1.0})">AUTO-PAN</button>
             <button class="pill" id="btn-trem" onclick="toggleBool('trem_enabled')">OFF</button>
           </div>
         </div>
         <div class="slider-grid">
-          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">RATE</span><span class="ctrl-val" id="v-trem_rate_hz">4.5 Hz</span></div><input type="range" id="s-trem_rate_hz" min="0.5" max="16" step="0.1" oninput="setNum('trem_rate_hz', this.value)" /></div>
-          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">DEPTH</span><span class="ctrl-val" id="v-trem_depth">70%</span></div><input type="range" id="s-trem_depth" min="0" max="1" step="0.01" oninput="setNum('trem_depth', this.value)" /></div>
-          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">SHAPE (SINE→SQ)</span><span class="ctrl-val" id="v-trem_shape">20%</span></div><input type="range" id="s-trem_shape" min="0" max="1" step="0.01" oninput="setNum('trem_shape', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">RATE</span><span class="ctrl-val" id="v-trem_rate_hz">3.8 Hz</span></div><input type="range" id="s-trem_rate_hz" min="0.4" max="12" step="0.1" oninput="setNum('trem_rate_hz', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">DEPTH</span><span class="ctrl-val" id="v-trem_depth">68%</span></div><input type="range" id="s-trem_depth" min="0" max="1" step="0.01" oninput="setNum('trem_depth', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">STEREO PAN</span><span class="ctrl-val" id="v-trem_stereo">50%</span></div><input type="range" id="s-trem_stereo" min="0" max="1" step="0.01" oninput="setNum('trem_stereo', this.value)" /></div>
         </div>
       </div>
 
@@ -729,9 +729,9 @@
       setSlider('phaser_mix', p.phaser_mix ?? 0.50, Math.round((p.phaser_mix ?? 0.50) * 100) + '%');
 
       setFxBtn('btn-trem', p.trem_enabled, 'ok-on');
-      setSlider('trem_rate_hz', p.trem_rate_hz ?? 4.5, (p.trem_rate_hz ?? 4.5).toFixed(1) + ' Hz');
-      setSlider('trem_depth', p.trem_depth ?? 0.70, Math.round((p.trem_depth ?? 0.70) * 100) + '%');
-      setSlider('trem_shape', p.trem_shape ?? 0.20, Math.round((p.trem_shape ?? 0.20) * 100) + '%');
+      setSlider('trem_rate_hz', p.trem_rate_hz ?? 3.8, (p.trem_rate_hz ?? 3.8).toFixed(1) + ' Hz');
+      setSlider('trem_depth', p.trem_depth ?? 0.68, Math.round((p.trem_depth ?? 0.68) * 100) + '%');
+      setSlider('trem_stereo', p.trem_stereo ?? 0.50, Math.round((p.trem_stereo ?? 0.50) * 100) + '%');
 
       // Stereo FX
       setFxBtn('btn-doubler', p.doubler_enabled, 'fx-on');
