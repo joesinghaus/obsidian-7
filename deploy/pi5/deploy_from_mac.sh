@@ -33,7 +33,7 @@ set -euo pipefail
 export PATH="$HOME/.cargo/bin:$PATH"
 cd ~/obsidian-7
 chmod +x deploy/pi5/*.sh
-RUSTFLAGS="-C target-cpu=native" cargo build --release --features rack --bin obsidian-rack
+RUSTFLAGS="-C target-cpu=native" cargo build --release --no-default-features --features rack --bin obsidian-rack
 sudo install -m 0755 target/release/obsidian-rack /usr/local/bin/obsidian-rack
 sudo systemctl restart obsidian-rack.service
 sleep 1

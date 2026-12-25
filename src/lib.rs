@@ -12,12 +12,16 @@
 //! `CC 4 / CC 11` = Auto-Engage Expression Wah).
 
 pub mod dsp;
+#[cfg(feature = "plugin")]
 pub mod editor;
+#[cfg(feature = "plugin")]
 pub mod params;
 pub mod preset;
 #[cfg(feature = "rack")]
 pub mod rack;
 
+#[cfg(feature = "plugin")]
+mod plugin_host {
 use crate::dsp::amp::{AmpChannel, AmpControl, MetalAmp};
 use crate::dsp::cab::{BuiltinCab, CabConvolver, load_wav_ir, synthesize_builtin_ir};
 use crate::dsp::delay::DelaySubdivision;
@@ -641,18 +645,27 @@ impl Vst3Plugin for Obsidian7 {
 
 nice_export_clap!(Obsidian7);
 nice_export_vst3!(Obsidian7);
+} // mod plugin_host
+
+#[cfg(feature = "plugin")]
+pub use plugin_host::Obsidian7;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::dsp::amp::{AmpChannel, AmpControl, BoostMode, DualAmpVoice, MetalAmp};
+    use crate::dsp::cab::{BuiltinCab, CabConvolver, load_wav_ir, synthesize_builtin_ir};
     use crate::dsp::chorus::StereoChorus;
     use crate::dsp::delay::DuckingStereoDelay;
     use crate::dsp::doubler::StereoDoubler;
-    use crate::dsp::harmonizer::DiatonicHarmonizer;
+    use crate::dsp::drop_tune::DropTuner;
+    use crate::dsp::gate::NoiseGate;
+    use crate::dsp::harmonizer::{DiatonicHarmonizer, HarmInterval, HarmScale};
+    use crate::dsp::mark_eq::MarkGraphicEq;
     use crate::dsp::phaser::StereoPhaser;
     use crate::dsp::reverb::StudioReverb;
+    use crate::dsp::sneap_eq::PostCabPolish;
     use crate::dsp::tremolo::StereoTremolo;
-    use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
+    use crate::dsp::wah::InductorWah;
     use std::f32::consts::PI;
 
     fn synthetic_7string_di(sr: f32, num_samples: usize) -> Vec<f32> {

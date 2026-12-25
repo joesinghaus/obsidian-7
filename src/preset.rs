@@ -8,10 +8,12 @@ use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
 use crate::dsp::cab::BuiltinCab;
 use crate::dsp::delay::DelaySubdivision;
 use crate::dsp::harmonizer::{HarmInterval, HarmScale};
+#[cfg(feature = "plugin")]
 use crate::params::{
     BoostModeParam, CabPresetParam, ChannelParam, DelaySyncParam, DualVoiceParam,
     HarmIntervalParam, HarmScaleParam, ObsidianParams,
 };
+#[cfg(feature = "plugin")]
 use nice_plug::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -238,6 +240,7 @@ impl ObsidianPreset {
         self.output_db = self.output_db.clamp(-24.0, 12.0);
     }
 
+    #[cfg(feature = "plugin")]
     pub fn from_vst_params(params: &ObsidianParams, active_ir_label: &str, name: Option<String>) -> Self {
         let channel = match params.channel.value() {
             ChannelParam::Acoustic => "acoustic",
@@ -566,6 +569,7 @@ impl ObsidianPreset {
         }
     }
 
+    #[cfg(feature = "plugin")]
     pub fn channel_param(&self) -> ChannelParam {
         match self.channel.as_str() {
             "acoustic" => ChannelParam::Acoustic,
@@ -575,6 +579,7 @@ impl ObsidianPreset {
         }
     }
 
+    #[cfg(feature = "plugin")]
     pub fn boost_mode_param(&self) -> BoostModeParam {
         match self.boost_mode.as_str() {
             "grind33" => BoostModeParam::Grind33,
@@ -583,6 +588,7 @@ impl ObsidianPreset {
         }
     }
 
+    #[cfg(feature = "plugin")]
     pub fn dual_voice_param(&self) -> DualVoiceParam {
         match self.dual_amp_voice.as_str() {
             "recto_modern" => DualVoiceParam::RectoModern,
@@ -591,6 +597,7 @@ impl ObsidianPreset {
         }
     }
 
+    #[cfg(feature = "plugin")]
     pub fn cab_preset_param(&self) -> CabPresetParam {
         match self.builtin_cab.as_str() {
             "shadow_dark" => CabPresetParam::ShadowDark,
@@ -600,6 +607,7 @@ impl ObsidianPreset {
         }
     }
 
+    #[cfg(feature = "plugin")]
     pub fn harm_scale_param(&self) -> HarmScaleParam {
         match self.harm_scale.as_str() {
             "harm_min" => HarmScaleParam::HarmonicMinor,
@@ -611,6 +619,7 @@ impl ObsidianPreset {
         }
     }
 
+    #[cfg(feature = "plugin")]
     pub fn harm_interval_param(&self) -> HarmIntervalParam {
         match self.harm_interval.as_str() {
             "oct_down" => HarmIntervalParam::OctDown,
@@ -623,6 +632,7 @@ impl ObsidianPreset {
         }
     }
 
+    #[cfg(feature = "plugin")]
     pub fn delay_sync_param(&self) -> DelaySyncParam {
         match self.delay_sync.as_str() {
             "1/4" => DelaySyncParam::Quarter,
@@ -633,6 +643,7 @@ impl ObsidianPreset {
         }
     }
 
+    #[cfg(feature = "plugin")]
     pub fn apply_to_vst_params(&self, params: &ObsidianParams, setter: &ParamSetter) {
         let mut p = self.clone();
         p.clamp_all();

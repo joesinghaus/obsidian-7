@@ -19,17 +19,21 @@ path = "src/bin/obsidian_rack.rs"
 required-features = ["rack"]
 
 [features]
-default = []
+default = ["plugin"]
+plugin = ["dep:nice-plug", "dep:nice-plug-egui", "dep:egui", "dep:rfd"]
 rack = ["dep:axum", "dep:tokio", "dep:cpal", "dep:midir"]
 
 [dependencies]
-nice-plug = "0.4"
-nice-plug-egui = "0.6"
-egui = { version = "0.37", features = ["default_fonts"] }
+# Desktop DAW plugin (VST3 / CLAP + egui) — enabled by default, omitted for headless Pi 5 rack builds
+nice-plug = { version = "0.4", optional = true }
+nice-plug-egui = { version = "0.6", optional = true }
+egui = { version = "0.37", features = ["default_fonts"], optional = true }
+rfd = { version = "0.17", optional = true }
+
+# Core DSP & portable preset engine (zero GUI dependencies)
 fft-convolver = "0.4"
 hound = "3.5"
 rtrb = "0.4"
-rfd = "0.17"
 atomic_float = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

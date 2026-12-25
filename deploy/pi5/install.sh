@@ -15,7 +15,7 @@ CONFIG_DIR="/var/lib/obsidian-7"
 echo "==> Installing system dependencies (ALSA, mDNS, RF tools, build chain)..."
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
-  build-essential pkg-config libasound2-dev \
+  build-essential pkg-config libasound2-dev curl ca-certificates \
   avahi-daemon rfkill iw network-manager cpufrequtils
 
 echo "==> Ensuring Rust toolchain is installed for ${RUN_USER}..."
@@ -24,9 +24,9 @@ if ! command -v cargo >/dev/null 2>&1; then
   export PATH="$HOME/.cargo/bin:$PATH"
 fi
 
-echo "==> Building obsidian-rack (aarch64 release, native Cortex-A76 tuning)..."
+echo "==> Building obsidian-rack (aarch64 headless release, native Cortex-A76 tuning)..."
 cd "${REPO_DIR}"
-RUSTFLAGS="-C target-cpu=native" cargo build --release --features rack --bin obsidian-rack
+RUSTFLAGS="-C target-cpu=native" cargo build --release --no-default-features --features rack --bin obsidian-rack
 
 echo "==> Installing binary to /usr/local/bin/obsidian-rack..."
 sudo install -m 0755 "${REPO_DIR}/target/release/obsidian-rack" /usr/local/bin/obsidian-rack
