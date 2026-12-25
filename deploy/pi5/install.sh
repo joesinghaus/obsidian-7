@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Turnkey installer for Obsidian-7 Standalone 4-Out Rack on Raspberry Pi 5
+# (Raspberry Pi OS Lite 64-bit / Debian Bookworm or Trixie).
+#
+# Run on the Pi 5 from the repo root:
+#   ./deploy/pi5/install.sh
+
+set -euo pipefail
+
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+DEPLOY_DIR="${REPO_DIR}/deploy/pi5"
+RUN_USER="${SUDO_USER:-$USER}"
+CONFIG_DIR="/var/lib/obsidian-7"
+
+echo "==> Installing system dependencies (ALSA, mDNS, RF tools, build chain)..."
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends \
+  build-essential pkg-config libasound2-dev \
+  avahi-daemon rfkill iw network-manager cpufrequtils
+
+echo "==> Ensuring Rust toolchain is installed for ${RUN_USER}..."
+if ! command -v cargo >/dev/null 2>&1; then
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
+
+echo "==> Building obsidian-rack (aarch64 release, native Cortex-A76 tuning)..."
+cd "${REPO_DIR}"
+RUSTFLAGS="-C target-cpu=native" cargo build --release --features rack --bin obsidian-rack
+
+echo "==> Installing binary to /usr/local/bin/obsidian-rack..."
+sudo install -m 0755 "${REPO_DIR}/target/release/obsidian-rack" /usr/local/bin/obsidian-rack
+
+echo "==> Configuring persistent config dir (${CONFIG_DIR}) & audio group..."
+sudo usermod -aG audio "${RUN_USER}"
+sudo mkdir -p "${CONFIG_DIR}"
+sudo chown -R "${RUN_USER}:audio" "${CONFIG_DIR}"
+sudo chmod 0775 "${CONFIG_DIR}"
+
+echo "==> Installing real-time audio limits & Show Mode sudoers rule..."
+sudo install -m 0644 "${DEPLOY_DIR}/99-obsidian-rt.conf" /etc/security/limits.d/99-obsidian-rt.conf
+sudo install -m 0440 "${DEPLOY_DIR}/obsidian-rfkill.sudoers" /etc/sudoers.d/obsidian-rfkill
+sudo visudo -cf /etc/sudoers.d/obsidian-rfkill
+
+echo "==> Setting hostname to obsidian-rack (http://obsidian-rack.local)..."
+sudo hostnamectl set-hostname obsidian-rack || true
+sudo systemctl enable --now avahi-daemon
+
+echo "==> Locking CPU governor to 'performance' (prevents audio clock-scaling xruns)..."
+echo 'GOVERNOR="performance"' | sudo tee /etc/default/cpufrequtils >/dev/null
+sudo systemctl enable --now cpufrequtils 2>/dev/null || true
+for gov in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+  [[ -w "$gov" ]] && echo performance | sudo tee "$gov" >/dev/null || true
+done
+
+echo "==> Installing & enabling obsidian-rack systemd service..."
+sed "s/OBSIDIAN_USER/${RUN_USER}/g" "${DEPLOY_DIR}/obsidian-rack.service" \
+  | sudo tee /etc/systemd/system/obsidian-rack.service >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl enable --now obsidian-rack.service
+
+echo ""
+echo "============================================================"
+echo "  Obsidian-7 Pi 5 Installation Complete!"
+echo "============================================================"
+echo "  1. Check live audio/MIDI status:"
+echo "       journalctl -u obsidian-rack -f"
+echo "  2. Enable the RF-safe 5 GHz Ch 36 soundcheck hotspot:"
+echo "       sudo ${DEPLOY_DIR}/setup_hotspot.sh"
+echo "  3. Open on Android Chrome:"
+echo "       http://obsidian-rack.local  (or http://10.77.0.1)"
+echo "       -> Menu -> 'Add to Home screen'"
+echo "============================================================"

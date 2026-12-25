@@ -1,32 +1,86 @@
-# Raspberry Pi 5 Live IEM Rack Deployment Guide
+# Obsidian-7 — Raspberry Pi 5 Live Rack Deployment Guide
 
-Built for rock-solid RF coexistence with **Shure GLXD16+ / GLXD4R+** (which frequency-hop across **2.4 GHz** and **5.8 GHz**).
+Turn a **Raspberry Pi 5** + **MOTU M4** + **ART T8** into an instant-boot, zero-screen, 4-output live guitar rig (`FOH Outs 1–2` + `Band IEM Outs 3–4`) with an RF-safe Android PWA soundcheck controller.
 
-## 1. Build for Raspberry Pi 5 (`aarch64-unknown-linux-gnu`)
-Either compile directly on the Pi 5 (takes ~2 min):
+---
+
+## 1. Flash the SD Card (2 Minutes)
+
+1. Open **Raspberry Pi Imager** on your Mac.
+2. Choose **Raspberry Pi 5** → **Raspberry Pi OS Lite (64-bit)** (headless, fastest boot, zero desktop bloat).
+3. Click **Edit Settings** before writing:
+   - Hostname: `obsidian-rack`
+   - Enable **SSH** (password or your Mac SSH key)
+   - User: e.g. `jakobo`
+   - Temporarily enter your home Wi-Fi (only needed once to copy/build the repo).
+4. Boot the Pi 5 with the **MOTU M4** plugged into a USB 3.0 port (and the official **27W USB-C PSU**).
+
+---
+
+## 2. Copy Repo & Run Turnkey Installer
+
+From your Mac:
+
 ```bash
-cargo build --release --features rack --bin obsidian-rack
-sudo cp target/release/obsidian-rack /usr/local/bin/obsidian-rack
+rsync -av --exclude target --exclude .git \
+  /Users/jakobo/.gemini/antigravity/scratch/obsidian-7/ \
+  jakobo@obsidian-rack.local:~/obsidian-7/
 ```
 
-## 2. Provision UNII-1 Ch 36 Hotspot, Wired Fallback & Auto-Start
+Then SSH into the Pi 5 and run the installer:
+
 ```bash
-sudo chmod +x deploy/pi5/setup-pi5-rack.sh
-sudo HOTSPOT_SSID="Obsidian-7-Rack" HOTSPOT_PASS="yourpassword" COUNTRY_CODE="CH" ./deploy/pi5/setup-pi5-rack.sh
-sudo systemctl start obsidian-rack
+ssh jakobo@obsidian-rack.local
+cd ~/obsidian-7
+chmod +x deploy/pi5/install.sh deploy/pi5/setup_hotspot.sh
+./deploy/pi5/install.sh
 ```
 
-## 3. Verify RF Safety (Zero Overlap with Shure GLX-D+)
-Run:
+What `install.sh` configures automatically:
+- Compiles `obsidian-rack` with Cortex-A76 native SIMD optimizations (`-C target-cpu=native`)
+- Installs `/etc/security/limits.d/99-obsidian-rt.conf` (`rtprio 95`, `memlock unlimited`)
+- Locks all 4 Pi 5 cores to the `performance` governor (eliminates frequency-scaling audio dropouts)
+- Installs and enables `obsidian-rack.service` (`SCHED_FIFO` prio 80, `--audio-device M4 --buffer-size 64 --sample-rate 48000`, serving the PWA on port `80`)
+- Installs least-privilege `/etc/sudoers.d/obsidian-rfkill` so the PWA's **Show Mode / Radio Silence** button kills Wi-Fi cleanly
+- Persists presets, custom `.wav` IRs, setlists, and last state atomically under `/var/lib/obsidian-7`
+
+---
+
+## 3. Enable the RF-Safe 5 GHz UNII-1 Hotspot (Shure GLX-D+ Safe)
+
+Once installation finishes, lock the Pi's hotspot to **5 GHz Channel 36 (5.18 GHz) at 4 dBm** (strictly outside Shure GLX-D+'s `2.4 GHz` and `5.8 GHz` hopping bands):
+
 ```bash
+sudo ~/obsidian-7/deploy/pi5/setup_hotspot.sh
+```
+
+- **SSID:** `Obsidian7-Rack` (override with `OBSIDIAN_SSID=...`)
+- **Password:** `obsidian7live` (override with `OBSIDIAN_PASS=...`)
+- **PWA URL:** `http://10.77.0.1` or `http://obsidian-rack.local`
+- On Android Chrome: open the URL → tap `⋮` → **Add to Home screen**.
+
+---
+
+## 4. Gig Workflow & Power-Cut Safety
+
+- **Soundcheck:** Connect Android to `Obsidian7-Rack`, set MOTU M4 input gain to hit the `-12 to -6 dBFS` green sweet spot, balance FOH (`Mix Cut`) vs IEM (`Room Thump`) trims, and verify your setlist on the **STAGE** tab.
+- **Showtime:** Tap **RADIO SILENCE** on `I/O & RIG`. The Pi disables its Wi-Fi radio (`rfkill block wifi`) for zero RF noise; audio, FCB1010 MIDI, and wired Ethernet (`obsidian-rack.local`) keep running uninterrupted. Power-cycling the rack re-enables Wi-Fi for the next soundcheck.
+- **Power-Cut-Safe SD Card (Recommended once dialed in):**
+  - Keep `/var/lib/obsidian-7` writable (small atomic `.tmp` + `rename` writes only when you save a preset/setlist).
+  - Run `sudo raspi-config` → **Performance Options → Overlay File System → Enable** (read-only root OS) *or* mount `/` with `commit=1` + keep `ext4` journaling enabled. With OverlayFS enabled on root, yanking the rack power cord after a show can **never** corrupt the OS.
+  - *(Note: if you enable OverlayFS on `/`, remember `/var/lib/obsidian-7` is also under `/` unless placed on a separate small writable partition—or simply disable OverlayFS when updating firmware/presets and re-enable before a tour!)*
+
+---
+
+## 5. Quick Diagnostics on the Pi
+
+```bash
+# Watch live boot, MOTU M4 lock, and MIDI port status
+journalctl -u obsidian-rack -f
+
+# Verify MOTU M4 4-channel ALSA device & USB MIDI port
+aplay -l && amidi -l
+
+# Confirm Wi-Fi is locked to 5.18 GHz Ch 36 @ 4 dBm
 iw dev wlan0 info
 ```
-Confirm:
-- **Channel:** `36 (5180 MHz)`, width `20 MHz` — safely isolated in UNII-1 between Shure's `2.40–2.48 GHz` and `5.725–5.85 GHz` bands.
-- **TX Power:** `4.00 dBm` (`~2.5 mW`) — plenty for soundcheck next to the rack without flooding nearby receivers.
-
-## 4. Soundcheck & Show Mode Workflow
-1. **Soundcheck:** Connect Android phone to `Obsidian-7-Rack` Wi-Fi (or plug in a wired Ethernet / USB-C adapter to reach `http://obsidian-rack.local:8080` with zero RF).
-2. Dial in **FOH Outs 1–2 (`MIX CUT`)** and **IEM Outs 3–4 (`ROOM THUMP`)**, save presets, and upload any `.wav` IRs.
-3. **Showtime:** Open **I/O & RIG → `RADIO SILENCE`**. The Pi runs `rfkill block wifi`, dropping Wi-Fi RF emission to `0 mW` while live audio, **FCB1010** MIDI switching, and wired Ethernet/USB-C stay 100% active.
-4. **Next Rehearsal / Gig:** Power-cycling the rack automatically runs `rfkill unblock wifi` at boot so your phone reconnects immediately.
