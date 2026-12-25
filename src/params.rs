@@ -259,6 +259,12 @@ pub struct SharedTelemetry {
     pub pending_midi_scene: AtomicI32,
     /// Pending FCB1010 stompbox CC updates (`[boost, geq, doubler, chorus, delay, reverb, room_thump, harm, phaser, trem]`).
     pub pending_midi_fx: [AtomicI32; 10],
+    /// Built-in Chromatic Tuner + Silent Mute-to-Tune (controlled via GUI button or MIDI CC 65).
+    pub tuner_enabled: AtomicBool,
+    pub tuner_mute: AtomicBool,
+    pub tuner_freq_hz: AtomicF32,
+    pub tuner_midi: AtomicI32,
+    pub tuner_cents: AtomicF32,
     pub sample_rate: AtomicF32,
     pub host_bpm: AtomicF32,
     /// GUI-only display metadata (never locked on the audio thread).
@@ -291,6 +297,11 @@ impl Default for SharedTelemetry {
                 AtomicI32::new(-1),
                 AtomicI32::new(-1),
             ],
+            tuner_enabled: AtomicBool::new(false),
+            tuner_mute: AtomicBool::new(true),
+            tuner_freq_hz: AtomicF32::new(0.0),
+            tuner_midi: AtomicI32::new(-1),
+            tuner_cents: AtomicF32::new(0.0),
             sample_rate: AtomicF32::new(48_000.0),
             host_bpm: AtomicF32::new(120.0),
             active_ir_label: Mutex::new(BuiltinCab::ObsidianV30.name().to_string()),

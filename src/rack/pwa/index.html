@@ -294,7 +294,31 @@
         <div class="mini-stats">
           <div class="meter-wrap"><span>IN</span><div class="meter-bar"><div class="meter-fill" id="m-in"></div></div></div>
           <div class="meter-wrap"><span>OUT</span><div class="meter-bar"><div class="meter-fill" id="m-out"></div></div></div>
-          <span id="cpu-txt" style="font-family:monospace;font-variant-numeric:tabular-nums;min-width:62px;text-align:right;">DSP --%</span>
+          <span id="cpu-txt" style="font-family:monospace;font-variant-numeric:tabular-nums;min-width:56px;text-align:right;">DSP --%</span>
+          <button class="pill" id="btn-tuner-top" style="padding:4px 8px;font-size:10px;" onclick="toggleBool('tuner_enabled')">TUNER</button>
+        </div>
+      </div>
+
+      <!-- STAGE CHROMATIC TUNER DRAWER (visible when Tuner ON / MIDI CC 65) -->
+      <div id="tuner-drawer" style="display:none;margin-top:9px;padding:12px;border-radius:10px;background:#0b0e14;border:2px solid #4cd982;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <span style="font-size:10px;font-weight:800;letter-spacing:0.08em;color:#94a3b8;">CHROMATIC TUNER • A4=440 (CC 65)</span>
+          <div class="pill-row">
+            <button class="pill warn-on" id="btn-tuner-mute" style="padding:4px 8px;font-size:10px;" onclick="toggleBool('tuner_mute')">MUTED</button>
+            <button class="pill" style="padding:4px 8px;font-size:10px;" onclick="patch({tuner_enabled:false})">DONE</button>
+          </div>
+        </div>
+        <div style="text-align:center;margin:4px 0 10px;">
+          <div id="tuner-note" style="font-size:52px;font-weight:900;line-height:1;color:#94a3b8;font-family:ui-monospace,monospace;">--</div>
+          <div id="tuner-sub" style="font-size:12px;color:#cbd5e1;margin-top:4px;font-family:ui-monospace,monospace;">Pluck an open string...</div>
+        </div>
+        <div style="position:relative;height:26px;background:#07090d;border-radius:6px;border:1px solid #262e40;overflow:hidden;">
+          <div style="position:absolute;left:47%;width:6%;top:0;bottom:0;background:rgba(76,217,130,0.22);border-left:1px solid rgba(76,217,130,0.65);border-right:1px solid rgba(76,217,130,0.65);"></div>
+          <div style="position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:#4cd982;"></div>
+          <div id="tuner-needle" style="position:absolute;left:50%;top:3px;bottom:3px;width:8px;margin-left:-4px;border-radius:3px;background:#4cd982;opacity:0;transition:left 0.04s linear;"></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:9px;color:#64748b;font-family:monospace;margin-top:3px;">
+          <span>-50¢ ♭</span><span>-25¢</span><span style="color:#4cd982;">0¢</span><span>+25¢</span><span>+50¢ ♯</span>
         </div>
       </div>
 
@@ -804,7 +828,7 @@
           <div>Audio: <strong id="hw-audio" style="color:var(--text);">--</strong></div>
           <div>MIDI: <strong id="hw-midi" style="color:var(--text);">--</strong></div>
           <div>Health: <strong id="hw-health" style="color:var(--ok);">Checking...</strong></div>
-          <div style="margin-top:6px;">MIDI: <code>PC 0–127</code> Songs×4 (or Scenes 1–4) • <code>CC 31/32</code> Prev/Next Song • <code>CC 64</code> Tap Tempo • <code>CC 4/7</code> Wah/Swell • <code>CC 20–30</code> FX</div>
+          <div style="margin-top:6px;">MIDI: <code>PC 0–127</code> Songs×4 (or Scenes 1–4) • <code>CC 31/32</code> Prev/Next Song • <code>CC 64</code> Tap Tempo • <code>CC 65</code> Tuner Mute • <code>CC 4/7</code> Wah/Swell • <code>CC 20–30</code> FX</div>
         </div>
       </div>
     </section>
@@ -1040,6 +1064,19 @@
       btnDemo.textContent = p.demo_loop ? 'DEMO ON' : 'DEMO RIFF';
       btnDemo.className = 'pill ' + (p.demo_loop ? 'ok-on' : '');
 
+      // Chromatic Tuner drawer & buttons
+      const tOn = !!p.tuner_enabled;
+      const tMute = p.tuner_mute !== false;
+      const tBtn = document.getElementById('btn-tuner-top');
+      if (tBtn) tBtn.className = 'pill ' + (tOn ? 'ok-on' : '');
+      const tDrawer = document.getElementById('tuner-drawer');
+      if (tDrawer) tDrawer.style.display = tOn ? 'block' : 'none';
+      const tMuteBtn = document.getElementById('btn-tuner-mute');
+      if (tMuteBtn) {
+        tMuteBtn.textContent = tMute ? 'MUTED' : 'LIVE OUT';
+        tMuteBtn.className = 'pill ' + (tMute ? 'warn-on' : '');
+      }
+
       // Presets list
       const list = document.getElementById('preset-list');
       list.innerHTML = '';
@@ -1158,6 +1195,45 @@
         const nanStr = (t.nan_recoveries || 0) > 0 ? ` • ${t.nan_recoveries} NaN healed` : '';
         hwHealth.textContent = `${tempStr} • ${pwrStr} • ${t.xrun_count || 0} XRUNs • ${fsStr}${nanStr}`;
         hwHealth.style.color = alerts.length ? '#f87171' : (t.readonly_fs ? '#fbbf24' : '#4cd982');
+      }
+
+      // Live Chromatic Tuner readout
+      if (state.tuner_enabled) {
+        const midi = t.tuner_midi ?? -1;
+        const hz = t.tuner_freq_hz || 0;
+        const cents = t.tuner_cents || 0;
+        const locked = midi >= 0 && hz > 0;
+        const inTune = locked && Math.abs(cents) <= 3.0;
+        const close = locked && Math.abs(cents) <= 12.0;
+        const col = !locked ? '#94a3b8' : (inTune ? '#4cd982' : (close ? '#fbbf24' : '#ef4444'));
+        const tDrawer = document.getElementById('tuner-drawer');
+        const tNote = document.getElementById('tuner-note');
+        const tSub = document.getElementById('tuner-sub');
+        const tNeedle = document.getElementById('tuner-needle');
+        if (tDrawer) tDrawer.style.borderColor = col;
+        if (tNote) {
+          tNote.style.color = col;
+          if (locked) {
+            const note = KEY_LABELS[((midi % 12) + 12) % 12] + (Math.floor(midi / 12) - 1);
+            tNote.textContent = note;
+          } else {
+            tNote.textContent = '--';
+          }
+        }
+        if (tSub) {
+          if (locked) {
+            const dir = inTune ? 'IN TUNE' : (cents < 0 ? 'FLAT ▲' : '▼ SHARP');
+            tSub.textContent = `${hz.toFixed(1)} Hz • ${cents >= 0 ? '+' : ''}${cents.toFixed(1)} ¢ • ${dir}`;
+          } else {
+            tSub.textContent = 'Pluck an open string...';
+          }
+        }
+        if (tNeedle) {
+          tNeedle.style.opacity = locked ? '1' : '0';
+          tNeedle.style.background = col;
+          const pct = Math.max(4, Math.min(96, 50 + (Math.max(-50, Math.min(50, cents)) / 50) * 46));
+          tNeedle.style.left = pct + '%';
+        }
       }
     }
 

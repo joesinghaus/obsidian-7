@@ -720,6 +720,17 @@ impl NiceEguiApp for ObsidianEguiApp {
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
+                        let tuner_on = self.telemetry.tuner_enabled.load(Ordering::Relaxed);
+                        if mini_pill(
+                            ui,
+                            if tuner_on { "TUNER ON" } else { "TUNER" },
+                            tuner_on,
+                            Color32::from_rgb(76, 217, 130),
+                        ) {
+                            self.telemetry
+                                .tuner_enabled
+                                .store(!tuner_on, Ordering::Relaxed);
+                        }
                         if mini_pill(ui, "LOAD", false, Color32::from_rgb(120, 185, 255)) {
                             self.load_preset_dialog(&setter);
                         }
@@ -733,7 +744,7 @@ impl NiceEguiApp for ObsidianEguiApp {
                                     .strong()
                                     .color(Color32::from_rgb(244, 184, 76)),
                             )
-                            .width(106.0)
+                            .width(96.0)
                             .show_ui(ui, |ui| {
                                 for &(id, label) in ObsidianPreset::factory_preset_catalog() {
                                     if ui.selectable_label(false, label).clicked() {
@@ -763,10 +774,152 @@ impl NiceEguiApp for ObsidianEguiApp {
                     RackTab::HarmPhaser => self.ui_tab_harm_phaser(ui, &setter),
                 }
             });
+
+        // === CHROMATIC TUNER OVERLAY (GUI button or MIDI CC 65) ===
+        if self.telemetry.tuner_enabled.load(Ordering::Relaxed) {
+            self.ui_tuner_overlay(ui.ctx());
+        }
     }
 }
 
 impl ObsidianEguiApp {
+    fn ui_tuner_overlay(&self, ctx: &egui::Context) {
+        let midi = self.telemetry.tuner_midi.load(Ordering::Relaxed);
+        let freq = self.telemetry.tuner_freq_hz.load(Ordering::Relaxed);
+        let cents = self.telemetry.tuner_cents.load(Ordering::Relaxed);
+        let mute_on = self.telemetry.tuner_mute.load(Ordering::Relaxed);
+        let locked = midi >= 0 && freq > 0.0;
+        let in_tune = locked && cents.abs() <= 3.0;
+        let close = locked && cents.abs() <= 12.0;
+
+        let status_col = if !locked {
+            Color32::from_rgb(120, 130, 150)
+        } else if in_tune {
+            Color32::from_rgb(76, 217, 130)
+        } else if close {
+            Color32::from_rgb(244, 184, 76)
+        } else {
+            Color32::from_rgb(239, 68, 68)
+        };
+
+        egui::Area::new(egui::Id::unique("obsidian7_tuner_overlay"))
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(Color32::from_rgb(13, 16, 23))
+                    .stroke(Stroke::new(2.0, status_col))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(egui::Margin::symmetric(22, 16))
+                    .show(ui, |ui| {
+                        ui.set_min_width(420.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("CHROMATIC TUNER  •  A4 = 440 Hz")
+                                    .font(FontId::proportional(11.0))
+                                    .strong()
+                                    .color(Color32::from_rgb(165, 176, 198)),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if mini_pill(ui, "CLOSE", false, Color32::from_rgb(239, 68, 68)) {
+                                    self.telemetry
+                                        .tuner_enabled
+                                        .store(false, Ordering::Relaxed);
+                                }
+                                ui.add_space(4.0);
+                                if mini_pill(
+                                    ui,
+                                    if mute_on { "MUTED" } else { "LIVE OUT" },
+                                    mute_on,
+                                    Color32::from_rgb(245, 145, 72),
+                                ) {
+                                    self.telemetry
+                                        .tuner_mute
+                                        .store(!mute_on, Ordering::Relaxed);
+                                }
+                            });
+                        });
+
+                        ui.add_space(10.0);
+                        ui.vertical_centered(|ui| {
+                            let note_txt = if locked {
+                                crate::dsp::tuner::midi_note_name(midi)
+                            } else {
+                                "--".to_string()
+                            };
+                            ui.label(
+                                egui::RichText::new(note_txt)
+                                    .font(FontId::proportional(54.0))
+                                    .strong()
+                                    .color(status_col),
+                            );
+                            let sub_txt = if locked {
+                                let dir = if in_tune {
+                                    "IN TUNE"
+                                } else if cents < 0.0 {
+                                    "FLAT  ▲"
+                                } else {
+                                    "▼  SHARP"
+                                };
+                                format!("{freq:.1} Hz   •   {:+.1} ¢   •   {dir}", cents)
+                            } else {
+                                "Pluck an open string (tracks down to Drop G / A / Low B)".to_string()
+                            };
+                            ui.label(
+                                egui::RichText::new(sub_txt)
+                                    .font(FontId::monospace(12.0))
+                                    .color(Color32::from_rgb(200, 210, 228)),
+                            );
+                        });
+
+                        ui.add_space(12.0);
+                        // High-precision ±50 cent needle bar
+                        let (bar_rect, _) =
+                            ui.allocate_exact_size(vec2(390.0, 28.0), Sense::hover());
+                        let p = ui.painter();
+                        p.rect(
+                            bar_rect,
+                            CornerRadius::same(6),
+                            Color32::from_rgb(9, 11, 16),
+                            Stroke::new(1.0, Color32::from_rgb(44, 52, 68)),
+                            StrokeKind::Inside,
+                        );
+                        // Green ±3 cent center target zone
+                        let cx = bar_rect.center().x;
+                        let zone_half = bar_rect.width() * (3.0 / 100.0);
+                        p.rect_filled(
+                            Rect::from_min_max(
+                                pos2(cx - zone_half, bar_rect.top() + 2.0),
+                                pos2(cx + zone_half, bar_rect.bottom() - 2.0),
+                            ),
+                            2.0,
+                            Color32::from_rgba_unmultiplied(76, 217, 130, 55),
+                        );
+                        // Tick marks at -50, -25, -10, 0, +10, +25, +50
+                        for tick in [-50.0_f32, -25.0, -10.0, 0.0, 10.0, 25.0, 50.0] {
+                            let tx = cx + (tick / 50.0) * (bar_rect.width() * 0.46);
+                            let col = if tick == 0.0 {
+                                Color32::from_rgb(76, 217, 130)
+                            } else {
+                                Color32::from_rgb(70, 80, 98)
+                            };
+                            p.line_segment(
+                                [pos2(tx, bar_rect.top() + 3.0), pos2(tx, bar_rect.bottom() - 3.0)],
+                                Stroke::new(if tick == 0.0 { 2.0 } else { 1.0 }, col),
+                            );
+                        }
+                        if locked {
+                            let nx = cx + (cents.clamp(-50.0, 50.0) / 50.0) * (bar_rect.width() * 0.46);
+                            p.rect_filled(
+                                Rect::from_center_size(pos2(nx, bar_rect.center().y), vec2(7.0, 22.0)),
+                                3.0,
+                                status_col,
+                            );
+                        }
+                    });
+            });
+    }
+
     /// Tab 1: Mesa Mark V 5-Band Graphic EQ | Cab IR Convolver | Chug & Room Thump
     fn ui_tab_eq_cab(&mut self, ui: &mut Ui, setter: &ParamSetter, accent: Color32) {
         let eq_col = Color32::from_rgb(244, 184, 76);

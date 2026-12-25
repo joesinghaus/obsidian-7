@@ -14,4 +14,5 @@ pub mod reverb;
 pub mod sneap_eq;
 pub mod svf;
 pub mod tremolo;
+pub mod tuner;
 pub mod wah;

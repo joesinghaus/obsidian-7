@@ -36,6 +36,10 @@ pub struct RackParams {
     pub iem_room_thump: bool, // true = Room Thump (48 Hz 4x12 feel) in your IEMs!
     pub iem_mute: bool,
 
+    // Built-in Chromatic Tuner + Silent Mute-to-Tune (CC 65 / PWA top bar)
+    pub tuner_enabled: bool,
+    pub tuner_mute: bool,
+
     // Built-in test riff generator for phone testing without a guitar plugged in
     pub demo_loop: bool,
 }
@@ -53,6 +57,8 @@ impl Default for RackParams {
             iem_trim_db: 0.0,
             iem_room_thump: true,
             iem_mute: false,
+            tuner_enabled: false,
+            tuner_mute: true,
             demo_loop: false,
         }
     }
@@ -120,6 +126,10 @@ pub struct RackTelemetry {
     pub cpu_temp_c: AtomicF32,
     pub throttled_or_undervolt: AtomicBool,
     pub readonly_fs: AtomicBool,
+    // Chromatic Tuner live telemetry
+    pub tuner_freq_hz: AtomicF32,
+    pub tuner_midi: AtomicI32,
+    pub tuner_cents: AtomicF32,
 }
 
 impl Default for RackTelemetry {
@@ -143,6 +153,9 @@ impl Default for RackTelemetry {
             cpu_temp_c: AtomicF32::new(-1.0),
             throttled_or_undervolt: AtomicBool::new(false),
             readonly_fs: AtomicBool::new(false),
+            tuner_freq_hz: AtomicF32::new(0.0),
+            tuner_midi: AtomicI32::new(-1),
+            tuner_cents: AtomicF32::new(0.0),
         }
     }
 }
@@ -169,6 +182,9 @@ pub struct TelemetrySnapshot {
     pub cpu_temp_c: f32,
     pub throttled_or_undervolt: bool,
     pub readonly_fs: bool,
+    pub tuner_freq_hz: f32,
+    pub tuner_midi: i32,
+    pub tuner_cents: f32,
 }
 
 /// Broadcast messages pushed to all connected Android PWA clients over WebSocket.
@@ -232,6 +248,7 @@ impl RackShared {
         let setlist = load_setlist_disk(&setlist_path);
         let mut initial_params = load_last_state_disk(&last_state_path);
         initial_params.demo_loop = false; // Never auto-blare demo loop on boot
+        initial_params.tuner_enabled = false; // Never boot muted in tuner mode
 
         let shared = Arc::new(Self {
             params: RwLock::new(initial_params),
@@ -405,6 +422,9 @@ impl RackShared {
                 .throttled_or_undervolt
                 .load(Ordering::Relaxed),
             readonly_fs: self.telemetry.readonly_fs.load(Ordering::Relaxed),
+            tuner_freq_hz: self.telemetry.tuner_freq_hz.load(Ordering::Relaxed),
+            tuner_midi: self.telemetry.tuner_midi.load(Ordering::Relaxed),
+            tuner_cents: self.telemetry.tuner_cents.load(Ordering::Relaxed),
         }
     }
 
@@ -521,6 +541,8 @@ impl RackShared {
             target.iem_trim_db = p.iem_trim_db;
             target.iem_room_thump = p.iem_room_thump;
             target.iem_mute = p.iem_mute;
+            target.tuner_enabled = false;
+            target.tuner_mute = p.tuner_mute;
             target.demo_loop = p.demo_loop;
 
             // Lock song-wide globals (keeping tapped live BPM when staying in the same song)

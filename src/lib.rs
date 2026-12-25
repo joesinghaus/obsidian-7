@@ -31,6 +31,7 @@ use crate::dsp::gate::NoiseGate;
 use crate::dsp::harmonizer::{HarmInterval, HarmScale};
 use crate::dsp::mark_eq::MarkGraphicEq;
 use crate::dsp::sneap_eq::PostCabPolish;
+use crate::dsp::tuner::ChromaticTuner;
 use crate::dsp::wah::InductorWah;
 use crate::editor::ObsidianEguiApp;
 use crate::params::{IrSwapGuiHandle, ObsidianParams, SharedTelemetry};
@@ -61,6 +62,10 @@ pub struct Obsidian7 {
 
     // Unified Stereo Post-FX Rack (identical to `obsidian-rack`)
     fx: StereoFxChain,
+
+    // Pre-gate Chromatic Tuner + click-free 10 ms Mute-to-Tune
+    tuner: ChromaticTuner,
+    tuner_mute_smooth: f32,
 
     // Real-time FCB1010 MIDI overrides (Wah CC 4/11/27, Volume Swell CC 7, PC 0-3, Stomps CC 20-30)
     midi_wah_pos: Option<f32>,
@@ -103,6 +108,8 @@ impl Default for Obsidian7 {
             cabs: [CabConvolver::new(), CabConvolver::new()],
             post_eqs: [PostCabPolish::new(sr), PostCabPolish::new(sr)],
             fx: StereoFxChain::new(sr),
+            tuner: ChromaticTuner::new(sr),
+            tuner_mute_smooth: 1.0,
             midi_wah_pos: None,
             last_param_wah_pos: 0.0,
             midi_swell_target: 1.0,
@@ -226,6 +233,7 @@ impl Plugin for Obsidian7 {
             self.block_buf[ch].resize(max_len, 0.0);
         }
         self.fx.set_sample_rate(self.sample_rate);
+        self.tuner.set_sample_rate(self.sample_rate);
 
         true
     }
@@ -241,6 +249,8 @@ impl Plugin for Obsidian7 {
             self.post_eqs[ch].reset();
         }
         self.fx.reset();
+        self.tuner.reset();
+        self.tuner_mute_smooth = 1.0;
     }
 
     fn process(
@@ -262,6 +272,12 @@ impl Plugin for Obsidian7 {
                         // Expression Pedal B (CC 7 Volume) -> Pre-FX ambient Volume Swell!
                         7 => {
                             self.midi_swell_target = v;
+                        }
+                        // CC 65 -> Built-in Chromatic Tuner + Silent Mute-to-Tune
+                        65 => {
+                            self.telemetry
+                                .tuner_enabled
+                                .store(v >= 0.5, Ordering::Relaxed);
                         }
                         // Top-row Stompbox Toggles (CC 20..=26, 28=Harmonizer, 29=Phaser, 30=Tremolo)
                         20..=26 | 28 | 29 | 30 => {
@@ -369,6 +385,8 @@ impl Plugin for Obsidian7 {
         let wah_auto = self.params.wah_auto_engage.value();
         let cab_enabled = self.params.cab_enabled.value();
         let oversample = self.params.oversample_4x.value();
+        let tuner_on = self.telemetry.tuner_enabled.load(Ordering::Relaxed);
+        let tuner_mute = self.telemetry.tuner_mute.load(Ordering::Relaxed);
 
         let channel_slices = buffer.as_slice();
         let max_chunk = self.block_buf[0].len().max(1);
@@ -437,6 +455,10 @@ impl Plugin for Obsidian7 {
                 for ch in 0..num_channels {
                     let dry = channel_slices[ch][offset + i] * in_gain;
                     in_peak = in_peak.max(dry.abs());
+                    if ch == 0 && tuner_on {
+                        // Tap raw clean DI pre-gate and pre-mute for sub-cent tuning precision
+                        self.tuner.process_sample(dry, true);
+                    }
 
                     let (gated, g_gain) = self.gates[ch].process(dry, gate_thresh, gate_rel);
                     if ch == 0 {
@@ -558,8 +580,13 @@ impl Plugin for Obsidian7 {
                     ch_out[1] = fx_out.right;
                 }
 
+                // Smooth 10 ms Silent Mute-to-Tune ramp (zero click when engaging/disengaging CC 65)
+                let tuner_target = if tuner_on && tuner_mute { 0.0 } else { 1.0 };
+                let tuner_alpha = 1.0 / (0.010 * self.sample_rate).max(1.0);
+                self.tuner_mute_smooth += (tuner_target - self.tuner_mute_smooth) * tuner_alpha;
+
                 for ch in 0..num_channels {
-                    let y = (ch_out[ch] * out_gain).clamp(-2.0, 2.0);
+                    let y = (ch_out[ch] * out_gain * self.tuner_mute_smooth).clamp(-2.0, 2.0);
                     out_peak = out_peak.max(y.abs());
                     channel_slices[ch][offset + i] = y;
                 }
@@ -611,6 +638,22 @@ impl Plugin for Obsidian7 {
         self.telemetry
             .harm_shift_st
             .store(if harm_on { last_harm_st } else { 0.0 }, Ordering::Relaxed);
+        if tuner_on {
+            let r = self.tuner.reading();
+            self.telemetry
+                .tuner_freq_hz
+                .store(if r.detected { r.freq_hz } else { 0.0 }, Ordering::Relaxed);
+            self.telemetry
+                .tuner_midi
+                .store(if r.detected { r.midi_note } else { -1 }, Ordering::Relaxed);
+            self.telemetry
+                .tuner_cents
+                .store(if r.detected { r.cents } else { 0.0 }, Ordering::Relaxed);
+        } else {
+            self.telemetry.tuner_freq_hz.store(0.0, Ordering::Relaxed);
+            self.telemetry.tuner_midi.store(-1, Ordering::Relaxed);
+            self.telemetry.tuner_cents.store(0.0, Ordering::Relaxed);
+        }
 
         if self.params.editor_state.is_open() {
             self.repaint_notifier.request_repaint();

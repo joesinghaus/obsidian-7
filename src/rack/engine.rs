@@ -12,6 +12,7 @@ use crate::dsp::fx_chain::{StereoFxChain, StereoFxParams};
 use crate::dsp::gate::NoiseGate;
 use crate::dsp::mark_eq::MarkGraphicEq;
 use crate::dsp::sneap_eq::PostCabPolish;
+use crate::dsp::tuner::ChromaticTuner;
 use crate::dsp::wah::InductorWah;
 use crate::rack::state::{RackParams, RackShared};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -45,6 +46,9 @@ pub struct RackDspProcessor {
     last_channel: Option<AmpChannel>,
     switch_fade_pos: u32,
     switch_fade_len: u32,
+    // Pre-gate Chromatic Tuner + smooth 10 ms Mute-to-Tune
+    tuner: ChromaticTuner,
+    tuner_mute_smooth: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +100,8 @@ impl RackDspProcessor {
             last_channel: None,
             switch_fade_pos: (sr * 0.006).round().max(1.0) as u32,
             switch_fade_len: (sr * 0.006).round().max(1.0) as u32,
+            tuner: ChromaticTuner::new(sr),
+            tuner_mute_smooth: 1.0,
         }
     }
 
@@ -243,6 +249,9 @@ impl RackDspProcessor {
             let dry_raw = src * in_gain;
             let dry = if dry_raw.is_finite() { dry_raw } else { 0.0 };
             in_pk = in_pk.max(dry.abs());
+            if p.tuner_enabled {
+                self.tuner.process_sample(dry, true);
+            }
 
             let (gated, gg) = self.gate.process(dry, p.gate_thresh_db, p.gate_release_ms);
             last_gate = gg;
@@ -274,12 +283,20 @@ impl RackDspProcessor {
 
         // Stage C: Independent FOH (1-2) and IEM (3-4) post-cab + stereo FX buses
         let swell_alpha = 1.0 / (0.015 * self.sr).max(1.0);
+        let tuner_alpha = 1.0 / (0.010 * self.sr).max(1.0);
+        let tuner_target = if p.tuner_enabled && p.tuner_mute {
+            0.0
+        } else {
+            1.0
+        };
         let run_split_iem = out_channels >= 4;
         let mut nan_detected = false;
 
         for i in 0..frames {
             self.swell_smooth += (p.swell_pedal - self.swell_smooth) * swell_alpha;
             let swell = self.swell_smooth * self.swell_smooth;
+            self.tuner_mute_smooth += (tuner_target - self.tuner_mute_smooth) * tuner_alpha;
+            let mute_g = self.tuner_mute_smooth;
             // Smooth 6 ms raised-cosine ramp after channel switch, IR swap, or NaN recovery
             let switch_env = if self.switch_fade_pos < self.switch_fade_len {
                 let frac = self.switch_fade_pos as f32 / self.switch_fade_len.max(1) as f32;
@@ -314,8 +331,8 @@ impl RackDspProcessor {
             last_harm_st = foh_out.harm_shift_st;
             max_duck = max_duck.max(foh_out.delay_duck_db);
 
-            let (out_f_l, nf1) = safety_limit(foh_out.left * foh_gain);
-            let (out_f_r, nf2) = safety_limit(foh_out.right * foh_gain);
+            let (out_f_l, nf1) = safety_limit(foh_out.left * foh_gain * mute_g);
+            let (out_f_r, nf2) = safety_limit(foh_out.right * foh_gain * mute_g);
             nan_detected |= nf1 || nf2;
             foh_pk = foh_pk.max(out_f_l.abs().max(out_f_r.abs()));
 
@@ -330,8 +347,8 @@ impl RackDspProcessor {
                 );
                 let pi = pol_i * swell * switch_env;
                 let iem_out = self.iem_fx.process(pi, pi, &fx_params);
-                let (out_i_l, ni1) = safety_limit(iem_out.left * iem_gain);
-                let (out_i_r, ni2) = safety_limit(iem_out.right * iem_gain);
+                let (out_i_l, ni1) = safety_limit(iem_out.left * iem_gain * mute_g);
+                let (out_i_r, ni2) = safety_limit(iem_out.right * iem_gain * mute_g);
                 nan_detected |= ni1 || ni2;
                 iem_pk = iem_pk.max(out_i_l.abs().max(out_i_r.abs()));
 
@@ -349,8 +366,8 @@ impl RackDspProcessor {
                 } else {
                     out_gain * db_to_gain(p.iem_trim_db)
                 };
-                let (ml, nm1) = safety_limit(foh_out.left * mon_gain);
-                let (mr, nm2) = safety_limit(foh_out.right * mon_gain);
+                let (ml, nm1) = safety_limit(foh_out.left * mon_gain * mute_g);
+                let (mr, nm2) = safety_limit(foh_out.right * mon_gain * mute_g);
                 nan_detected |= nm1 || nm2;
                 iem_pk = iem_pk.max(ml.abs().max(mr.abs()));
                 out[base] = ml;
@@ -400,6 +417,19 @@ impl RackDspProcessor {
             .store(if p.harm_enabled { last_harm_midi } else { -1 }, Ordering::Relaxed);
         t.harm_shift_st
             .store(if p.harm_enabled { last_harm_st } else { 0.0 }, Ordering::Relaxed);
+        if p.tuner_enabled {
+            let r = self.tuner.reading();
+            t.tuner_freq_hz
+                .store(if r.detected { r.freq_hz } else { 0.0 }, Ordering::Relaxed);
+            t.tuner_midi
+                .store(if r.detected { r.midi_note } else { -1 }, Ordering::Relaxed);
+            t.tuner_cents
+                .store(if r.detected { r.cents } else { 0.0 }, Ordering::Relaxed);
+        } else {
+            t.tuner_freq_hz.store(0.0, Ordering::Relaxed);
+            t.tuner_midi.store(-1, Ordering::Relaxed);
+            t.tuner_cents.store(0.0, Ordering::Relaxed);
+        }
         t.cpu_pct
             .store(t.cpu_pct.load(Ordering::Relaxed) * 0.985 + cpu * 0.015, Ordering::Relaxed);
     }
@@ -1173,6 +1203,12 @@ fn start_midi_listener(shared: Arc<RackShared>) -> Option<(String, midir::MidiIn
                             64 if on => {
                                 let _ = shared_cb.trigger_tap_tempo();
                             }
+                            65 => {
+                                if let Ok(mut p) = shared_cb.params.write() {
+                                    p.tuner_enabled = on;
+                                }
+                                shared_cb.broadcast_state();
+                            }
                             _ => {
                                 let mut changed = true;
                                 if let Ok(mut p) = shared_cb.params.write() {
@@ -1457,5 +1493,36 @@ mod tests {
         dsp.process_block(&clean_in, &mut out2, 4, &params, &shared);
         assert!(out2.iter().all(|s| s.is_finite() && s.abs() < 0.95));
         assert!(out2[0].abs() < 1e-4, "first sample after switch should ramp from 0");
+    }
+
+    #[test]
+    fn tuner_tracks_pre_gate_di_while_silently_muting_outputs() {
+        let (shared, _rx, _rec) = RackShared::new();
+        let sr = 48_000.0_f32;
+        let ir = shared.build_initial_ir(sr as f64);
+        let mut dsp = RackDspProcessor::new(sr, &ir);
+        let mut params = RackParams::default();
+        params.tuner_enabled = true;
+        params.tuner_mute = true;
+        // High gate threshold proves tuner reads raw DI *before* the Noise Gate!
+        params.gate_thresh_db = -20.0;
+
+        let mut out = vec![0.0_f32; 512 * 4];
+        for blk in 0..16 {
+            let di: Vec<f32> = (0..512)
+                .map(|i| {
+                    let t = (blk * 512 + i) as f32 / sr;
+                    0.05 * (2.0 * PI * 61.7354 * t).sin()
+                })
+                .collect();
+            dsp.process_block(&di, &mut out, 4, &params, &shared);
+        }
+
+        // Tuner locked accurately to 7-string Low B1 (MIDI 35, <1 cent error)
+        assert_eq!(shared.telemetry.tuner_midi.load(Ordering::Relaxed), 35);
+        assert!(shared.telemetry.tuner_cents.load(Ordering::Relaxed).abs() < 1.0);
+        // Output bus is dead silent after 10 ms mute ramp
+        let max_out = out.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(max_out < 1e-4, "expected silent output while tuning, got {max_out}");
     }
 }
