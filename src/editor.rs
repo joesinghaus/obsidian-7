@@ -552,6 +552,7 @@ impl NiceEguiApp for ObsidianEguiApp {
                                 (BoostModeParam::Od808, "808"),
                                 (BoostModeParam::Grind33, "33"),
                                 (BoostModeParam::TcPre, "TC"),
+                                (BoostModeParam::RatFuzz, "RAT"),
                             ] {
                                 if mini_pill(
                                     ui,
@@ -642,6 +643,7 @@ impl NiceEguiApp for ObsidianEguiApp {
                                                     (DualVoiceParam::Grind5150, "5150"),
                                                     (DualVoiceParam::RectoModern, "RECTO"),
                                                     (DualVoiceParam::CleanClarity, "CLEAN"),
+                                                    (DualVoiceParam::Valvestate8100, "8100"),
                                                 ] {
                                                     if mini_pill(ui, lbl, dv == v, dual_col) {
                                                         self.set_param(
@@ -717,18 +719,38 @@ impl NiceEguiApp for ObsidianEguiApp {
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        if mini_pill(ui, "LOAD .JSON", false, Color32::from_rgb(120, 185, 255)) {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        if mini_pill(ui, "LOAD", false, Color32::from_rgb(120, 185, 255)) {
                             self.load_preset_dialog(&setter);
                         }
-                        if mini_pill(ui, "SAVE .JSON", false, Color32::from_rgb(90, 220, 145)) {
+                        if mini_pill(ui, "SAVE", false, Color32::from_rgb(90, 220, 145)) {
                             self.save_preset_dialog();
                         }
-                        ui.label(
-                            egui::RichText::new("MIDI: PC 0-3 • CC 4/7/20-30")
-                                .font(FontId::proportional(8.8))
-                                .color(Color32::from_rgb(108, 116, 134)),
-                        );
+                        egui::ComboBox::from_id_salt("factory_preset_combo")
+                            .selected_text(
+                                egui::RichText::new("FACTORY")
+                                    .font(FontId::proportional(9.5))
+                                    .strong()
+                                    .color(Color32::from_rgb(244, 184, 76)),
+                            )
+                            .width(106.0)
+                            .show_ui(ui, |ui| {
+                                for &(id, label) in ObsidianPreset::factory_preset_catalog() {
+                                    if ui.selectable_label(false, label).clicked() {
+                                        if let Some(preset) = ObsidianPreset::factory_preset(id) {
+                                            preset.apply_to_vst_params(&self.params, &setter);
+                                            let cab_preset = preset.cab_preset_param();
+                                            self.last_cab_preset = cab_preset;
+                                            self.apply_builtin_cab(cab_preset);
+                                            if let Ok(mut status) =
+                                                self.telemetry.ir_status_msg.lock()
+                                            {
+                                                *status = format!("Factory preset: {label}");
+                                            }
+                                        }
+                                    }
+                                }
+                            });
                     });
                 });
 

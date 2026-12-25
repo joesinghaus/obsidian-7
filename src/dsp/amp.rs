@@ -31,6 +31,9 @@ pub enum BoostMode {
     Grind33 = 1,
     /// TC Electronic Integrated Preamp: high-headroom clean boost + sculpted low/high contour
     TcPre = 2,
+    /// ProCo RAT / LM308 warm fuzz-distortion: slew-limited op-amp + hard diode clip + 3.1 kHz filter
+    /// (massive glowing wall-of-chords atmospheric black metal / WITTR / doom / sludge)
+    RatFuzz = 3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +44,9 @@ pub enum DualAmpVoice {
     RectoModern = 1,
     /// Ultra-clean dynamic DI articulation layer (secret studio chord-definition trick)
     CleanClarity = 2,
+    /// Marshall Valvestate 8100 / Ampeg VH-140C dry zero-sag solid-state death-metal layer
+    /// (Death / Atheist / Nile razor-tight midrange articulation)
+    Valvestate8100 = 3,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -102,6 +108,7 @@ pub struct MetalAmp {
     boost_low_shelf: TptSvf,
     boost_mid: TptSvf,
     boost_lp: OnePoleLp,
+    boost_slew: f32,
 
     // Clean & Acoustic channel optical leveling, pickup contour, bronze-string air & transient snap
     clean_env: f32,
@@ -196,6 +203,7 @@ impl MetalAmp {
             boost_low_shelf: TptSvf::new(os_sr, SvfMode::LowShelf, 220.0, 0.707, -4.5),
             boost_mid: TptSvf::new(os_sr, SvfMode::Bell, 1150.0, 1.1, 4.5),
             boost_lp: OnePoleLp::new(os_sr, 4600.0),
+            boost_slew: 0.0,
 
             clean_env: 0.0,
             clean_scoop: TptSvf::new(os_sr, SvfMode::Bell, 360.0, 0.9, -3.0),
@@ -346,6 +354,7 @@ impl MetalAmp {
         self.boost_low_shelf.reset();
         self.boost_mid.reset();
         self.boost_lp.reset();
+        self.boost_slew = 0.0;
         self.clean_env = 0.0;
         self.clean_scoop.reset();
         self.clean_air.reset();
@@ -449,6 +458,18 @@ impl MetalAmp {
                     let s = b * 1.05;
                     self.boost_lp.process(s / (1.0 + 0.10 * s * s).sqrt()) * 1.75
                 }
+                BoostMode::RatFuzz => {
+                    // ProCo RAT / LM308 warm wall-of-chords fuzz-distortion:
+                    // Gentle op-amp slew-rate limiting softens ice-pick spikes before
+                    // hard-knee symmetrical silicon diode clipping + warm 3.15 kHz Filter rolloff.
+                    let target = b * 3.8;
+                    let max_step = (2600.0 / self.os_sr as f32).clamp(0.012, 0.25);
+                    let delta = (target - self.boost_slew).clamp(-max_step, max_step);
+                    self.boost_slew += delta;
+                    let a = self.boost_slew.abs();
+                    let clipped = self.boost_slew / (1.0 + 0.28 * a + 0.95 * a * a).sqrt();
+                    self.boost_lp.process(clipped) * 1.38
+                }
             };
             x = x * (1.0 - self.boost_mix) + b * self.boost_mix;
         }
@@ -507,6 +528,21 @@ impl MetalAmp {
                 let b = self.b_mid.process(b);
                 let b = b / (1.0 + 0.35 * b * b).sqrt();
                 self.b_dc.process(b) * 0.88
+            }
+            DualAmpVoice::Valvestate8100 => {
+                // Marshall Valvestate 8100 / Ampeg VH-140C dry solid-state tech-death layer:
+                // Zero power-tube sag, stiff asymmetric JFET/transistor hard-knee clip,
+                // iconic mid-contour bite (1.65 kHz) between gain stages, instant transient snap!
+                let mut b = self.b_hp.process(shaped * 2.25);
+                let s1 = b * (2.5 + g * 3.4) + 0.08;
+                let a1 = s1.abs();
+                b = (s1 / (1.0 + 0.32 * a1 + 1.25 * a1 * a1).sqrt()) - 0.06;
+                b = self.b_mid.process(b);
+                let s2 = b * (2.4 + g * 3.1);
+                let a2 = s2.abs();
+                b = s2 / (1.0 + 0.45 * a2 + 1.65 * a2 * a2).sqrt();
+                b = self.b_lp.process(self.b_dc.process(b));
+                b * 0.78
             }
         }
     }
@@ -737,6 +773,14 @@ impl MetalAmp {
                         .set_params(SvfMode::HighShelf, 2100.0, 0.75, 5.5);
                     self.boost_lp.set_cutoff(self.os_sr, 7200.0);
                 }
+                BoostMode::RatFuzz => {
+                    // Preserves massive 140-350 Hz chord warmth + vocal 820 Hz mid presence,
+                    // rolling off harsh wasp-fizz above 3.15 kHz like the classic RAT Filter knob.
+                    self.boost_low_shelf
+                        .set_params(SvfMode::LowShelf, 160.0, 0.72, -1.5);
+                    self.boost_mid.set_params(SvfMode::Bell, 820.0, 0.85, 3.6);
+                    self.boost_lp.set_cutoff(self.os_sr, 3150.0);
+                }
             }
             self.c_boost_mode = ctrl.boost_mode;
         }
@@ -758,6 +802,12 @@ impl MetalAmp {
                     self.b_mid
                         .set_params(SvfMode::HighShelf, 2200.0, 0.75, 3.5);
                     self.b_lp.set_cutoff(self.os_sr, 6500.0);
+                }
+                DualAmpVoice::Valvestate8100 => {
+                    // Tight 185 Hz low-end + razor 1.65 kHz Valvestate Contour bite + open 5.2 kHz cut
+                    self.b_hp.set_cutoff(self.os_sr, 185.0);
+                    self.b_mid.set_params(SvfMode::Bell, 1650.0, 1.35, 5.5);
+                    self.b_lp.set_cutoff(self.os_sr, 5200.0);
                 }
             }
             self.c_dual_voice = ctrl.dual_voice;

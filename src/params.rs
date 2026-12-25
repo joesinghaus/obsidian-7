@@ -51,6 +51,9 @@ pub enum BoostModeParam {
     #[id = "tc_pre"]
     #[name = "TC Pre"]
     TcPre,
+    #[id = "rat_fuzz"]
+    #[name = "RAT Fuzz"]
+    RatFuzz,
 }
 
 impl From<BoostModeParam> for BoostMode {
@@ -59,6 +62,7 @@ impl From<BoostModeParam> for BoostMode {
             BoostModeParam::Od808 => BoostMode::Od808,
             BoostModeParam::Grind33 => BoostMode::Grind33,
             BoostModeParam::TcPre => BoostMode::TcPre,
+            BoostModeParam::RatFuzz => BoostMode::RatFuzz,
         }
     }
 }
@@ -74,6 +78,9 @@ pub enum DualVoiceParam {
     #[id = "clean_clarity"]
     #[name = "Clean Blend"]
     CleanClarity,
+    #[id = "valvestate_8100"]
+    #[name = "8100 Dry"]
+    Valvestate8100,
 }
 
 impl From<DualVoiceParam> for DualAmpVoice {
@@ -82,6 +89,7 @@ impl From<DualVoiceParam> for DualAmpVoice {
             DualVoiceParam::Grind5150 => DualAmpVoice::Grind5150,
             DualVoiceParam::RectoModern => DualAmpVoice::RectoModern,
             DualVoiceParam::CleanClarity => DualAmpVoice::CleanClarity,
+            DualVoiceParam::Valvestate8100 => DualAmpVoice::Valvestate8100,
         }
     }
 }

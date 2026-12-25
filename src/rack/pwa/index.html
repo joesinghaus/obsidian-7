@@ -441,6 +441,7 @@
             <button class="pill" data-bm="od808" onclick="patch({boost_mode:'od808'})">808</button>
             <button class="pill" data-bm="grind33" onclick="patch({boost_mode:'grind33'})">33</button>
             <button class="pill" data-bm="tc_pre" onclick="patch({boost_mode:'tc_pre'})">TC</button>
+            <button class="pill" data-bm="rat_fuzz" onclick="patch({boost_mode:'rat_fuzz'})">RAT</button>
           </div>
         </div>
         <div class="slider-grid">
@@ -486,6 +487,7 @@
           <button class="pill" data-dv="grind_5150" onclick="patch({dual_amp_voice:'grind_5150'})">5150 Grind</button>
           <button class="pill" data-dv="recto_modern" onclick="patch({dual_amp_voice:'recto_modern'})">Recto Wall</button>
           <button class="pill" data-dv="clean_clarity" onclick="patch({dual_amp_voice:'clean_clarity'})">Clean Blend</button>
+          <button class="pill" data-dv="valvestate_8100" onclick="patch({dual_amp_voice:'valvestate_8100'})">8100 Dry</button>
         </div>
         <div class="ctrl">
           <div class="ctrl-top"><span class="ctrl-lbl">AMP B BLEND</span><span class="ctrl-val" id="v-dual_amp_blend">35%</span></div>
@@ -743,6 +745,21 @@
         <div class="ctrl">
           <div class="ctrl-top"><span class="ctrl-lbl">IEM TRIM</span><span class="ctrl-val" id="v-iem_trim_db">0.0 dB</span></div>
           <input type="range" id="s-iem_trim_db" min="-24" max="12" step="0.5" oninput="setNum('iem_trim_db', this.value)" />
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:var(--eq)"></span>Starter Factory Presets</div>
+          <span style="font-size:10px;color:var(--muted);">1-TAP LOAD</span>
+        </div>
+        <div class="pill-row">
+          <button class="pill" onclick="send({cmd:'load_factory_preset',id:'wittr_black'})">WITTR Warm Black</button>
+          <button class="pill" onclick="send({cmd:'load_factory_preset',id:'death_8100'})">Death 8100 Tech</button>
+          <button class="pill" onclick="send({cmd:'load_factory_preset',id:'nile_drop_a'})">Nile Drop-A</button>
+          <button class="pill" onclick="send({cmd:'load_factory_preset',id:'opeth_crunch'})">Opeth Crunch</button>
+          <button class="pill" onclick="send({cmd:'load_factory_preset',id:'nevermore_rhythm'})">Nevermore Rhythm</button>
+          <button class="pill" onclick="send({cmd:'load_factory_preset',id:'acoustic_dread'})">Acoustic Dread</button>
         </div>
       </div>
 

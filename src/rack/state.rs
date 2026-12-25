@@ -420,6 +420,22 @@ impl RackShared {
         Ok(())
     }
 
+    /// Load one of the curated built-in factory presets while preserving live FOH/IEM routing & trims.
+    pub fn load_factory_preset(&self, id: &str) -> Result<String, String> {
+        let preset = ObsidianPreset::factory_preset(id)
+            .ok_or_else(|| format!("Unknown factory preset '{id}'"))?;
+        let label = preset.name.clone().unwrap_or_else(|| id.to_string());
+        let cab = preset.builtin_cab_enum();
+        if let Ok(mut p) = self.params.write() {
+            p.tone = preset;
+            p.clamp_all();
+        }
+        self.load_builtin_cab(cab);
+        self.save_last_state();
+        self.broadcast_state();
+        Ok(label)
+    }
+
     /// Recall a Song & Scene (`0..3`) with 0 ms glitch-free switching:
     /// - Preserves rack-local FOH/IEM output trims, mutes, Room Thump/Mix Cut routing, and demo loop.
     /// - Enforces song-wide globals (`harm_key`, `harm_scale`, `drop_semitones`, and `bpm` unless

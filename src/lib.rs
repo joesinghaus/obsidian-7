@@ -1091,11 +1091,17 @@ mod tests {
     fn boost_modes_and_dual_amp_voices_all_work_cleanly() {
         let sr = 48_000.0;
         let di = synthetic_7string_di(sr, 2048);
-        for bm in [BoostMode::Od808, BoostMode::Grind33, BoostMode::TcPre] {
+        for bm in [
+            BoostMode::Od808,
+            BoostMode::Grind33,
+            BoostMode::TcPre,
+            BoostMode::RatFuzz,
+        ] {
             for dv in [
                 DualAmpVoice::Grind5150,
                 DualAmpVoice::RectoModern,
                 DualAmpVoice::CleanClarity,
+                DualAmpVoice::Valvestate8100,
             ] {
                 let mut amp = MetalAmp::new(sr as f64);
                 let ctrl = AmpControl {

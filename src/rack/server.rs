@@ -67,6 +67,7 @@ enum ClientCommand {
     MarkEqPreset { preset: String },
     SavePreset { name: String },
     LoadPreset { name: String },
+    LoadFactoryPreset { id: String },
     DeletePreset { name: String },
     ResetPeakHold,
     // Song Mode, Setlist & Live Tap Tempo
@@ -583,6 +584,10 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
         },
         ClientCommand::LoadPreset { name } => match shared.load_user_preset(&name) {
             Ok(()) => shared.broadcast_notice("ok", format!("Loaded '{name}'")),
+            Err(e) => shared.broadcast_notice("err", e),
+        },
+        ClientCommand::LoadFactoryPreset { id } => match shared.load_factory_preset(&id) {
+            Ok(label) => shared.broadcast_notice("ok", format!("Factory: {label}")),
             Err(e) => shared.broadcast_notice("err", e),
         },
         ClientCommand::DeletePreset { name } => match shared.delete_user_preset(&name) {

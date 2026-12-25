@@ -255,6 +255,7 @@ impl ObsidianPreset {
             BoostModeParam::Od808 => "od808",
             BoostModeParam::Grind33 => "grind33",
             BoostModeParam::TcPre => "tc_pre",
+            BoostModeParam::RatFuzz => "rat_fuzz",
         }
         .to_string();
 
@@ -262,6 +263,7 @@ impl ObsidianPreset {
             DualVoiceParam::Grind5150 => "grind_5150",
             DualVoiceParam::RectoModern => "recto_modern",
             DualVoiceParam::CleanClarity => "clean_clarity",
+            DualVoiceParam::Valvestate8100 => "valvestate_8100",
         }
         .to_string();
 
@@ -398,6 +400,7 @@ impl ObsidianPreset {
         match self.boost_mode.as_str() {
             "grind33" => BoostMode::Grind33,
             "tc_pre" => BoostMode::TcPre,
+            "rat_fuzz" => BoostMode::RatFuzz,
             _ => BoostMode::Od808,
         }
     }
@@ -406,6 +409,7 @@ impl ObsidianPreset {
         match self.dual_amp_voice.as_str() {
             "recto_modern" => DualAmpVoice::RectoModern,
             "clean_clarity" => DualAmpVoice::CleanClarity,
+            "valvestate_8100" => DualAmpVoice::Valvestate8100,
             _ => DualAmpVoice::Grind5150,
         }
     }
@@ -611,6 +615,7 @@ impl ObsidianPreset {
         match self.boost_mode.as_str() {
             "grind33" => BoostModeParam::Grind33,
             "tc_pre" => BoostModeParam::TcPre,
+            "rat_fuzz" => BoostModeParam::RatFuzz,
             _ => BoostModeParam::Od808,
         }
     }
@@ -620,6 +625,7 @@ impl ObsidianPreset {
         match self.dual_amp_voice.as_str() {
             "recto_modern" => DualVoiceParam::RectoModern,
             "clean_clarity" => DualVoiceParam::CleanClarity,
+            "valvestate_8100" => DualVoiceParam::Valvestate8100,
             _ => DualVoiceParam::Grind5150,
         }
     }
@@ -749,6 +755,121 @@ impl ObsidianPreset {
         set_p(setter, &params.output_db, p.output_db);
     }
 
+    /// Curated starter factory presets shared identically by VST3/CLAP and `obsidian-rack` PWA.
+    pub fn factory_preset_catalog() -> &'static [(&'static str, &'static str)] {
+        &[
+            ("wittr_black", "WITTR Warm Black"),
+            ("death_8100", "Death 8100 Tech"),
+            ("nile_drop_a", "Nile Drop-A"),
+            ("opeth_crunch", "Opeth Crunch"),
+            ("nevermore_rhythm", "Nevermore Rhythm"),
+            ("acoustic_dread", "Acoustic Dread"),
+        ]
+    }
+
+    /// Build one of the built-in curated factory presets by stable ID.
+    pub fn factory_preset(id: &str) -> Option<Self> {
+        let mut p = Self::default();
+        match id {
+            "wittr_black" => {
+                p.apply_channel_defaults("crunch");
+                p.name = Some("WITTR Warm Black".to_string());
+                p.boost = true;
+                p.boost_mode = "rat_fuzz".to_string();
+                p.tight_hz = 105.0;
+                p.gain = 0.66;
+                p.bass = 0.56;
+                p.mid = 0.58;
+                p.treble = 0.52;
+                p.depth = 0.58;
+                p.presence = 0.50;
+                p.mark_eq_enabled = true;
+                p.mark_eq_80 = 1.0;
+                p.mark_eq_240 = 2.0;
+                p.mark_eq_750 = 0.5;
+                p.mark_eq_2200 = -1.5;
+                p.mark_eq_6600 = -1.0;
+                p.chug_tamer = 0.15;
+                p.doubler_enabled = true;
+                p.doubler_spread_ms = 14.0;
+                p.reverb_enabled = true;
+                p.reverb_decay = 0.82;
+                p.reverb_tone_hz = 3200.0;
+                p.reverb_mix = 0.36;
+                Some(p)
+            }
+            "death_8100" => {
+                p.apply_channel_defaults("rhythm");
+                p.name = Some("Death 8100 Tech".to_string());
+                p.boost = true;
+                p.boost_mode = "od808".to_string();
+                p.tight_hz = 215.0;
+                p.gain = 0.62;
+                p.dual_amp_enabled = true;
+                p.dual_amp_voice = "valvestate_8100".to_string();
+                p.dual_amp_blend = 0.68;
+                p.bass = 0.50;
+                p.mid = 0.62;
+                p.treble = 0.60;
+                p.depth = 0.48;
+                p.presence = 0.60;
+                p.mark_eq_enabled = true;
+                p.mark_eq_80 = 1.5;
+                p.mark_eq_240 = -2.0;
+                p.mark_eq_750 = 1.5;
+                p.mark_eq_2200 = 3.5;
+                p.mark_eq_6600 = 1.0;
+                p.chug_tamer = 0.60;
+                p.reverb_enabled = false;
+                p.output_db = -2.0;
+                Some(p)
+            }
+            "nile_drop_a" => {
+                p.apply_channel_defaults("rhythm");
+                p.name = Some("Nile Drop-A".to_string());
+                p.boost = true;
+                p.boost_mode = "grind33".to_string();
+                p.tight_hz = 255.0;
+                p.gain = 0.64;
+                p.dual_amp_enabled = true;
+                p.dual_amp_voice = "valvestate_8100".to_string();
+                p.dual_amp_blend = 0.45;
+                p.bass = 0.52;
+                p.mid = 0.56;
+                p.treble = 0.58;
+                p.depth = 0.54;
+                p.presence = 0.58;
+                p.mark_eq_enabled = true;
+                p.mark_eq_80 = 2.0;
+                p.mark_eq_240 = -2.5;
+                p.mark_eq_750 = -1.5;
+                p.mark_eq_2200 = 3.0;
+                p.mark_eq_6600 = 1.0;
+                p.chug_tamer = 0.70;
+                p.reverb_enabled = false;
+                p.output_db = -1.0;
+                Some(p)
+            }
+            "opeth_crunch" => {
+                p.apply_channel_defaults("crunch");
+                p.name = Some("Opeth Crunch".to_string());
+                Some(p)
+            }
+            "nevermore_rhythm" => {
+                p.apply_channel_defaults("rhythm");
+                p.name = Some("Nevermore Rhythm".to_string());
+                p.apply_mark_eq_preset("loomis");
+                Some(p)
+            }
+            "acoustic_dread" => {
+                p.apply_channel_defaults("acoustic");
+                p.name = Some("Acoustic Dread".to_string());
+                Some(p)
+            }
+            _ => None,
+        }
+    }
+
     pub fn to_json_pretty(&self) -> Result<String, String> {
         serde_json::to_string_pretty(self).map_err(|e| format!("JSON serialize error: {e}"))
     }
@@ -814,5 +935,19 @@ mod tests {
         assert_eq!(back.channel, "lead");
         assert!((back.gain - 0.76).abs() < 1e-6);
         assert_eq!(back.builtin_cab, "shadow_dark");
+    }
+
+    #[test]
+    fn factory_presets_all_build_and_roundtrip() {
+        for &(id, label) in ObsidianPreset::factory_preset_catalog() {
+            let p = ObsidianPreset::factory_preset(id).expect("factory preset exists");
+            assert_eq!(p.name.as_deref(), Some(label));
+            let json = p.to_json_pretty().expect("serialize");
+            let parsed = ObsidianPreset::from_json(&json).expect("deserialize");
+            assert_eq!(parsed.channel, p.channel);
+            assert_eq!(parsed.boost_mode, p.boost_mode);
+            assert_eq!(parsed.dual_amp_voice, p.dual_amp_voice);
+            assert_eq!(parsed.builtin_cab, p.builtin_cab);
+        }
     }
 }
