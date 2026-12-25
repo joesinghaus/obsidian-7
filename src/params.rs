@@ -209,8 +209,8 @@ pub struct SharedTelemetry {
     pub harm_shift_st: AtomicF32,
     /// Pending MIDI Program Change scene (0=Acoustic, 1=Clean, 2=Rhythm, 3=Lead, -1=none).
     pub pending_midi_scene: AtomicI32,
-    /// Pending FCB1010 stompbox CC updates (`[boost, geq, doubler, chorus, delay, reverb, room_thump, harm, phaser]`).
-    pub pending_midi_fx: [AtomicI32; 9],
+    /// Pending FCB1010 stompbox CC updates (`[boost, geq, doubler, chorus, delay, reverb, room_thump, harm, phaser, trem]`).
+    pub pending_midi_fx: [AtomicI32; 10],
     pub sample_rate: AtomicF32,
     /// GUI-only display metadata (never locked on the audio thread).
     pub active_ir_label: Mutex<String>,
@@ -231,6 +231,7 @@ impl Default for SharedTelemetry {
             harm_shift_st: AtomicF32::new(0.0),
             pending_midi_scene: AtomicI32::new(-1),
             pending_midi_fx: [
+                AtomicI32::new(-1),
                 AtomicI32::new(-1),
                 AtomicI32::new(-1),
                 AtomicI32::new(-1),
@@ -417,6 +418,9 @@ pub struct ObsidianParams {
     #[id = "rev_mix"]
     pub reverb_mix: FloatParam,
 
+    #[id = "rev_shim"]
+    pub reverb_shimmer: FloatParam,
+
     // --- Intelligent Diatonic Harmonizer (Clean-DI tracked, Post-Cab twin-guitar shifter) ---
     #[id = "harm_on"]
     pub harm_enabled: BoolParam,
@@ -448,6 +452,19 @@ pub struct ObsidianParams {
 
     #[id = "phaser_mix"]
     pub phaser_mix: FloatParam,
+
+    // --- Optical / Bias / Hard-Chop Stutter Tremolo ---
+    #[id = "trem_on"]
+    pub trem_enabled: BoolParam,
+
+    #[id = "trem_rate"]
+    pub trem_rate_hz: FloatParam,
+
+    #[id = "trem_depth"]
+    pub trem_depth: FloatParam,
+
+    #[id = "trem_shape"]
+    pub trem_shape: FloatParam,
 
     // --- Cabinet & Master ---
     #[id = "cab_on"]
@@ -784,6 +801,15 @@ impl Default for ObsidianParams {
             .with_value_to_string(formatters::v2s_f32_percentage(0))
             .with_string_to_value(formatters::s2v_f32_percentage()),
 
+            reverb_shimmer: FloatParam::new(
+                "Reverb Shimmer",
+                0.0,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(20.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
             harm_enabled: BoolParam::new("Harmonizer", false),
 
             harm_key: IntParam::new("Harmony Key", 4, IntRange::Linear { min: 0, max: 11 })
@@ -840,6 +866,39 @@ impl Default for ObsidianParams {
             phaser_mix: FloatParam::new(
                 "Phaser Mix",
                 0.50,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            trem_enabled: BoolParam::new("Tremolo", false),
+
+            trem_rate_hz: FloatParam::new(
+                "Tremolo Rate",
+                4.5,
+                FloatRange::Skewed {
+                    min: 0.5,
+                    max: 16.0,
+                    factor: FloatRange::skew_factor(-0.9),
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(20.0))
+            .with_unit(" Hz")
+            .with_value_to_string(formatters::v2s_f32_rounded(1)),
+
+            trem_depth: FloatParam::new(
+                "Tremolo Depth",
+                0.70,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            trem_shape: FloatParam::new(
+                "Tremolo Shape",
+                0.20,
                 FloatRange::Linear { min: 0.0, max: 1.0 },
             )
             .with_smoother(SmoothingStyle::Linear(15.0))

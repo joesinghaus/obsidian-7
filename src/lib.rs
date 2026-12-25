@@ -30,6 +30,7 @@ use crate::dsp::mark_eq::MarkGraphicEq;
 use crate::dsp::phaser::StereoPhaser;
 use crate::dsp::reverb::StudioReverb;
 use crate::dsp::sneap_eq::PostCabPolish;
+use crate::dsp::tremolo::StereoTremolo;
 use crate::dsp::wah::InductorWah;
 use crate::editor::ObsidianEguiApp;
 use crate::params::{IrSwapGuiHandle, ObsidianParams, SharedTelemetry};
@@ -61,20 +62,21 @@ pub struct Obsidian7 {
     // Stereo Post-FX Rack
     harmonizer: DiatonicHarmonizer,
     phaser: StereoPhaser,
+    tremolo: StereoTremolo,
     doubler: StereoDoubler,
     chorus: StereoChorus,
     delay: DuckingStereoDelay,
     reverb: StudioReverb,
 
-    // Real-time FCB1010 MIDI overrides (Wah CC 4/11/27, Volume Swell CC 7, PC 0-3, Stomps CC 20-29)
+    // Real-time FCB1010 MIDI overrides (Wah CC 4/11/27, Volume Swell CC 7, PC 0-3, Stomps CC 20-30)
     midi_wah_pos: Option<f32>,
     last_param_wah_pos: f32,
     midi_swell_target: f32,
     midi_swell_smooth: f32,
     midi_channel_override: Option<AmpChannel>,
     last_param_channel: AmpChannel,
-    midi_fx_override: [Option<bool>; 9],
-    last_param_fx: [bool; 9],
+    midi_fx_override: [Option<bool>; 10],
+    last_param_fx: [bool; 10],
 
     // Pre-allocated audio-thread work buffers
     block_buf: [Vec<f32>; 2],
@@ -108,6 +110,7 @@ impl Default for Obsidian7 {
             post_eqs: [PostCabPolish::new(sr), PostCabPolish::new(sr)],
             harmonizer: DiatonicHarmonizer::new(sr),
             phaser: StereoPhaser::new(sr),
+            tremolo: StereoTremolo::new(sr),
             doubler: StereoDoubler::new(sr),
             chorus: StereoChorus::new(sr),
             delay: DuckingStereoDelay::new(sr),
@@ -118,8 +121,8 @@ impl Default for Obsidian7 {
             midi_swell_smooth: 1.0,
             midi_channel_override: None,
             last_param_channel: AmpChannel::Rhythm,
-            midi_fx_override: [None; 9],
-            last_param_fx: [true, false, false, false, false, false, true, false, false],
+            midi_fx_override: [None; 10],
+            last_param_fx: [true, false, false, false, false, false, true, false, false, false],
             block_buf: [Vec::new(), Vec::new()],
             sample_rate: sr,
             last_cab_preset: BuiltinCab::ObsidianV30,
@@ -236,6 +239,7 @@ impl Plugin for Obsidian7 {
         }
         self.harmonizer.set_sample_rate(self.sample_rate);
         self.phaser.set_sample_rate(self.sample_rate);
+        self.tremolo.set_sample_rate(self.sample_rate);
         self.doubler.set_sample_rate(self.sample_rate);
         self.chorus.set_sample_rate(self.sample_rate);
         self.delay.set_sample_rate(self.sample_rate);
@@ -256,6 +260,7 @@ impl Plugin for Obsidian7 {
         }
         self.harmonizer.reset();
         self.phaser.reset();
+        self.tremolo.reset();
         self.doubler.reset();
         self.chorus.reset();
         self.delay.reset();
@@ -282,11 +287,12 @@ impl Plugin for Obsidian7 {
                         7 => {
                             self.midi_swell_target = v;
                         }
-                        // Top-row Stompbox Toggles (CC 20..=26, 28=Harmonizer, 29=Phaser)
-                        20..=26 | 28 | 29 => {
+                        // Top-row Stompbox Toggles (CC 20..=26, 28=Harmonizer, 29=Phaser, 30=Tremolo)
+                        20..=26 | 28 | 29 | 30 => {
                             let idx = match cc {
                                 28 => 7,
                                 29 => 8,
+                                30 => 9,
                                 _ => (cc - 20) as usize,
                             };
                             let state = v >= 0.5;
@@ -346,8 +352,9 @@ impl Plugin for Obsidian7 {
             self.params.room_thump.value(),
             self.params.harm_enabled.value(),
             self.params.phaser_enabled.value(),
+            self.params.trem_enabled.value(),
         ];
-        for idx in 0..9 {
+        for idx in 0..10 {
             if param_fx[idx] != self.last_param_fx[idx] {
                 self.last_param_fx[idx] = param_fx[idx];
                 self.midi_fx_override[idx] = None;
@@ -362,6 +369,7 @@ impl Plugin for Obsidian7 {
         let room_thump = self.midi_fx_override[6].unwrap_or(param_fx[6]);
         let harm_on = self.midi_fx_override[7].unwrap_or(param_fx[7]);
         let phaser_on = self.midi_fx_override[8].unwrap_or(param_fx[8]);
+        let trem_on = self.midi_fx_override[9].unwrap_or(param_fx[9]);
 
         let harm_key = self.params.harm_key.value();
         let harm_scale: HarmScale = self.params.harm_scale.value().into();
@@ -486,11 +494,15 @@ impl Plugin for Obsidian7 {
                 let rev_decay = self.params.reverb_decay.smoothed.next();
                 let rev_tone = self.params.reverb_tone_hz.smoothed.next();
                 let rev_mix = self.params.reverb_mix.smoothed.next();
+                let rev_shimmer = self.params.reverb_shimmer.smoothed.next();
                 let harm_mix = self.params.harm_mix.smoothed.next();
                 let phaser_rate = self.params.phaser_rate_hz.smoothed.next();
                 let phaser_depth = self.params.phaser_depth.smoothed.next();
                 let phaser_fb = self.params.phaser_feedback.smoothed.next();
                 let phaser_mix = self.params.phaser_mix.smoothed.next();
+                let trem_rate = self.params.trem_rate_hz.smoothed.next();
+                let trem_depth = self.params.trem_depth.smoothed.next();
+                let trem_shape = self.params.trem_shape.smoothed.next();
                 let out_gain = util::db_to_gain(self.params.output_db.smoothed.next());
 
                 // Smooth ~15 ms Pre-FX Volume Swell (FCB1010 Pedal B / CC 7):
@@ -535,7 +547,10 @@ impl Plugin for Obsidian7 {
                         phaser_fb,
                         phaser_mix,
                     );
-                    let (dl, dr) = self.doubler.process(pl, pr, doubler_on, spread_ms);
+                    let (trl, trr) =
+                        self.tremolo
+                            .process(pl, pr, trem_on, trem_rate, trem_depth, trem_shape);
+                    let (dl, dr) = self.doubler.process(trl, trr, doubler_on, spread_ms);
                     let (cl, cr) = self.chorus.process(
                         dl,
                         dr,
@@ -547,9 +562,15 @@ impl Plugin for Obsidian7 {
                     let ((tl, tr), duck_db) = self.delay.process(
                         cl, cr, delay_on, delay_ms, delay_fb, delay_mix, delay_duck,
                     );
-                    let (yl, yr) =
-                        self.reverb
-                            .process(tl, tr, reverb_on, rev_decay, rev_tone, rev_mix);
+                    let (yl, yr) = self.reverb.process_with_shimmer(
+                        tl,
+                        tr,
+                        reverb_on,
+                        rev_decay,
+                        rev_tone,
+                        rev_mix,
+                        rev_shimmer,
+                    );
                     max_delay_duck = max_delay_duck.max(duck_db);
                     ch_out[0] = yl;
                     ch_out[1] = yr;
@@ -574,9 +595,12 @@ impl Plugin for Obsidian7 {
                         phaser_fb,
                         phaser_mix,
                     );
+                    let (trl, _) =
+                        self.tremolo
+                            .process(pl, pl, trem_on, trem_rate, trem_depth, trem_shape);
                     let (cl, _) = self.chorus.process(
-                        pl,
-                        pl,
+                        trl,
+                        trl,
                         chorus_on,
                         chorus_rate,
                         chorus_depth,
@@ -585,9 +609,15 @@ impl Plugin for Obsidian7 {
                     let ((tl, _), duck_db) = self.delay.process(
                         cl, cl, delay_on, delay_ms, delay_fb, delay_mix, delay_duck,
                     );
-                    let (yl, _) =
-                        self.reverb
-                            .process(tl, tl, reverb_on, rev_decay, rev_tone, rev_mix);
+                    let (yl, _) = self.reverb.process_with_shimmer(
+                        tl,
+                        tl,
+                        reverb_on,
+                        rev_decay,
+                        rev_tone,
+                        rev_mix,
+                        rev_shimmer,
+                    );
                     max_delay_duck = max_delay_duck.max(duck_db);
                     ch_out[0] = yl;
                 }
@@ -1170,5 +1200,41 @@ mod tests {
             }
         }
         assert!(diff > 50.0, "Phaser stereo sweep too weak: {diff}");
+    }
+
+    #[test]
+    fn shimmer_reverb_and_tremolo_modulate_cleanly() {
+        let sr = 48_000.0;
+        let mut rev_plain = StudioReverb::new(sr);
+        let mut rev_shim = StudioReverb::new(sr);
+        let mut shim_diff = 0.0_f32;
+        for n in 0..24_000 {
+            let x = if n < 4000 {
+                0.35 * (2.0 * PI * 440.0 * n as f32 / sr).sin()
+            } else {
+                0.0
+            };
+            let (pl, _) = rev_plain.process_with_shimmer(x, x, true, 0.78, 5000.0, 0.40, 0.0);
+            let (sl, sr_o) = rev_shim.process_with_shimmer(x, x, true, 0.78, 5000.0, 0.40, 0.70);
+            assert!(sl.is_finite() && sr_o.is_finite());
+            if n > 4000 {
+                shim_diff += (sl - pl).abs();
+            }
+        }
+        assert!(shim_diff > 10.0, "Shimmer octave tail missing: {shim_diff}");
+
+        // Tremolo optical & hard-chop depth verification
+        let mut trem = StereoTremolo::new(sr);
+        let mut min_env = 10.0_f32;
+        let mut max_env = 0.0_f32;
+        for n in 0..16_000 {
+            let (yl, yr) = trem.process(0.5, 0.5, true, 6.0, 0.90, 0.85);
+            assert!(yl.is_finite() && yr.is_finite());
+            if n > 2000 {
+                min_env = min_env.min(yl.abs());
+                max_env = max_env.max(yl.abs());
+            }
+        }
+        assert!(max_env > min_env * 4.0, "Tremolo modulation too shallow: min={min_env} max={max_env}");
     }
 }

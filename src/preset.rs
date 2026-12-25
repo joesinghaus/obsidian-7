@@ -88,8 +88,9 @@ pub struct ObsidianPreset {
     pub reverb_decay: f32,
     pub reverb_tone_hz: f32,
     pub reverb_mix: f32,
+    pub reverb_shimmer: f32,
 
-    // Intelligent Diatonic Harmonizer & 4-Stage Analog Phaser
+    // Intelligent Diatonic Harmonizer, 4-Stage Analog Phaser & Optical/Chop Tremolo
     pub harm_enabled: bool,
     pub harm_key: i32,
     pub harm_scale: String,
@@ -100,6 +101,10 @@ pub struct ObsidianPreset {
     pub phaser_depth: f32,
     pub phaser_feedback: f32,
     pub phaser_mix: f32,
+    pub trem_enabled: bool,
+    pub trem_rate_hz: f32,
+    pub trem_depth: f32,
+    pub trem_shape: f32,
 
     // Master Output
     pub output_db: f32,
@@ -161,6 +166,7 @@ impl Default for ObsidianPreset {
             reverb_decay: 0.62,
             reverb_tone_hz: 4200.0,
             reverb_mix: 0.24,
+            reverb_shimmer: 0.0,
             harm_enabled: false,
             harm_key: 4,
             harm_scale: "nat_min".to_string(),
@@ -171,6 +177,10 @@ impl Default for ObsidianPreset {
             phaser_depth: 0.65,
             phaser_feedback: 0.45,
             phaser_mix: 0.50,
+            trem_enabled: false,
+            trem_rate_hz: 4.5,
+            trem_depth: 0.70,
+            trem_shape: 0.20,
             output_db: 0.0,
         }
     }
@@ -210,12 +220,16 @@ impl ObsidianPreset {
         self.reverb_decay = self.reverb_decay.clamp(0.20, 0.90);
         self.reverb_tone_hz = self.reverb_tone_hz.clamp(1500.0, 8000.0);
         self.reverb_mix = self.reverb_mix.clamp(0.0, 0.60);
+        self.reverb_shimmer = self.reverb_shimmer.clamp(0.0, 1.0);
         self.harm_key = self.harm_key.clamp(0, 11);
         self.harm_mix = self.harm_mix.clamp(0.0, 1.0);
         self.phaser_rate_hz = self.phaser_rate_hz.clamp(0.10, 5.0);
         self.phaser_depth = self.phaser_depth.clamp(0.0, 1.0);
         self.phaser_feedback = self.phaser_feedback.clamp(0.0, 0.85);
         self.phaser_mix = self.phaser_mix.clamp(0.0, 1.0);
+        self.trem_rate_hz = self.trem_rate_hz.clamp(0.5, 16.0);
+        self.trem_depth = self.trem_depth.clamp(0.0, 1.0);
+        self.trem_shape = self.trem_shape.clamp(0.0, 1.0);
         self.output_db = self.output_db.clamp(-24.0, 12.0);
     }
 
@@ -331,6 +345,7 @@ impl ObsidianPreset {
             reverb_decay: params.reverb_decay.value(),
             reverb_tone_hz: params.reverb_tone_hz.value(),
             reverb_mix: params.reverb_mix.value(),
+            reverb_shimmer: params.reverb_shimmer.value(),
             harm_enabled: params.harm_enabled.value(),
             harm_key: params.harm_key.value(),
             harm_scale,
@@ -341,6 +356,10 @@ impl ObsidianPreset {
             phaser_depth: params.phaser_depth.value(),
             phaser_feedback: params.phaser_feedback.value(),
             phaser_mix: params.phaser_mix.value(),
+            trem_enabled: params.trem_enabled.value(),
+            trem_rate_hz: params.trem_rate_hz.value(),
+            trem_depth: params.trem_depth.value(),
+            trem_shape: params.trem_shape.value(),
             output_db: params.output_db.value(),
         }
     }
@@ -460,6 +479,7 @@ impl ObsidianPreset {
         set_p(setter, &params.reverb_decay, p.reverb_decay);
         set_p(setter, &params.reverb_tone_hz, p.reverb_tone_hz);
         set_p(setter, &params.reverb_mix, p.reverb_mix);
+        set_p(setter, &params.reverb_shimmer, p.reverb_shimmer);
         set_p(setter, &params.harm_enabled, p.harm_enabled);
         set_p(setter, &params.harm_key, p.harm_key);
         set_p(setter, &params.harm_scale, p.harm_scale_param());
@@ -470,6 +490,10 @@ impl ObsidianPreset {
         set_p(setter, &params.phaser_depth, p.phaser_depth);
         set_p(setter, &params.phaser_feedback, p.phaser_feedback);
         set_p(setter, &params.phaser_mix, p.phaser_mix);
+        set_p(setter, &params.trem_enabled, p.trem_enabled);
+        set_p(setter, &params.trem_rate_hz, p.trem_rate_hz);
+        set_p(setter, &params.trem_depth, p.trem_depth);
+        set_p(setter, &params.trem_shape, p.trem_shape);
         set_p(setter, &params.output_db, p.output_db);
     }
 

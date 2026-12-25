@@ -8,7 +8,10 @@
 //!   while existing reflections decay naturally over the next channel!
 
 use crate::dsp::svf::{OnePoleHp, OnePoleLp};
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
+
+const SHIM_BUF_LEN: usize = 4096;
+const SHIM_BUF_MASK: usize = SHIM_BUF_LEN - 1;
 
 #[derive(Debug, Clone)]
 struct Allpass {
@@ -123,6 +126,14 @@ pub struct StudioReverb {
     active_samples: u32,
     last_tone_hz: f32,
     scale: f32,
+
+    // +1 Octave Feedback Shimmer Engine (0% CPU when shimmer == 0.0)
+    shim_buf: Vec<f32>,
+    shim_write: usize,
+    shim_phase: f32,
+    shim_win: f32,
+    shim_hp: OnePoleHp,
+    shim_lp: OnePoleLp,
 }
 
 impl StudioReverb {
@@ -163,6 +174,12 @@ impl StudioReverb {
             active_samples: 0,
             last_tone_hz: 4200.0,
             scale,
+            shim_buf: vec![0.0; SHIM_BUF_LEN],
+            shim_write: 0,
+            shim_phase: 0.0,
+            shim_win: (0.052 * sr).clamp(512.0, 3200.0),
+            shim_hp: OnePoleHp::new(sr as f64, 420.0),
+            shim_lp: OnePoleLp::new(sr as f64, 4800.0),
         }
     }
 
@@ -192,13 +209,26 @@ impl StudioReverb {
         self.lfo_phase = 0.0;
         self.send_mix = 0.0;
         self.active_samples = 0;
+        self.shim_buf.fill(0.0);
+        self.shim_write = 0;
+        self.shim_phase = 0.0;
+        self.shim_hp.reset();
+        self.shim_lp.reset();
     }
 
-    /// Process a stereo pair with true Trails Spillover.
-    ///
-    /// - `decay`: `0.20..=0.92`
-    /// - `tone_hz`: `1500.0..=8000.0` (high-frequency damping)
-    /// - `mix`: `0.0..=0.65`
+    #[inline(always)]
+    fn read_shim(buf: &[f32], pos: f32) -> f32 {
+        let mut p = pos;
+        while p < 0.0 {
+            p += SHIM_BUF_LEN as f32;
+        }
+        let i0 = (p as usize) & SHIM_BUF_MASK;
+        let i1 = (i0 + 1) & SHIM_BUF_MASK;
+        let frac = p - p.floor();
+        buf[i0] + (buf[i1] - buf[i0]) * frac
+    }
+
+    /// Process a stereo pair with true Trails Spillover (shimmer = 0.0).
     #[inline(always)]
     pub fn process(
         &mut self,
@@ -208,6 +238,26 @@ impl StudioReverb {
         decay: f32,
         tone_hz: f32,
         mix: f32,
+    ) -> (f32, f32) {
+        self.process_with_shimmer(in_l, in_r, enabled, decay, tone_hz, mix, 0.0)
+    }
+
+    /// Process a stereo pair with true Trails Spillover and optional `+1 octave` Shimmer halo.
+    ///
+    /// - `decay`: `0.20..=0.92`
+    /// - `tone_hz`: `1500.0..=8000.0` (high-frequency damping)
+    /// - `mix`: `0.0..=0.65`
+    /// - `shimmer`: `0.0..=1.0` (`0.0` = classic Dattorro hall/plate; `0.4..0.8` = angelic octave halo)
+    #[inline(always)]
+    pub fn process_with_shimmer(
+        &mut self,
+        in_l: f32,
+        in_r: f32,
+        enabled: bool,
+        decay: f32,
+        tone_hz: f32,
+        mix: f32,
+        shimmer: f32,
     ) -> (f32, f32) {
         // Click-free 15 ms input send gate -> Trails Spillover!
         let target_send = if enabled { 1.0 } else { 0.0 };
@@ -250,9 +300,35 @@ impl StudioReverb {
         let mod_r = (self.lfo_phase * TAU).cos() * 8.0 * self.scale;
 
         let dec = decay.clamp(0.15, 0.90);
+        let shim_amt = shimmer.clamp(0.0, 1.0);
+
+        // Optional +1 octave silky shimmer feedback loop (zero CPU when shimmer == 0)
+        let (shim_l, shim_r) = if shim_amt > 0.001 {
+            let feed = diff * 0.55 + 0.5 * (self.tank_l + self.tank_r) * dec;
+            self.shim_buf[self.shim_write] = feed;
+
+            // +12 semitones (ratio = 2.0): phasor_inc = (1 - 2) / win = -1 / win
+            self.shim_phase = (self.shim_phase - 1.0 / self.shim_win).rem_euclid(1.0);
+            let p1 = self.shim_phase;
+            let p2 = (p1 + 0.5).rem_euclid(1.0);
+            let w1 = 0.5 - 0.5 * (2.0 * PI * p1).cos();
+            let w2 = 0.5 - 0.5 * (2.0 * PI * p2).cos();
+            let wp = self.shim_write as f32;
+            let raw_oct = Self::read_shim(&self.shim_buf, wp - (p1 * self.shim_win + 4.0)) * w1
+                + Self::read_shim(&self.shim_buf, wp - (p2 * self.shim_win + 4.0)) * w2;
+            self.shim_write = (self.shim_write + 1) & SHIM_BUF_MASK;
+
+            // Silky bandwidth shaping + soft saturation prevents runaway high-decay buildup
+            let shaped = self.shim_lp.process(self.shim_hp.process(raw_oct));
+            let safe = shaped / (1.0 + 0.65 * shaped * shaped).sqrt();
+            let g = shim_amt * 0.48;
+            (safe * g, -safe * g * 0.95)
+        } else {
+            (0.0, 0.0)
+        };
 
         // Left tank branch
-        let mut xl = diff + self.tank_r * dec;
+        let mut xl = diff + self.tank_r * dec + shim_l;
         xl = self.ap_l1.process(xl);
         self.d_l1.push(xl);
         xl = self.d_l1.read_frac(4453.0 * self.scale + mod_l);
@@ -262,7 +338,7 @@ impl StudioReverb {
         self.tank_l = self.d_l2.read_back((3720.0 * self.scale) as usize);
 
         // Right tank branch
-        let mut xr = diff + self.tank_l * dec;
+        let mut xr = diff + self.tank_l * dec + shim_r;
         xr = self.ap_r1.process(xr);
         self.d_r1.push(xr);
         xr = self.d_r1.read_frac(4217.0 * self.scale + mod_r);

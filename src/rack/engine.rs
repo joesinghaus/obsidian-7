@@ -17,6 +17,7 @@ use crate::dsp::mark_eq::MarkGraphicEq;
 use crate::dsp::phaser::StereoPhaser;
 use crate::dsp::reverb::StudioReverb;
 use crate::dsp::sneap_eq::PostCabPolish;
+use crate::dsp::tremolo::StereoTremolo;
 use crate::dsp::wah::InductorWah;
 use crate::rack::state::{RackParams, RackShared};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -42,6 +43,8 @@ pub struct RackDspProcessor {
     iem_harm: DiatonicHarmonizer,
     foh_phaser: StereoPhaser,
     iem_phaser: StereoPhaser,
+    foh_trem: StereoTremolo,
+    iem_trem: StereoTremolo,
     foh_doubler: StereoDoubler,
     iem_doubler: StereoDoubler,
     foh_chorus: StereoChorus,
@@ -99,6 +102,8 @@ impl RackDspProcessor {
             iem_harm: DiatonicHarmonizer::new(sr),
             foh_phaser: StereoPhaser::new(sr),
             iem_phaser: StereoPhaser::new(sr),
+            foh_trem: StereoTremolo::new(sr),
+            iem_trem: StereoTremolo::new(sr),
             foh_doubler: StereoDoubler::new(sr),
             iem_doubler: StereoDoubler::new(sr),
             foh_chorus: StereoChorus::new(sr),
@@ -272,9 +277,17 @@ impl RackDspProcessor {
                 p.phaser_feedback,
                 p.phaser_mix,
             );
+            let (trl, trr) = self.foh_trem.process(
+                phl,
+                phr,
+                p.trem_enabled,
+                p.trem_rate_hz,
+                p.trem_depth,
+                p.trem_shape,
+            );
             let (dl, dr) =
                 self.foh_doubler
-                    .process(phl, phr, p.doubler_enabled, p.doubler_spread_ms);
+                    .process(trl, trr, p.doubler_enabled, p.doubler_spread_ms);
             let (cl, cr) = self.foh_chorus.process(
                 dl,
                 dr,
@@ -293,13 +306,14 @@ impl RackDspProcessor {
                 p.delay_duck,
             );
             max_duck = max_duck.max(duck);
-            let (fl, fr) = self.foh_reverb.process(
+            let (fl, fr) = self.foh_reverb.process_with_shimmer(
                 tl,
                 tr,
                 p.reverb_enabled,
                 p.reverb_decay,
                 p.reverb_tone_hz,
                 p.reverb_mix,
+                p.reverb_shimmer,
             );
 
             let out_f_l = (fl * foh_gain).clamp(-1.0, 1.0);
@@ -334,9 +348,17 @@ impl RackDspProcessor {
                     p.phaser_feedback,
                     p.phaser_mix,
                 );
+                let (itrl, itrr) = self.iem_trem.process(
+                    iphl,
+                    iphr,
+                    p.trem_enabled,
+                    p.trem_rate_hz,
+                    p.trem_depth,
+                    p.trem_shape,
+                );
                 let (idl, idr) =
                     self.iem_doubler
-                        .process(iphl, iphr, p.doubler_enabled, p.doubler_spread_ms);
+                        .process(itrl, itrr, p.doubler_enabled, p.doubler_spread_ms);
                 let (icl, icr) = self.iem_chorus.process(
                     idl,
                     idr,
@@ -354,13 +376,14 @@ impl RackDspProcessor {
                     p.delay_mix,
                     p.delay_duck,
                 );
-                let (il, ir) = self.iem_reverb.process(
+                let (il, ir) = self.iem_reverb.process_with_shimmer(
                     itl,
                     itr,
                     p.reverb_enabled,
                     p.reverb_decay,
                     p.reverb_tone_hz,
                     p.reverb_mix,
+                    p.reverb_shimmer,
                 );
                 let out_i_l = (il * iem_gain).clamp(-1.0, 1.0);
                 let out_i_r = (ir * iem_gain).clamp(-1.0, 1.0);
@@ -799,6 +822,7 @@ fn start_midi_listener(shared: Arc<RackShared>) -> Option<midir::MidiInputConnec
                                 26 => p.iem_room_thump = on,
                                 28 => p.harm_enabled = on,
                                 29 => p.phaser_enabled = on,
+                                30 => p.trem_enabled = on,
                                 _ => changed = false,
                             }
                         }

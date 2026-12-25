@@ -421,6 +421,22 @@
 
       <div class="card">
         <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:#5ce8a8"></span>Optical / Chop Tremolo</div>
+          <div class="pill-row">
+            <button class="pill" onclick="patch({trem_enabled:true,trem_rate_hz:3.8,trem_depth:0.65,trem_shape:0.10})">OPTICAL</button>
+            <button class="pill" onclick="patch({trem_enabled:true,trem_rate_hz:8.5,trem_depth:0.96,trem_shape:0.95})">CHOP</button>
+            <button class="pill" id="btn-trem" onclick="toggleBool('trem_enabled')">OFF</button>
+          </div>
+        </div>
+        <div class="slider-grid">
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">RATE</span><span class="ctrl-val" id="v-trem_rate_hz">4.5 Hz</span></div><input type="range" id="s-trem_rate_hz" min="0.5" max="16" step="0.1" oninput="setNum('trem_rate_hz', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">DEPTH</span><span class="ctrl-val" id="v-trem_depth">70%</span></div><input type="range" id="s-trem_depth" min="0" max="1" step="0.01" oninput="setNum('trem_depth', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">SHAPE (SINE→SQ)</span><span class="ctrl-val" id="v-trem_shape">20%</span></div><input type="range" id="s-trem_shape" min="0" max="1" step="0.01" oninput="setNum('trem_shape', this.value)" /></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
           <div class="card-title"><span class="card-pip" style="background:#b078ff"></span>Live Stereo Doubler</div>
           <button class="pill" id="btn-doubler" onclick="toggleBool('doubler_enabled')">OFF</button>
         </div>
@@ -457,12 +473,13 @@
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#8aa8ff"></span>Dattorro Studio Reverb (Trails)</div>
+          <div class="card-title"><span class="card-pip" style="background:#8aa8ff"></span>Dattorro Studio + Shimmer Reverb</div>
           <button class="pill" id="btn-reverb" onclick="toggleBool('reverb_enabled')">OFF</button>
         </div>
         <div class="slider-grid">
           <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">DECAY</span><span class="ctrl-val" id="v-reverb_decay">62%</span></div><input type="range" id="s-reverb_decay" min="0.2" max="0.9" step="0.01" oninput="setNum('reverb_decay', this.value)" /></div>
           <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">TONE</span><span class="ctrl-val" id="v-reverb_tone_hz">4200 Hz</span></div><input type="range" id="s-reverb_tone_hz" min="1500" max="8000" step="100" oninput="setNum('reverb_tone_hz', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">SHIMMER (+OCT)</span><span class="ctrl-val" id="v-reverb_shimmer">0%</span></div><input type="range" id="s-reverb_shimmer" min="0" max="1" step="0.01" oninput="setNum('reverb_shimmer', this.value)" /></div>
           <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">MIX</span><span class="ctrl-val" id="v-reverb_mix">24%</span></div><input type="range" id="s-reverb_mix" min="0" max="0.6" step="0.01" oninput="setNum('reverb_mix', this.value)" /></div>
         </div>
       </div>
@@ -711,6 +728,11 @@
       setSlider('phaser_feedback', p.phaser_feedback ?? 0.45, Math.round((p.phaser_feedback ?? 0.45) * 100) + '%');
       setSlider('phaser_mix', p.phaser_mix ?? 0.50, Math.round((p.phaser_mix ?? 0.50) * 100) + '%');
 
+      setFxBtn('btn-trem', p.trem_enabled, 'ok-on');
+      setSlider('trem_rate_hz', p.trem_rate_hz ?? 4.5, (p.trem_rate_hz ?? 4.5).toFixed(1) + ' Hz');
+      setSlider('trem_depth', p.trem_depth ?? 0.70, Math.round((p.trem_depth ?? 0.70) * 100) + '%');
+      setSlider('trem_shape', p.trem_shape ?? 0.20, Math.round((p.trem_shape ?? 0.20) * 100) + '%');
+
       // Stereo FX
       setFxBtn('btn-doubler', p.doubler_enabled, 'fx-on');
       setSlider('doubler_spread_ms', p.doubler_spread_ms, p.doubler_spread_ms.toFixed(1) + ' ms');
@@ -726,6 +748,7 @@
       setFxBtn('btn-reverb', p.reverb_enabled, 'fx-on');
       setSlider('reverb_decay', p.reverb_decay, Math.round(p.reverb_decay * 100) + '%');
       setSlider('reverb_tone_hz', p.reverb_tone_hz, Math.round(p.reverb_tone_hz) + ' Hz');
+      setSlider('reverb_shimmer', p.reverb_shimmer ?? 0.0, Math.round((p.reverb_shimmer ?? 0.0) * 100) + '%');
       setSlider('reverb_mix', p.reverb_mix, Math.round(p.reverb_mix * 100) + '%');
 
       // 4-Out FOH / IEM Routing
