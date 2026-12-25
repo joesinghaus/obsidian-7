@@ -17,24 +17,24 @@ Turn a **Raspberry Pi 5** + **MOTU M4** + **ART T8** into an instant-boot, zero-
 
 ---
 
-## 2. Copy Repo & Run Turnkey Installer
+## 2. First-Time Install & One-Command Updates
 
-From your Mac:
+### First-Time Setup (Day 1)
+From your Mac, copy the repo and run the turnkey installer once:
 
 ```bash
 rsync -av --exclude target --exclude .git \
   /Users/jakobo/.gemini/antigravity/scratch/obsidian-7/ \
   jakobo@obsidian-rack.local:~/obsidian-7/
+
+ssh jakobo@obsidian-rack.local "cd ~/obsidian-7 && chmod +x deploy/pi5/*.sh && ./deploy/pi5/install.sh"
 ```
 
-Then SSH into the Pi 5 and run the installer:
-
+### Every Future Update (One Command from Your Mac)
 ```bash
-ssh jakobo@obsidian-rack.local
-cd ~/obsidian-7
-chmod +x deploy/pi5/install.sh deploy/pi5/setup_hotspot.sh
-./deploy/pi5/install.sh
+./deploy/pi5/deploy_from_mac.sh jakobo@obsidian-rack.local
 ```
+Syncs the latest code, checks that Read-Only Gig Mode isn't active, compiles natively for Pi 5 (`-C target-cpu=native`), installs `/usr/local/bin/obsidian-rack`, restarts `obsidian-rack.service`, and prints the live MOTU M4 + MIDI status.
 
 What `install.sh` configures automatically:
 - Compiles `obsidian-rack` with Cortex-A76 native SIMD optimizations (`-C target-cpu=native`)
@@ -46,29 +46,40 @@ What `install.sh` configures automatically:
 
 ---
 
-## 3. Enable the RF-Safe 5 GHz UNII-1 Hotspot (Shure GLX-D+ Safe)
+## 3. Enable RF-Safe 5 GHz Hotspot & Zero-RF Wired Fallback
 
-Once installation finishes, lock the Pi's hotspot to **5 GHz Channel 36 (5.18 GHz) at 4 dBm** (strictly outside Shure GLX-D+'s `2.4 GHz` and `5.8 GHz` hopping bands):
+Once installation finishes, run both network scripts on the Pi 5:
 
 ```bash
+# 1. Lock Wi-Fi hotspot strictly to 5 GHz UNII-1 Ch 36 (5.18 GHz) @ 4 dBm (Shure GLX-D+ safe)
 sudo ~/obsidian-7/deploy/pi5/setup_hotspot.sh
+
+# 2. Configure zero-RF direct Ethernet fallback (10.77.1.1 / obsidian-rack.local)
+sudo ~/obsidian-7/deploy/pi5/setup_wired_fallback.sh
 ```
 
-- **SSID:** `Obsidian7-Rack` (override with `OBSIDIAN_SSID=...`)
-- **Password:** `obsidian7live` (override with `OBSIDIAN_PASS=...`)
-- **PWA URL:** `http://10.77.0.1` or `http://obsidian-rack.local`
+- **Hotspot SSID:** `Obsidian7-Rack` (override with `OBSIDIAN_SSID=...`) / **Pass:** `obsidian7live`
+- **Soundcheck Wi-Fi PWA URL:** `http://10.77.0.1` or `http://obsidian-rack.local`
+- **Zero-RF Wired Fallback URL (even during Show Mode):** `http://10.77.1.1` or `http://obsidian-rack.local` (plug your phone/Mac directly into the Pi 5 Ethernet port—no router needed)
 - On Android Chrome: open the URL → tap `⋮` → **Add to Home screen**.
 
 ---
 
-## 4. Gig Workflow & Power-Cut Safety
+## 4. Gig Workflow & Power-Cut-Safe Read-Only Mode
 
 - **Soundcheck:** Connect Android to `Obsidian7-Rack`, set MOTU M4 input gain to hit the `-12 to -6 dBFS` green sweet spot, balance FOH (`Mix Cut`) vs IEM (`Room Thump`) trims, and verify your setlist on the **STAGE** tab.
-- **Showtime:** Tap **RADIO SILENCE** on `I/O & RIG`. The Pi disables its Wi-Fi radio (`rfkill block wifi`) for zero RF noise; audio, FCB1010 MIDI, and wired Ethernet (`obsidian-rack.local`) keep running uninterrupted. Power-cycling the rack re-enables Wi-Fi for the next soundcheck.
-- **Power-Cut-Safe SD Card (Recommended once dialed in):**
-  - Keep `/var/lib/obsidian-7` writable (small atomic `.tmp` + `rename` writes only when you save a preset/setlist).
-  - Run `sudo raspi-config` → **Performance Options → Overlay File System → Enable** (read-only root OS) *or* mount `/` with `commit=1` + keep `ext4` journaling enabled. With OverlayFS enabled on root, yanking the rack power cord after a show can **never** corrupt the OS.
-  - *(Note: if you enable OverlayFS on `/`, remember `/var/lib/obsidian-7` is also under `/` unless placed on a separate small writable partition—or simply disable OverlayFS when updating firmware/presets and re-enable before a tour!)*
+- **Showtime:** Tap **RADIO SILENCE** on `I/O & RIG`. The Pi disables its Wi-Fi radio (`rfkill block wifi`) for zero RF noise; audio, FCB1010 MIDI, and wired Ethernet (`http://10.77.1.1`) keep running uninterrupted. Power-cycling the rack re-enables Wi-Fi for the next soundcheck.
+- **Power-Cut-Safe SD Card (One-Command Toggle):**
+  ```bash
+  # Lock SD card read-only before a gig (yanking rack power can never corrupt the Pi):
+  sudo ~/obsidian-7/deploy/pi5/toggle_readonly.sh enable && sudo reboot
+
+  # Unlock back to writable when editing setlists or pushing updates from your Mac:
+  sudo ~/obsidian-7/deploy/pi5/toggle_readonly.sh disable && sudo reboot
+
+  # Check current state anytime:
+  ~/obsidian-7/deploy/pi5/toggle_readonly.sh status
+  ```
 
 ---
 
