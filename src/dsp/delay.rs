@@ -10,6 +10,53 @@
 
 use crate::dsp::svf::{OnePoleHp, OnePoleLp};
 
+/// Tempo-synced delay subdivision modes (works with DAW transport BPM or live Song/Tap Tempo).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DelaySubdivision {
+    Free,
+    Quarter,
+    DottedEighth,
+    Eighth,
+    QuarterTriplet,
+}
+
+impl DelaySubdivision {
+    pub fn from_str_id(s: &str) -> Self {
+        match s {
+            "1/4" | "quarter" => Self::Quarter,
+            "1/8d" | "dotted_eighth" => Self::DottedEighth,
+            "1/8" | "eighth" => Self::Eighth,
+            "1/4t" | "quarter_triplet" => Self::QuarterTriplet,
+            _ => Self::Free,
+        }
+    }
+
+    pub fn as_str_id(self) -> &'static str {
+        match self {
+            Self::Free => "free",
+            Self::Quarter => "1/4",
+            Self::DottedEighth => "1/8d",
+            Self::Eighth => "1/8",
+            Self::QuarterTriplet => "1/4t",
+        }
+    }
+
+    /// Compute the effective delay time in milliseconds for the given BPM.
+    #[inline]
+    pub fn delay_ms(self, bpm: f32, free_ms: f32) -> f32 {
+        let b = bpm.clamp(40.0, 260.0);
+        let beat_ms = 60_000.0 / b;
+        let ms = match self {
+            Self::Free => free_ms,
+            Self::Quarter => beat_ms,
+            Self::DottedEighth => beat_ms * 0.75,
+            Self::Eighth => beat_ms * 0.5,
+            Self::QuarterTriplet => beat_ms * (2.0 / 3.0),
+        };
+        ms.clamp(60.0, 950.0)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DuckingStereoDelay {
     sample_rate: f32,

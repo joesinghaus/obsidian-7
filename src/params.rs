@@ -2,6 +2,7 @@
 
 use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
 use crate::dsp::cab::BuiltinCab;
+use crate::dsp::delay::DelaySubdivision;
 use crate::dsp::harmonizer::{HarmInterval, HarmScale};
 use nice_plug::prelude::*;
 use nice_plug_egui::EguiEditorState;
@@ -182,6 +183,37 @@ impl From<HarmIntervalParam> for HarmInterval {
     }
 }
 
+#[derive(Enum, PartialEq, Eq, Clone, Copy, Debug)]
+pub enum DelaySyncParam {
+    #[id = "free"]
+    #[name = "Free (ms)"]
+    Free,
+    #[id = "quarter"]
+    #[name = "1/4"]
+    Quarter,
+    #[id = "dotted_eighth"]
+    #[name = "1/8D"]
+    DottedEighth,
+    #[id = "eighth"]
+    #[name = "1/8"]
+    Eighth,
+    #[id = "quarter_triplet"]
+    #[name = "1/4T"]
+    QuarterTriplet,
+}
+
+impl From<DelaySyncParam> for DelaySubdivision {
+    fn from(v: DelaySyncParam) -> Self {
+        match v {
+            DelaySyncParam::Free => DelaySubdivision::Free,
+            DelaySyncParam::Quarter => DelaySubdivision::Quarter,
+            DelaySyncParam::DottedEighth => DelaySubdivision::DottedEighth,
+            DelaySyncParam::Eighth => DelaySubdivision::Eighth,
+            DelaySyncParam::QuarterTriplet => DelaySubdivision::QuarterTriplet,
+        }
+    }
+}
+
 pub const KEY_NAMES: [&str; 12] = [
     "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B",
 ];
@@ -212,6 +244,7 @@ pub struct SharedTelemetry {
     /// Pending FCB1010 stompbox CC updates (`[boost, geq, doubler, chorus, delay, reverb, room_thump, harm, phaser, trem]`).
     pub pending_midi_fx: [AtomicI32; 10],
     pub sample_rate: AtomicF32,
+    pub host_bpm: AtomicF32,
     /// GUI-only display metadata (never locked on the audio thread).
     pub active_ir_label: Mutex<String>,
     pub ir_status_msg: Mutex<String>,
@@ -243,6 +276,7 @@ impl Default for SharedTelemetry {
                 AtomicI32::new(-1),
             ],
             sample_rate: AtomicF32::new(48_000.0),
+            host_bpm: AtomicF32::new(120.0),
             active_ir_label: Mutex::new(BuiltinCab::ObsidianV30.name().to_string()),
             ir_status_msg: Mutex::new("Built-in studio cab active".to_string()),
         }
@@ -393,6 +427,9 @@ pub struct ObsidianParams {
 
     #[id = "delay_on"]
     pub delay_enabled: BoolParam,
+
+    #[id = "delay_sync"]
+    pub delay_sync: EnumParam<DelaySyncParam>,
 
     #[id = "delay_ms"]
     pub delay_time_ms: FloatParam,
@@ -715,6 +752,8 @@ impl Default for ObsidianParams {
             .with_string_to_value(formatters::s2v_f32_percentage()),
 
             delay_enabled: BoolParam::new("Stereo Delay", false),
+
+            delay_sync: EnumParam::new("Delay Sync", DelaySyncParam::Free),
 
             delay_time_ms: FloatParam::new(
                 "Delay Time",

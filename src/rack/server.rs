@@ -2,6 +2,7 @@
 //! and handling real-time parameter updates, presets, and `.wav` cab IR uploads.
 
 use crate::dsp::cab::BuiltinCab;
+use crate::rack::setlist::SetlistState;
 use crate::rack::state::{RackParams, RackShared, ServerEvent};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Multipart, State};
@@ -68,6 +69,37 @@ enum ClientCommand {
     LoadPreset { name: String },
     DeletePreset { name: String },
     ResetPeakHold,
+    // Song Mode, Setlist & Live Tap Tempo
+    SelectSongScene { song_idx: usize, scene_idx: usize },
+    StepSong { delta: isize },
+    TapTempo,
+    SetSongMode {
+        enabled: Option<bool>,
+        midi_pc_mode: Option<String>,
+    },
+    CaptureScene {
+        song_idx: usize,
+        scene_idx: usize,
+        name: Option<String>,
+    },
+    AddSong {
+        name: String,
+        bpm: f32,
+        harm_key: i32,
+        harm_scale: String,
+        drop_semitones: i32,
+    },
+    UpdateSongMeta {
+        song_idx: usize,
+        name: String,
+        bpm: f32,
+        harm_key: i32,
+        harm_scale: String,
+        drop_semitones: i32,
+        scene_names: Option<[String; 4]>,
+    },
+    MoveSong { from_idx: usize, to_idx: usize },
+    DeleteSong { song_idx: usize },
 }
 
 pub fn build_router(shared: Arc<RackShared>) -> Router {
@@ -79,6 +111,8 @@ pub fn build_router(shared: Arc<RackShared>) -> Router {
         .route("/api/state", get(api_get_state))
         .route("/api/preset/export", get(api_export_preset))
         .route("/api/preset/import", post(api_import_preset))
+        .route("/api/setlist/export", get(api_export_setlist))
+        .route("/api/setlist/import", post(api_import_setlist))
         .route("/api/ir", post(api_upload_ir))
         .route("/api/radio/status", get(api_radio_status))
         .route("/api/radio/silence", post(api_radio_silence))
@@ -115,10 +149,12 @@ async fn api_get_state(State(shared): State<Arc<RackShared>>) -> impl IntoRespon
         .read()
         .map(|m| m.keys().cloned().collect())
         .unwrap_or_default();
+    let setlist = shared.setlist.read().map(|s| s.clone()).unwrap_or_default();
     let telemetry = shared.telemetry_snapshot();
     Json(serde_json::json!({
         "params": params,
         "presets": presets,
+        "setlist": setlist,
         "telemetry": telemetry,
     }))
 }
@@ -254,6 +290,71 @@ async fn api_import_preset(
     )
 }
 
+async fn api_export_setlist(State(shared): State<Arc<RackShared>>) -> Response {
+    let sl = shared.setlist.read().map(|s| s.clone()).unwrap_or_default();
+    let json = serde_json::to_string_pretty(&sl).unwrap_or_else(|_| "{}".to_string());
+    (
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"Obsidian7_Setlist.json\"",
+            ),
+        ],
+        json,
+    )
+        .into_response()
+}
+
+async fn api_import_setlist(
+    State(shared): State<Arc<RackShared>>,
+    mut multipart: Multipart,
+) -> impl IntoResponse {
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if let Ok(bytes) = field.bytes().await {
+            let txt = match std::str::from_utf8(&bytes) {
+                Ok(s) => s,
+                Err(_) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "ok": false, "error": "Setlist file is not valid UTF-8" })),
+                    );
+                }
+            };
+            match serde_json::from_str::<SetlistState>(txt) {
+                Ok(sl) => {
+                    let count = sl.songs.len();
+                    match shared.replace_setlist(sl) {
+                        Ok(()) => {
+                            shared.broadcast_notice("ok", format!("Imported setlist ({count} songs)"));
+                            return (
+                                StatusCode::OK,
+                                Json(serde_json::json!({ "ok": true, "songs": count })),
+                            );
+                        }
+                        Err(e) => {
+                            return (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                Json(serde_json::json!({ "ok": false, "error": e })),
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "ok": false, "error": format!("Invalid setlist JSON: {e}") })),
+                    );
+                }
+            }
+        }
+    }
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "ok": false, "error": "No setlist .json file received" })),
+    )
+}
+
 async fn api_upload_ir(
     State(shared): State<Arc<RackShared>>,
     mut multipart: Multipart,
@@ -375,9 +476,11 @@ async fn handle_ws(mut socket: WebSocket, shared: Arc<RackShared>) {
         .read()
         .map(|m| m.keys().cloned().collect())
         .unwrap_or_default();
+    let init_setlist = shared.setlist.read().map(|s| s.clone()).unwrap_or_default();
     if let Ok(txt) = serde_json::to_string(&ServerEvent::State {
         params: init_params,
         presets: init_presets,
+        setlist: init_setlist,
     }) {
         if socket.send(Message::Text(txt.into())).await.is_err() {
             return;
@@ -491,5 +594,80 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
                 .in_peak_hold
                 .store(0.0, std::sync::atomic::Ordering::Relaxed);
         }
+        ClientCommand::SelectSongScene { song_idx, scene_idx } => {
+            let same_song = shared
+                .setlist
+                .read()
+                .map(|sl| sl.active_song_idx == song_idx)
+                .unwrap_or(false);
+            match shared.recall_song_scene(song_idx, scene_idx, same_song) {
+                Ok((song, scene)) => {
+                    shared.broadcast_notice("ok", format!("{song} → {scene}"));
+                }
+                Err(e) => shared.broadcast_notice("err", e),
+            }
+        }
+        ClientCommand::StepSong { delta } => match shared.step_song(delta) {
+            Ok((song, scene)) => shared.broadcast_notice("ok", format!("{song} → {scene}")),
+            Err(e) => shared.broadcast_notice("err", e),
+        },
+        ClientCommand::TapTempo => {
+            if let Some(bpm) = shared.trigger_tap_tempo() {
+                shared.broadcast_notice("ok", format!("Tap Tempo: {bpm:.1} BPM"));
+            }
+        }
+        ClientCommand::SetSongMode {
+            enabled,
+            midi_pc_mode,
+        } => {
+            shared.set_song_mode(enabled, midi_pc_mode);
+        }
+        ClientCommand::CaptureScene {
+            song_idx,
+            scene_idx,
+            name,
+        } => match shared.capture_current_to_scene(song_idx, scene_idx, name) {
+            Ok(lbl) => shared.broadcast_notice("ok", format!("Saved tone to {lbl}")),
+            Err(e) => shared.broadcast_notice("err", e),
+        },
+        ClientCommand::AddSong {
+            name,
+            bpm,
+            harm_key,
+            harm_scale,
+            drop_semitones,
+        } => match shared.add_song(name.clone(), bpm, harm_key, harm_scale, drop_semitones) {
+            Ok(idx) => shared.broadcast_notice("ok", format!("Added Song {:02}: {name}", idx + 1)),
+            Err(e) => shared.broadcast_notice("err", e),
+        },
+        ClientCommand::UpdateSongMeta {
+            song_idx,
+            name,
+            bpm,
+            harm_key,
+            harm_scale,
+            drop_semitones,
+            scene_names,
+        } => match shared.update_song_meta(
+            song_idx,
+            name,
+            bpm,
+            harm_key,
+            harm_scale,
+            drop_semitones,
+            scene_names,
+        ) {
+            Ok(()) => shared.broadcast_notice("ok", "Updated song settings"),
+            Err(e) => shared.broadcast_notice("err", e),
+        },
+        ClientCommand::MoveSong { from_idx, to_idx } => {
+            if let Err(e) = shared.move_song(from_idx, to_idx) {
+                shared.broadcast_notice("err", e);
+            }
+        }
+        ClientCommand::DeleteSong { song_idx } => match shared.delete_song(song_idx) {
+            Ok(()) => shared.broadcast_notice("ok", "Removed song from setlist"),
+            Err(e) => shared.broadcast_notice("err", e),
+        },
     }
 }

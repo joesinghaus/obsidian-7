@@ -175,15 +175,106 @@
     .tabbar {
       position: fixed; bottom: 0; left: 0; right: 0; z-index: 30;
       background: #12151c; border-top: 1px solid var(--border);
-      display: grid; grid-template-columns: repeat(4, 1fr);
+      display: grid; grid-template-columns: repeat(5, 1fr);
       padding-bottom: env(safe-area-inset-bottom, 0px);
     }
     .tab-btn {
-      padding: 11px 4px 12px; border: none; background: transparent;
-      color: var(--muted); font-size: 11px; font-weight: 800; letter-spacing: 0.05em;
+      padding: 11px 2px 12px; border: none; background: transparent;
+      color: var(--muted); font-size: 10.5px; font-weight: 800; letter-spacing: 0.04em;
       cursor: pointer; border-top: 2px solid transparent;
     }
     .tab-btn.active { color: var(--text); border-top-color: var(--accent); background: rgba(255,255,255,0.03); }
+
+    /* STAGE / SONG MODE */
+    .stage-hero {
+      background: linear-gradient(145deg, #191e29 0%, #11151d 100%);
+      border: 1px solid #30394e; border-radius: 12px; padding: 14px;
+    }
+    .stage-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+    .stage-nav { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .stage-step-btn {
+      width: 48px; height: 48px; border-radius: 10px; border: 1px solid var(--border);
+      background: #10131a; color: var(--text); font-size: 18px; font-weight: 900;
+      cursor: pointer; flex-shrink: 0;
+    }
+    .stage-step-btn:active { background: #262e42; }
+    .stage-song-mid { flex: 1; min-width: 0; text-align: center; }
+    .stage-num {
+      display: inline-block; font-family: ui-monospace, monospace; font-size: 12px;
+      font-weight: 900; color: var(--accent); letter-spacing: 0.08em; margin-bottom: 2px;
+    }
+    .stage-title {
+      font-size: 22px; font-weight: 900; letter-spacing: 0.02em; color: #ffffff;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .stage-meta {
+      margin-top: 4px; font-size: 12px; font-weight: 700; color: #9fb0cc;
+      font-family: ui-monospace, monospace;
+    }
+    .scene-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+    .scene-pad {
+      position: relative; text-align: left; padding: 12px 12px 10px 14px;
+      border-radius: 10px; border: 1px solid #2b3244; background: #10131b;
+      color: var(--text); cursor: pointer; min-height: 74px; overflow: hidden;
+      transition: transform 0.06s, border-color 0.12s, background 0.12s;
+    }
+    .scene-pad:active { transform: scale(0.98); }
+    .scene-pad .sc-strip {
+      position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: var(--ch-rh);
+    }
+    .scene-pad.active {
+      background: #1b2232; border-color: #ffffff; box-shadow: 0 0 0 1px rgba(255,255,255,0.25), 0 4px 14px rgba(0,0,0,0.45);
+    }
+    .sc-head { display: flex; justify-content: space-between; align-items: center; font-size: 10px; font-weight: 800; color: var(--muted); }
+    .sc-name { font-size: 15px; font-weight: 900; margin-top: 4px; color: #f8fafc; letter-spacing: 0.02em; }
+    .sc-sub { font-size: 10px; color: #94a3b8; margin-top: 3px; font-family: ui-monospace, monospace; }
+
+    .tap-row { display: grid; grid-template-columns: 1.25fr 1fr; gap: 8px; align-items: stretch; }
+    .tap-btn {
+      padding: 12px 10px; border-radius: 9px; border: 1px solid #3c4d69;
+      background: #162235; color: #e0f2fe; font-size: 14px; font-weight: 900;
+      letter-spacing: 0.06em; cursor: pointer; text-align: center;
+    }
+    .tap-btn:active { background: #38bdf8; color: #0f1116; }
+    .bpm-box {
+      display: flex; align-items: center; justify-content: space-between; gap: 4px;
+      background: var(--card2); border: 1px solid var(--border); border-radius: 9px; padding: 6px 8px;
+    }
+    .bpm-nudge {
+      width: 30px; height: 32px; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--card); color: var(--text); font-size: 16px; font-weight: 900; cursor: pointer;
+    }
+    .bpm-readout { text-align: center; }
+    .bpm-big { font-size: 17px; font-weight: 900; font-family: ui-monospace, monospace; color: var(--fx); line-height: 1.1; }
+    .bpm-ms { font-size: 10px; color: var(--muted); font-family: ui-monospace, monospace; }
+
+    .song-row {
+      display: flex; align-items: center; gap: 8px; padding: 9px 10px;
+      border-radius: 8px; background: var(--card2); border: 1px solid #242a38;
+      margin-top: 6px;
+    }
+    .song-row.active { border-color: var(--accent); background: #191d29; }
+    .song-badge {
+      width: 34px; height: 34px; border-radius: 7px; background: #0c0e14; border: 1px solid #2e364a;
+      display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+      font-family: ui-monospace, monospace; font-size: 14px; font-weight: 900; color: var(--accent);
+    }
+    .song-info { flex: 1; min-width: 0; cursor: pointer; }
+    .song-info-title { font-size: 13.5px; font-weight: 800; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .song-info-sub { font-size: 10.5px; color: var(--muted); font-family: ui-monospace, monospace; margin-top: 2px; }
+    .song-acts { display: flex; gap: 4px; flex-shrink: 0; }
+    .mini-ic {
+      padding: 5px 7px; border-radius: 5px; border: 1px solid var(--border);
+      background: var(--card); color: var(--muted); font-size: 11px; font-weight: 800; cursor: pointer;
+    }
+    .editor-box {
+      margin-top: 10px; padding: 10px; border-radius: 8px; background: #0e1118;
+      border: 1px solid #334155; display: none; flex-direction: column; gap: 8px;
+    }
+    .editor-box.open { display: flex; }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .form-lbl { font-size: 10px; font-weight: 800; color: var(--muted); margin-bottom: 3px; display: block; }
+    select.text-in { width: 100%; }
   </style>
 </head>
 <body>
@@ -212,8 +303,133 @@
       </div>
     </div>
 
+    <!-- TAB 0: STAGE / SONG MODE & SETLIST -->
+    <section class="page active" id="page-stage">
+      <div class="stage-hero">
+        <div class="stage-top">
+          <div class="pill-row">
+            <button class="pill ok-on" id="btn-song-mode" onclick="toggleSongMode()">SONG MODE ON</button>
+            <button class="pill" id="btn-midi-mode" onclick="toggleMidiPcMode()">FCB BANK×4</button>
+          </div>
+          <button class="pill fx-on" onclick="printCheatSheet()">PRINT CHEAT SHEET</button>
+        </div>
+
+        <div class="stage-nav">
+          <button class="stage-step-btn" onclick="send({cmd:'step_song',delta:-1})" title="Prev Song (CC 31)">◀</button>
+          <div class="stage-song-mid">
+            <div class="stage-num" id="st-song-num">SONG 01 / 03 • PC 0–3</div>
+            <div class="stage-title" id="st-song-name">Destruction</div>
+            <div class="stage-meta" id="st-song-meta">142 BPM • D Nat Min • Std</div>
+          </div>
+          <button class="stage-step-btn" onclick="send({cmd:'step_song',delta:1})" title="Next Song (CC 32)">▶</button>
+        </div>
+
+        <div class="scene-grid" id="stage-scenes"></div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;">
+          <span id="st-next-song" style="font-size:11px;color:var(--muted);font-family:ui-monospace,monospace;">NEXT: --</span>
+          <button class="pill warn-on" onclick="captureActiveScene()">SAVE TONE → ACTIVE SCENE</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:var(--fx)"></span>Live Tap Tempo &amp; Delay Sync</div>
+          <div class="pill-row">
+            <button class="pill" data-ds="free" onclick="patch({delay_sync:'free'})">FREE</button>
+            <button class="pill" data-ds="1/4" onclick="patch({delay_sync:'1/4'})">1/4</button>
+            <button class="pill" data-ds="1/8d" onclick="patch({delay_sync:'1/8d'})">1/8D</button>
+            <button class="pill" data-ds="1/8" onclick="patch({delay_sync:'1/8'})">1/8</button>
+            <button class="pill" data-ds="1/4t" onclick="patch({delay_sync:'1/4t'})">1/4T</button>
+          </div>
+        </div>
+        <div class="tap-row">
+          <button class="tap-btn" onclick="tapTempo()">TAP TEMPO <span style="font-size:10px;opacity:0.75;">(CC 64)</span></button>
+          <div class="bpm-box">
+            <button class="bpm-nudge" onclick="nudgeBpm(-1)">−</button>
+            <div class="bpm-readout">
+              <div class="bpm-big" id="st-bpm-val">120.0</div>
+              <div class="bpm-ms" id="st-dly-ms">380 ms</div>
+            </div>
+            <button class="bpm-nudge" onclick="nudgeBpm(1)">+</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip"></span>Setlist (Number ↔ Song Map)</div>
+          <div class="pill-row">
+            <button class="pill ok-on" onclick="openSongEditor(-1)">+ SONG</button>
+            <button class="pill" onclick="exportSetlistJson()">EXPORT</button>
+            <label class="pill" style="cursor:pointer;">IMPORT<input type="file" accept=".json,application/json" style="display:none;" onchange="importSetlistJson(this)" /></label>
+          </div>
+        </div>
+
+        <div class="editor-box" id="song-editor">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong id="ed-title" style="font-size:12px;letter-spacing:0.04em;color:#e2e8f0;">EDIT SONG</strong>
+            <button class="mini-ic" onclick="closeSongEditor()">✕</button>
+          </div>
+          <div>
+            <label class="form-lbl">SONG TITLE</label>
+            <input class="text-in" id="ed-name" style="width:100%;" placeholder="e.g. Destruction" />
+          </div>
+          <div class="form-grid">
+            <div>
+              <label class="form-lbl">TEMPO (BPM)</label>
+              <input class="text-in" id="ed-bpm" type="number" min="40" max="260" step="1" style="width:100%;" />
+            </div>
+            <div>
+              <label class="form-lbl">DROP TUNING (ST)</label>
+              <select class="text-in" id="ed-drop">
+                <option value="0">0 (Standard)</option>
+                <option value="-1">-1 st</option>
+                <option value="-2">-2 (Drop A / Whole)</option>
+                <option value="-3">-3 st</option>
+                <option value="-4">-4 st</option>
+                <option value="-5">-5 st</option>
+              </select>
+            </div>
+            <div>
+              <label class="form-lbl">HARMONIZER KEY</label>
+              <select class="text-in" id="ed-key">
+                <option value="0">C</option><option value="1">C#</option><option value="2">D</option>
+                <option value="3">Eb</option><option value="4">E</option><option value="5">F</option>
+                <option value="6">F#</option><option value="7">G</option><option value="8">Ab</option>
+                <option value="9">A</option><option value="10">Bb</option><option value="11">B</option>
+              </select>
+            </div>
+            <div>
+              <label class="form-lbl">HARMONIZER SCALE</label>
+              <select class="text-in" id="ed-scale">
+                <option value="nat_min">Natural Minor</option>
+                <option value="harm_min">Harmonic Minor</option>
+                <option value="phrygian">Phrygian</option>
+                <option value="phryg_dom">Phrygian Dom</option>
+                <option value="dorian">Dorian</option>
+                <option value="major">Major</option>
+              </select>
+            </div>
+          </div>
+          <div id="ed-scenes-wrap" class="form-grid">
+            <div><label class="form-lbl">SCENE 1 NAME</label><input class="text-in" id="ed-sc0" style="width:100%;" /></div>
+            <div><label class="form-lbl">SCENE 2 NAME</label><input class="text-in" id="ed-sc1" style="width:100%;" /></div>
+            <div><label class="form-lbl">SCENE 3 NAME</label><input class="text-in" id="ed-sc2" style="width:100%;" /></div>
+            <div><label class="form-lbl">SCENE 4 NAME</label><input class="text-in" id="ed-sc3" style="width:100%;" /></div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:2px;">
+            <button class="pill" onclick="closeSongEditor()">CANCEL</button>
+            <button class="pill ok-on" onclick="submitSongEditor()">SAVE SONG</button>
+          </div>
+        </div>
+
+        <div id="setlist-list"></div>
+      </div>
+    </section>
+
     <!-- TAB 1: AMP & DUAL POWER -->
-    <section class="page active" id="page-amp">
+    <section class="page" id="page-amp">
       <div class="card">
         <div class="card-hd">
           <div class="card-title"><span class="card-pip"></span>Input &amp; Preamp</div>
@@ -461,10 +677,21 @@
       <div class="card">
         <div class="card-hd">
           <div class="card-title"><span class="card-pip" style="background:var(--fx)"></span>Ducking Tape Delay (Trails)</div>
-          <button class="pill" id="btn-delay" onclick="toggleBool('delay_enabled')">OFF</button>
+          <div class="pill-row">
+            <button class="pill" onclick="tapTempo()">TAP</button>
+            <button class="pill" id="btn-delay" onclick="toggleBool('delay_enabled')">OFF</button>
+          </div>
+        </div>
+        <div class="pill-row" style="margin-bottom:10px;">
+          <button class="pill" data-ds="free" onclick="patch({delay_sync:'free'})">FREE</button>
+          <button class="pill" data-ds="1/4" onclick="patch({delay_sync:'1/4'})">1/4</button>
+          <button class="pill" data-ds="1/8d" onclick="patch({delay_sync:'1/8d'})">1/8D</button>
+          <button class="pill" data-ds="1/8" onclick="patch({delay_sync:'1/8'})">1/8</button>
+          <button class="pill" data-ds="1/4t" onclick="patch({delay_sync:'1/4t'})">1/4T</button>
+          <span id="fx-dly-eff" style="margin-left:auto;font-family:ui-monospace,monospace;font-size:11px;color:var(--fx);align-self:center;">380 ms</span>
         </div>
         <div class="slider-grid">
-          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">TIME</span><span class="ctrl-val" id="v-delay_time_ms">380 ms</span></div><input type="range" id="s-delay_time_ms" min="80" max="900" step="5" oninput="setNum('delay_time_ms', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">FREE TIME</span><span class="ctrl-val" id="v-delay_time_ms">380 ms</span></div><input type="range" id="s-delay_time_ms" min="80" max="900" step="5" oninput="setNum('delay_time_ms', this.value)" /></div>
           <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">FEEDBACK</span><span class="ctrl-val" id="v-delay_feedback">38%</span></div><input type="range" id="s-delay_feedback" min="0" max="0.75" step="0.01" oninput="setNum('delay_feedback', this.value)" /></div>
           <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">MIX</span><span class="ctrl-val" id="v-delay_mix">30%</span></div><input type="range" id="s-delay_mix" min="0" max="0.65" step="0.01" oninput="setNum('delay_mix', this.value)" /></div>
           <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">DUCKING</span><span class="ctrl-val" id="v-delay_duck">65%</span></div><input type="range" id="s-delay_duck" min="0" max="1" step="0.01" oninput="setNum('delay_duck', this.value)" /></div>
@@ -553,7 +780,7 @@
         <div style="font-size:12px;color:var(--muted);line-height:1.6;">
           <div>Audio: <strong id="hw-audio" style="color:var(--text);">--</strong></div>
           <div>MIDI: <strong id="hw-midi" style="color:var(--text);">--</strong></div>
-          <div style="margin-top:6px;">FCB1010: <code>PC 0–3</code> Channels • <code>CC 4/11/27</code> Wah • <code>CC 7</code> Swell • <code>CC 20–26</code> FX</div>
+          <div style="margin-top:6px;">MIDI: <code>PC 0–127</code> Songs×4 (or Scenes 1–4) • <code>CC 31/32</code> Prev/Next Song • <code>CC 64</code> Tap Tempo • <code>CC 4/7</code> Wah/Swell • <code>CC 20–30</code> FX</div>
         </div>
       </div>
     </section>
@@ -563,7 +790,8 @@
 
   <!-- BOTTOM NAVIGATION -->
   <nav class="tabbar">
-    <button class="tab-btn active" data-tab="amp" onclick="switchTab('amp')">AMP</button>
+    <button class="tab-btn active" data-tab="stage" onclick="switchTab('stage')">STAGE</button>
+    <button class="tab-btn" data-tab="amp" onclick="switchTab('amp')">AMP</button>
     <button class="tab-btn" data-tab="eq" onclick="switchTab('eq')">EQ &amp; CAB</button>
     <button class="tab-btn" data-tab="fx" onclick="switchTab('fx')">FX</button>
     <button class="tab-btn" data-tab="io" onclick="switchTab('io')">I/O &amp; RIG</button>
@@ -576,7 +804,15 @@
 
     let state = {};
     let presets = [];
+    let setlist = { song_mode_enabled: true, midi_pc_mode: 'bank4', active_song_idx: 0, active_scene_idx: 0, songs: [] };
+    let editingSongIdx = null;
     let ws = null;
+
+    const KEY_LABELS = ['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
+    const SCALE_LABELS = {
+      nat_min: 'Nat Min', harm_min: 'Harm Min', phrygian: 'Phrygian',
+      phryg_dom: 'Phryg Dom', dorian: 'Dorian', major: 'Major'
+    };
 
     const ACCENTS = {
       acoustic: '#dab26c',
@@ -598,6 +834,7 @@
         if (msg.type === 'state') {
           state = msg.params;
           presets = msg.presets || [];
+          if (msg.setlist) setlist = msg.setlist;
           renderState();
         } else if (msg.type === 'telemetry') {
           renderTelemetry(msg);
@@ -741,10 +978,20 @@
       setSlider('chorus_depth', p.chorus_depth, Math.round(p.chorus_depth * 100) + '%');
       setSlider('chorus_mix', p.chorus_mix, Math.round(p.chorus_mix * 100) + '%');
       setFxBtn('btn-delay', p.delay_enabled, 'fx-on');
+      const dSync = p.delay_sync || 'free';
+      const curBpm = p.bpm || 120.0;
+      const effMs = calcDelayMs(dSync, curBpm, p.delay_time_ms || 380);
+      document.querySelectorAll('[data-ds]').forEach(b => {
+        b.className = 'pill ' + (b.dataset.ds === dSync ? 'fx-on' : '');
+      });
+      const fxEff = document.getElementById('fx-dly-eff');
+      if (fxEff) fxEff.textContent = dSync === 'free' ? `${Math.round(effMs)} ms` : `${dSync.toUpperCase()} @ ${curBpm.toFixed(0)} = ${Math.round(effMs)} ms`;
       setSlider('delay_time_ms', p.delay_time_ms, Math.round(p.delay_time_ms) + ' ms');
       setSlider('delay_feedback', p.delay_feedback, Math.round(p.delay_feedback * 100) + '%');
       setSlider('delay_mix', p.delay_mix, Math.round(p.delay_mix * 100) + '%');
       setSlider('delay_duck', p.delay_duck, Math.round(p.delay_duck * 100) + '%');
+
+      renderStage(curBpm, effMs);
       setFxBtn('btn-reverb', p.reverb_enabled, 'fx-on');
       setSlider('reverb_decay', p.reverb_decay, Math.round(p.reverb_decay * 100) + '%');
       setSlider('reverb_tone_hz', p.reverb_tone_hz, Math.round(p.reverb_tone_hz) + ' Hz');
@@ -900,6 +1147,285 @@
       track.addEventListener('pointerup', () => { dragging = false; });
       track.addEventListener('dblclick', () => patch({ [key]: 0.0 }));
     });
+
+    function calcDelayMs(sync, bpm, freeMs) {
+      const b = Math.max(40, Math.min(260, bpm || 120));
+      const q = 60000 / b;
+      let ms = freeMs || 380;
+      if (sync === '1/4') ms = q;
+      else if (sync === '1/8d') ms = q * 0.75;
+      else if (sync === '1/8') ms = q * 0.5;
+      else if (sync === '1/4t') ms = q * (2 / 3);
+      return Math.max(60, Math.min(950, ms));
+    }
+
+    function pad2(n) { return String(n).padStart(2, '0'); }
+
+    function renderStage(curBpm, effMs) {
+      const sl = setlist;
+      const btnMode = document.getElementById('btn-song-mode');
+      if (btnMode) {
+        btnMode.textContent = sl.song_mode_enabled ? 'SONG MODE ON' : 'SONG MODE OFF';
+        btnMode.className = 'pill ' + (sl.song_mode_enabled ? 'ok-on' : '');
+      }
+      const btnMidi = document.getElementById('btn-midi-mode');
+      if (btnMidi) {
+        const isBank4 = (sl.midi_pc_mode || 'bank4') === 'bank4';
+        btnMidi.textContent = isBank4 ? 'FCB BANK×4' : '4-BTN SCENES';
+        btnMidi.className = 'pill ' + (isBank4 ? 'fx-on' : 'warn-on');
+      }
+      const bpmEl = document.getElementById('st-bpm-val');
+      if (bpmEl) bpmEl.textContent = curBpm.toFixed(1);
+      const msEl = document.getElementById('st-dly-ms');
+      if (msEl) msEl.textContent = `${Math.round(effMs)} ms (${(state.delay_sync || 'free').toUpperCase()})`;
+
+      const songs = sl.songs || [];
+      if (!songs.length) return;
+      const sIdx = Math.min(sl.active_song_idx || 0, songs.length - 1);
+      const scIdx = Math.min(sl.active_scene_idx || 0, 3);
+      const song = songs[sIdx];
+      const isBank4 = (sl.midi_pc_mode || 'bank4') === 'bank4';
+      const pcStart = isBank4 ? sIdx * 4 : 0;
+
+      document.getElementById('st-song-num').textContent =
+        `SONG ${pad2(sIdx + 1)} / ${pad2(songs.length)} • PC ${pcStart}–${pcStart + 3}`;
+      document.getElementById('st-song-name').textContent = song.name;
+      const kLbl = KEY_LABELS[song.harm_key || 0] || 'E';
+      const sLbl = SCALE_LABELS[song.harm_scale] || 'Nat Min';
+      const dLbl = song.drop_semitones ? `Drop ${song.drop_semitones > 0 ? '+' : ''}${song.drop_semitones}st` : 'Std';
+      document.getElementById('st-song-meta').textContent = `${Math.round(song.bpm)} BPM • ${kLbl} ${sLbl} • ${dLbl}`;
+
+      const nextIdx = (sIdx + 1) % songs.length;
+      document.getElementById('st-next-song').textContent =
+        `NEXT: ${pad2(nextIdx + 1)}. ${songs[nextIdx].name} (${Math.round(songs[nextIdx].bpm)} BPM)`;
+
+      // 4 giant Scene Pads
+      const grid = document.getElementById('stage-scenes');
+      grid.innerHTML = '';
+      (song.scenes || []).forEach((sc, i) => {
+        const btn = document.createElement('button');
+        btn.className = 'scene-pad' + (i === scIdx ? ' active' : '');
+        const ch = (sc.params && sc.params.channel) || 'rhythm';
+        const col = ACCENTS[ch] || '#e63946';
+        const badges = [ch.toUpperCase()];
+        if (sc.params && sc.params.harm_enabled) badges.push('HARM');
+        if (sc.params && sc.params.delay_enabled) badges.push('DLY');
+        if (sc.params && sc.params.reverb_shimmer > 0.05) badges.push('SHIM');
+        if (sc.params && sc.params.trem_enabled) badges.push(sc.params.trem_stereo > 0.5 ? 'PAN' : 'TREM');
+        if (sc.params && sc.params.phaser_enabled) badges.push('PHAS');
+        btn.innerHTML = `
+          <div class="sc-strip" style="background:${col}"></div>
+          <div class="sc-head"><span>SCENE ${i + 1}</span><span>PC ${pcStart + i}</span></div>
+          <div class="sc-name"></div>
+          <div class="sc-sub">${badges.join(' • ')}</div>
+        `;
+        btn.querySelector('.sc-name').textContent = sc.name || `SCENE ${i + 1}`;
+        btn.onclick = () => send({ cmd: 'select_song_scene', song_idx: sIdx, scene_idx: i });
+        grid.appendChild(btn);
+      });
+
+      // Ordered Setlist
+      const slList = document.getElementById('setlist-list');
+      slList.innerHTML = '';
+      songs.forEach((s, idx) => {
+        const row = document.createElement('div');
+        row.className = 'song-row' + (idx === sIdx ? ' active' : '');
+        const pc0 = idx * 4;
+        const kn = KEY_LABELS[s.harm_key || 0] || 'E';
+        const sn = SCALE_LABELS[s.harm_scale] || 'Nat Min';
+        const dr = s.drop_semitones ? ` • ${s.drop_semitones}st` : '';
+        const scNames = (s.scenes || []).map((x, k) => `${k + 1}:${x.name}`).join('  ');
+
+        const badge = document.createElement('div');
+        badge.className = 'song-badge';
+        badge.textContent = pad2(idx + 1);
+
+        const info = document.createElement('div');
+        info.className = 'song-info';
+        info.onclick = () => send({ cmd: 'select_song_scene', song_idx: idx, scene_idx: 0 });
+        const tDiv = document.createElement('div');
+        tDiv.className = 'song-info-title';
+        tDiv.textContent = s.name;
+        const subDiv = document.createElement('div');
+        subDiv.className = 'song-info-sub';
+        subDiv.textContent = `${Math.round(s.bpm)} BPM • ${kn} ${sn}${dr} • PC ${pc0}–${pc0 + 3}`;
+        const scDiv = document.createElement('div');
+        scDiv.className = 'song-info-sub';
+        scDiv.style.color = '#7c8ba6';
+        scDiv.textContent = scNames;
+        info.append(tDiv, subDiv, scDiv);
+
+        const acts = document.createElement('div');
+        acts.className = 'song-acts';
+        const upB = document.createElement('button');
+        upB.className = 'mini-ic'; upB.textContent = '↑';
+        upB.disabled = idx === 0;
+        upB.onclick = () => send({ cmd: 'move_song', from_idx: idx, to_idx: idx - 1 });
+        const dnB = document.createElement('button');
+        dnB.className = 'mini-ic'; dnB.textContent = '↓';
+        dnB.disabled = idx === songs.length - 1;
+        dnB.onclick = () => send({ cmd: 'move_song', from_idx: idx, to_idx: idx + 1 });
+        const edB = document.createElement('button');
+        edB.className = 'mini-ic'; edB.textContent = '✎';
+        edB.onclick = () => openSongEditor(idx);
+        const delB = document.createElement('button');
+        delB.className = 'mini-ic'; delB.textContent = '✕';
+        delB.onclick = () => {
+          if (songs.length <= 1) return showToast('Keep at least 1 song');
+          if (confirm(`Remove "${s.name}" from setlist?`)) send({ cmd: 'delete_song', song_idx: idx });
+        };
+        acts.append(upB, dnB, edB, delB);
+
+        row.append(badge, info, acts);
+        slList.appendChild(row);
+      });
+    }
+
+    function tapTempo() { send({ cmd: 'tap_tempo' }); }
+    function nudgeBpm(d) {
+      const next = Math.max(40, Math.min(260, Math.round((state.bpm || 120) + d)));
+      patch({ bpm: next });
+    }
+    function toggleSongMode() {
+      send({ cmd: 'set_song_mode', enabled: !setlist.song_mode_enabled, midi_pc_mode: null });
+    }
+    function toggleMidiPcMode() {
+      const next = (setlist.midi_pc_mode || 'bank4') === 'bank4' ? 'scenes4' : 'bank4';
+      send({ cmd: 'set_song_mode', enabled: null, midi_pc_mode: next });
+      showToast(next === 'bank4' ? 'MIDI PC: FCB1010 Bank×4 (PC = Song×4 + Scene)' : 'MIDI PC: 4-Button Scenes (PC 0-3 + CC 31/32 Song)');
+    }
+    function captureActiveScene() {
+      const sIdx = setlist.active_song_idx || 0;
+      const scIdx = setlist.active_scene_idx || 0;
+      send({ cmd: 'capture_scene', song_idx: sIdx, scene_idx: scIdx, name: null });
+    }
+
+    function openSongEditor(idx) {
+      editingSongIdx = idx;
+      const box = document.getElementById('song-editor');
+      box.classList.add('open');
+      const scWrap = document.getElementById('ed-scenes-wrap');
+      if (idx < 0) {
+        document.getElementById('ed-title').textContent = 'ADD NEW SONG';
+        document.getElementById('ed-name').value = '';
+        document.getElementById('ed-bpm').value = '130';
+        document.getElementById('ed-drop').value = '0';
+        document.getElementById('ed-key').value = '4';
+        document.getElementById('ed-scale').value = 'nat_min';
+        scWrap.style.display = 'none';
+      } else {
+        const s = setlist.songs[idx];
+        document.getElementById('ed-title').textContent = `EDIT SONG ${pad2(idx + 1)}`;
+        document.getElementById('ed-name').value = s.name;
+        document.getElementById('ed-bpm').value = Math.round(s.bpm);
+        document.getElementById('ed-drop').value = String(s.drop_semitones || 0);
+        document.getElementById('ed-key').value = String(s.harm_key || 0);
+        document.getElementById('ed-scale').value = s.harm_scale || 'nat_min';
+        for (let i = 0; i < 4; i++) {
+          document.getElementById('ed-sc' + i).value = (s.scenes[i] && s.scenes[i].name) || `SCENE ${i + 1}`;
+        }
+        scWrap.style.display = 'grid';
+      }
+      document.getElementById('ed-name').focus();
+    }
+
+    function closeSongEditor() {
+      editingSongIdx = null;
+      document.getElementById('song-editor').classList.remove('open');
+    }
+
+    function submitSongEditor() {
+      const name = document.getElementById('ed-name').value.trim();
+      if (!name) return showToast('Enter a song title');
+      const bpm = parseFloat(document.getElementById('ed-bpm').value) || 120;
+      const drop_semitones = parseInt(document.getElementById('ed-drop').value, 10) || 0;
+      const harm_key = parseInt(document.getElementById('ed-key').value, 10) || 0;
+      const harm_scale = document.getElementById('ed-scale').value || 'nat_min';
+      if (editingSongIdx === null || editingSongIdx < 0) {
+        send({ cmd: 'add_song', name, bpm, harm_key, harm_scale, drop_semitones });
+      } else {
+        const scene_names = [0, 1, 2, 3].map(i => document.getElementById('ed-sc' + i).value.trim() || `SCENE ${i + 1}`);
+        send({ cmd: 'update_song_meta', song_idx: editingSongIdx, name, bpm, harm_key, harm_scale, drop_semitones, scene_names });
+      }
+      closeSongEditor();
+    }
+
+    function exportSetlistJson() {
+      window.location.href = '/api/setlist/export';
+      showToast('Exported Setlist (.json)');
+    }
+
+    async function importSetlistJson(input) {
+      if (!input.files || !input.files[0]) return;
+      const fd = new FormData();
+      fd.append('file', input.files[0]);
+      try {
+        const res = await fetch('/api/setlist/import', { method: 'POST', body: fd });
+        const data = await res.json();
+        showToast(data.ok ? `Imported setlist (${data.songs} songs)` : `Error: ${data.error}`);
+      } catch (e) {
+        showToast('Setlist import failed');
+      }
+      input.value = '';
+    }
+
+    function printCheatSheet() {
+      const songs = setlist.songs || [];
+      const isBank4 = (setlist.midi_pc_mode || 'bank4') === 'bank4';
+      const esc = (s) => String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+      const rows = songs.map((s, idx) => {
+        const num = pad2(idx + 1);
+        const pc = isBank4 ? `PC ${idx * 4}–${idx * 4 + 3}` : 'PC 0–3';
+        const key = `${KEY_LABELS[s.harm_key || 0] || 'E'} ${SCALE_LABELS[s.harm_scale] || 'Nat Min'}`;
+        const drop = s.drop_semitones ? `DROP ${s.drop_semitones}st` : 'STD';
+        const sc = (s.scenes || []).map((x, i) => `<td><strong>${i + 1}.</strong> ${esc(x.name)}</td>`).join('');
+        return `<tr>
+          <td class="num">${num}</td>
+          <td class="song"><strong>${esc(s.name)}</strong><div class="sub">${Math.round(s.bpm)} BPM • ${esc(key)} • <span class="${s.drop_semitones ? 'drop' : ''}">${drop}</span> • ${pc}</div></td>
+          ${sc}
+        </tr>`;
+      }).join('');
+
+      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Obsidian-7 Stage Setlist Cheat Sheet</title>
+      <style>
+        body { font-family: -apple-system, Helvetica, Arial, sans-serif; color: #000; background: #fff; margin: 18px; }
+        h1 { margin: 0 0 4px; font-size: 22px; letter-spacing: 0.05em; }
+        .meta { font-size: 12px; color: #333; margin-bottom: 14px; }
+        table { width: 100%; border-collapse: collapse; font-size: 14px; }
+        th, td { border: 2px solid #111; padding: 8px 10px; vertical-align: middle; }
+        th { background: #111; color: #fff; text-align: left; font-size: 12px; letter-spacing: 0.06em; }
+        td.num { font-size: 28px; font-weight: 900; text-align: center; width: 58px; font-family: monospace; background: #f3f4f6; }
+        td.song { font-size: 17px; }
+        .sub { font-size: 11px; color: #333; font-family: monospace; margin-top: 2px; }
+        .drop { background: #111; color: #fff; padding: 1px 5px; border-radius: 3px; font-weight: 800; }
+        .foot { margin-top: 14px; font-size: 11.5px; font-family: monospace; border-top: 2px solid #111; padding-top: 8px; }
+        @media print { .no-print { display: none; } body { margin: 8mm; } }
+      </style></head><body>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div><h1>OBSIDIAN-7 • STAGE SETLIST CHEAT SHEET</h1>
+          <div class="meta">MIDI Mode: <strong>${isBank4 ? 'FCB1010 Bank×4 (PC = Song×4 + Scene)' : '4-Button Scenes (PC 0–3 + CC 31/32 Song)'}</strong> • ${songs.length} Songs</div></div>
+          <button class="no-print" onclick="window.print()" style="padding:10px 18px;font-size:14px;font-weight:800;cursor:pointer;">PRINT SHEET</button>
+        </div>
+        <table>
+          <thead><tr><th>#</th><th>SONG / BPM / KEY / TUNING</th><th>SCENE 1</th><th>SCENE 2</th><th>SCENE 3</th><th>SCENE 4</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+        <div class="foot">
+          <strong>FLOOR MIDI QUICK REF:</strong>
+          CC 31 = Prev Song &nbsp;|&nbsp; CC 32 = Next Song &nbsp;|&nbsp; CC 64 = Tap Tempo &nbsp;|&nbsp;
+          Pedal A (CC 4/11/27) = Auto-Wah &nbsp;|&nbsp; Pedal B (CC 7) = Volume Swell &nbsp;|&nbsp;
+          Stomps: CC 20 Boost • CC 21 Mark V EQ • CC 24 Delay • CC 25 Reverb • CC 28 Harmonizer • CC 29 Phaser • CC 30 Tremolo
+        </div>
+      </body></html>`;
+      const w = window.open('', '_blank');
+      if (w) {
+        w.document.open();
+        w.document.write(html);
+        w.document.close();
+      } else {
+        showToast('Popup blocked — allow popups to open printable sheet');
+      }
+    }
 
     function savePreset() {
       const inp = document.getElementById('preset-name');

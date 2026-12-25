@@ -21,7 +21,7 @@ pub mod rack;
 use crate::dsp::amp::{AmpChannel, AmpControl, MetalAmp};
 use crate::dsp::cab::{BuiltinCab, CabConvolver, load_wav_ir, synthesize_builtin_ir};
 use crate::dsp::chorus::StereoChorus;
-use crate::dsp::delay::DuckingStereoDelay;
+use crate::dsp::delay::{DelaySubdivision, DuckingStereoDelay};
 use crate::dsp::doubler::StereoDoubler;
 use crate::dsp::drop_tune::DropTuner;
 use crate::dsp::gate::NoiseGate;
@@ -320,6 +320,15 @@ impl Plugin for Obsidian7 {
             }
         }
 
+        // Read DAW host transport BPM (falls back to 120 BPM when standalone/stopped)
+        let host_bpm = context
+            .transport()
+            .tempo
+            .map(|t| (t as f32).clamp(40.0, 260.0))
+            .unwrap_or(120.0);
+        self.telemetry.host_bpm.store(host_bpm, Ordering::Relaxed);
+        let delay_subdiv: DelaySubdivision = self.params.delay_sync.value().into();
+
         // 1. Check lock-free IR hot-swap queue (zero allocations / zero deallocations)
         while let Ok(new_ir) = self.ir_rx.pop() {
             self.cabs[0].set_ir_realtime(&new_ir);
@@ -487,7 +496,7 @@ impl Plugin for Obsidian7 {
                 let chorus_rate = self.params.chorus_rate_hz.smoothed.next();
                 let chorus_depth = self.params.chorus_depth.smoothed.next();
                 let chorus_mix = self.params.chorus_mix.smoothed.next();
-                let delay_ms = self.params.delay_time_ms.smoothed.next();
+                let delay_ms = delay_subdiv.delay_ms(host_bpm, self.params.delay_time_ms.smoothed.next());
                 let delay_fb = self.params.delay_feedback.smoothed.next();
                 let delay_mix = self.params.delay_mix.smoothed.next();
                 let delay_duck = self.params.delay_duck.smoothed.next();

@@ -191,6 +191,7 @@ impl RackDspProcessor {
         let mut last_harm_st = 0.0_f32;
         let harm_scale = p.harm_scale_enum();
         let harm_interval = p.harm_interval_enum();
+        let effective_delay_ms = p.effective_delay_ms();
 
         // Stage A: Gate -> Drop-Tune -> Auto-Engage Wah -> 4x Amp (+ Dual Amp) -> Mark V 5-Band EQ
         for i in 0..frames {
@@ -300,7 +301,7 @@ impl RackDspProcessor {
                 cl,
                 cr,
                 p.delay_enabled,
-                p.delay_time_ms,
+                effective_delay_ms,
                 p.delay_feedback,
                 p.delay_mix,
                 p.delay_duck,
@@ -371,7 +372,7 @@ impl RackDspProcessor {
                     icl,
                     icr,
                     p.delay_enabled,
-                    p.delay_time_ms,
+                    effective_delay_ms,
                     p.delay_feedback,
                     p.delay_mix,
                     p.delay_duck,
@@ -785,49 +786,48 @@ fn start_midi_listener(shared: Arc<RackShared>) -> Option<midir::MidiInputConnec
                 }
                 let status = msg[0] & 0xF0;
                 match status {
-                    // Program Change (PC 0=Acoustic, 1=Clean, 2=Rhythm, 3=Lead)
+                    // Program Change: Song Mode (Bank×4 or Scenes 0-3) or Classic Channels (PC 0-3)
                     0xC0 if msg.len() >= 2 => {
-                        let ch = match msg[1] % 4 {
-                            0 => "acoustic",
-                            1 => "clean",
-                            2 => "rhythm",
-                            _ => "lead",
-                        };
-                        let cab_swap = shared_cb
-                            .params
-                            .write()
-                            .ok()
-                            .and_then(|mut p| p.apply_channel_defaults(ch));
-                        if let Some(cab) = cab_swap {
-                            shared_cb.load_builtin_cab(cab);
-                        }
-                        shared_cb.broadcast_state();
+                        shared_cb.handle_midi_pc(msg[1]);
                     }
                     // Control Change (CC)
                     0xB0 if msg.len() >= 3 => {
                         let cc = msg[1];
                         let val = (msg[2] as f32 / 127.0).clamp(0.0, 1.0);
                         let on = msg[2] >= 64;
-                        let mut changed = true;
-                        if let Ok(mut p) = shared_cb.params.write() {
-                            match cc {
-                                4 | 11 | 27 => p.wah_pos = val,
-                                7 => p.swell_pedal = val,
-                                20 => p.boost = on,
-                                21 => p.mark_eq_enabled = on,
-                                22 => p.doubler_enabled = on,
-                                23 => p.chorus_enabled = on,
-                                24 => p.delay_enabled = on,
-                                25 => p.reverb_enabled = on,
-                                26 => p.iem_room_thump = on,
-                                28 => p.harm_enabled = on,
-                                29 => p.phaser_enabled = on,
-                                30 => p.trem_enabled = on,
-                                _ => changed = false,
+                        match cc {
+                            31 if on => {
+                                let _ = shared_cb.step_song(-1);
                             }
-                        }
-                        if changed {
-                            shared_cb.broadcast_state();
+                            32 if on => {
+                                let _ = shared_cb.step_song(1);
+                            }
+                            64 if on => {
+                                let _ = shared_cb.trigger_tap_tempo();
+                            }
+                            _ => {
+                                let mut changed = true;
+                                if let Ok(mut p) = shared_cb.params.write() {
+                                    match cc {
+                                        4 | 11 | 27 => p.wah_pos = val,
+                                        7 => p.swell_pedal = val,
+                                        20 => p.boost = on,
+                                        21 => p.mark_eq_enabled = on,
+                                        22 => p.doubler_enabled = on,
+                                        23 => p.chorus_enabled = on,
+                                        24 => p.delay_enabled = on,
+                                        25 => p.reverb_enabled = on,
+                                        26 => p.iem_room_thump = on,
+                                        28 => p.harm_enabled = on,
+                                        29 => p.phaser_enabled = on,
+                                        30 => p.trem_enabled = on,
+                                        _ => changed = false,
+                                    }
+                                }
+                                if changed {
+                                    shared_cb.broadcast_state();
+                                }
+                            }
                         }
                     }
                     _ => {}

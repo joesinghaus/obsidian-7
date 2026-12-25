@@ -6,8 +6,8 @@
 
 use crate::dsp::cab::BuiltinCab;
 use crate::params::{
-    BoostModeParam, CabPresetParam, ChannelParam, DualVoiceParam, HarmIntervalParam,
-    HarmScaleParam, ObsidianParams,
+    BoostModeParam, CabPresetParam, ChannelParam, DelaySyncParam, DualVoiceParam,
+    HarmIntervalParam, HarmScaleParam, ObsidianParams,
 };
 use nice_plug::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -80,6 +80,7 @@ pub struct ObsidianPreset {
     pub chorus_depth: f32,
     pub chorus_mix: f32,
     pub delay_enabled: bool,
+    pub delay_sync: String,
     pub delay_time_ms: f32,
     pub delay_feedback: f32,
     pub delay_mix: f32,
@@ -159,6 +160,7 @@ impl Default for ObsidianPreset {
             chorus_depth: 0.55,
             chorus_mix: 0.42,
             delay_enabled: false,
+            delay_sync: "free".to_string(),
             delay_time_ms: 380.0,
             delay_feedback: 0.38,
             delay_mix: 0.30,
@@ -286,6 +288,15 @@ impl ObsidianPreset {
         }
         .to_string();
 
+        let delay_sync = match params.delay_sync.value() {
+            DelaySyncParam::Quarter => "1/4",
+            DelaySyncParam::DottedEighth => "1/8d",
+            DelaySyncParam::Eighth => "1/8",
+            DelaySyncParam::QuarterTriplet => "1/4t",
+            DelaySyncParam::Free => "free",
+        }
+        .to_string();
+
         let custom_ir_path = params
             .custom_ir_path
             .lock()
@@ -338,6 +349,7 @@ impl ObsidianPreset {
             chorus_depth: params.chorus_depth.value(),
             chorus_mix: params.chorus_mix.value(),
             delay_enabled: params.delay_enabled.value(),
+            delay_sync,
             delay_time_ms: params.delay_time_ms.value(),
             delay_feedback: params.delay_feedback.value(),
             delay_mix: params.delay_mix.value(),
@@ -422,6 +434,16 @@ impl ObsidianPreset {
         }
     }
 
+    pub fn delay_sync_param(&self) -> DelaySyncParam {
+        match self.delay_sync.as_str() {
+            "1/4" | "quarter" => DelaySyncParam::Quarter,
+            "1/8d" | "dotted_eighth" => DelaySyncParam::DottedEighth,
+            "1/8" | "eighth" => DelaySyncParam::Eighth,
+            "1/4t" | "quarter_triplet" => DelaySyncParam::QuarterTriplet,
+            _ => DelaySyncParam::Free,
+        }
+    }
+
     pub fn apply_to_vst_params(&self, params: &ObsidianParams, setter: &ParamSetter) {
         let mut p = self.clone();
         p.clamp_all();
@@ -472,6 +494,7 @@ impl ObsidianPreset {
         set_p(setter, &params.chorus_depth, p.chorus_depth);
         set_p(setter, &params.chorus_mix, p.chorus_mix);
         set_p(setter, &params.delay_enabled, p.delay_enabled);
+        set_p(setter, &params.delay_sync, p.delay_sync_param());
         set_p(setter, &params.delay_time_ms, p.delay_time_ms);
         set_p(setter, &params.delay_feedback, p.delay_feedback);
         set_p(setter, &params.delay_mix, p.delay_mix);

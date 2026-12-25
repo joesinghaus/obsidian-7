@@ -2,8 +2,9 @@
 
 use crate::dsp::cab::{BuiltinCab, load_wav_ir, synthesize_builtin_ir};
 use crate::params::{
-    BoostModeParam, CabPresetParam, ChannelParam, DualVoiceParam, HarmIntervalParam,
-    HarmScaleParam, IrSwapGuiHandle, KEY_NAMES, ObsidianParams, SharedTelemetry, midi_note_name,
+    BoostModeParam, CabPresetParam, ChannelParam, DelaySyncParam, DualVoiceParam,
+    HarmIntervalParam, HarmScaleParam, IrSwapGuiHandle, KEY_NAMES, ObsidianParams, SharedTelemetry,
+    midi_note_name,
 };
 use crate::preset::ObsidianPreset;
 use egui::{
@@ -1168,16 +1169,38 @@ impl ObsidianEguiApp {
                     self.set_param(setter, &self.params.chorus_enabled, !ch_on);
                 }
 
-                // 3. DUCKING STEREO DELAY w/ TRAILS (252 px)
+                // 3. DUCKING STEREO DELAY w/ TRAILS + DAW BPM SYNC (252 px)
                 let dly_col = Color32::from_rgb(86, 196, 232);
                 let dly_on = self.params.delay_enabled.value();
-                if fx_panel_with_toggle(ui, "DELAY (TRAILS)", 252.0, 134.0, dly_on, dly_col, |ui| {
+                let dly_sync = self.params.delay_sync.value();
+                let host_bpm = self.telemetry.host_bpm.load(Ordering::Relaxed);
+                let dly_title = if dly_sync == DelaySyncParam::Free {
+                    "DELAY (TRAILS)".to_string()
+                } else {
+                    format!("DELAY • {:.0} BPM", host_bpm)
+                };
+                if fx_panel_with_toggle(ui, &dly_title, 252.0, 134.0, dly_on, dly_col, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        for (sync_v, lbl) in [
+                            (DelaySyncParam::Free, "FREE"),
+                            (DelaySyncParam::Quarter, "1/4"),
+                            (DelaySyncParam::DottedEighth, "1/8D"),
+                            (DelaySyncParam::Eighth, "1/8"),
+                            (DelaySyncParam::QuarterTriplet, "1/4T"),
+                        ] {
+                            if mini_pill(ui, lbl, dly_sync == sync_v, dly_col) {
+                                self.set_param(setter, &self.params.delay_sync, sync_v);
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        draw_knob(ui, &self.params.delay_time_ms, setter, "TIME", 44.0, dly_col);
-                        draw_knob(ui, &self.params.delay_feedback, setter, "FDBK", 44.0, dly_col);
-                        draw_knob(ui, &self.params.delay_mix, setter, "MIX", 44.0, dly_col);
-                        draw_knob(ui, &self.params.delay_duck, setter, "DUCK", 44.0, dly_col);
+                        draw_knob(ui, &self.params.delay_time_ms, setter, "TIME", 38.0, dly_col);
+                        draw_knob(ui, &self.params.delay_feedback, setter, "FDBK", 38.0, dly_col);
+                        draw_knob(ui, &self.params.delay_mix, setter, "MIX", 38.0, dly_col);
+                        draw_knob(ui, &self.params.delay_duck, setter, "DUCK", 38.0, dly_col);
                     });
                 }) {
                     self.set_param(setter, &self.params.delay_enabled, !dly_on);
