@@ -280,12 +280,13 @@ impl Plugin for Obsidian7 {
                     }
                 }
                 NoteEvent::MidiProgramChange { program, .. } => {
-                    // PC 0 = Acoustic, PC 1 = Clean, PC 2 = Rhythm, PC 3 = Lead
-                    let idx = (program % 4) as i32;
+                    // PC 0 = Acoustic, PC 1 = Clean, PC 2 = Crunch, PC 3 = Rhythm, PC 4 = Lead
+                    let idx = (program % 5) as i32;
                     self.midi_channel_override = Some(match idx {
                         0 => AmpChannel::Acoustic,
                         1 => AmpChannel::Clean,
-                        2 => AmpChannel::Rhythm,
+                        2 => AmpChannel::Crunch,
+                        3 => AmpChannel::Rhythm,
                         _ => AmpChannel::Lead,
                     });
                     self.telemetry
@@ -690,15 +691,16 @@ mod tests {
         for channel in [
             AmpChannel::Acoustic,
             AmpChannel::Clean,
+            AmpChannel::Crunch,
             AmpChannel::Rhythm,
             AmpChannel::Lead,
         ] {
             let mut amp = MetalAmp::new(sr as f64);
             let mut cab = CabConvolver::new();
-            let cab_ir = if channel == AmpChannel::Acoustic {
-                synthesize_builtin_ir(BuiltinCab::AcousticDread, sr as f64)
-            } else {
-                ir.clone()
+            let cab_ir = match channel {
+                AmpChannel::Acoustic => synthesize_builtin_ir(BuiltinCab::AcousticDread, sr as f64),
+                AmpChannel::Crunch => synthesize_builtin_ir(BuiltinCab::GreenbackVintage, sr as f64),
+                _ => ir.clone(),
             };
             cab.prepare(512, &cab_ir);
             let mut polish = PostCabPolish::new(sr);
@@ -706,7 +708,10 @@ mod tests {
             let ctrl = AmpControl {
                 channel,
                 gain: 0.65,
-                boost: !matches!(channel, AmpChannel::Clean | AmpChannel::Acoustic),
+                boost: !matches!(
+                    channel,
+                    AmpChannel::Clean | AmpChannel::Acoustic | AmpChannel::Crunch
+                ),
                 ..AmpControl::default()
             };
 
@@ -848,6 +853,7 @@ mod tests {
             BuiltinCab::ObsidianV30,
             BuiltinCab::ShadowDark,
             BuiltinCab::GlassOpen,
+            BuiltinCab::GreenbackVintage,
             BuiltinCab::AcousticDread,
         ] {
             let ir = synthesize_builtin_ir(cab, sr);

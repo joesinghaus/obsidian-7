@@ -17,6 +17,9 @@ pub enum ChannelParam {
     #[id = "clean"]
     #[name = "Clean"]
     Clean,
+    #[id = "crunch"]
+    #[name = "Crunch"]
+    Crunch,
     #[id = "rhythm"]
     #[name = "Rhythm"]
     Rhythm,
@@ -30,6 +33,7 @@ impl From<ChannelParam> for AmpChannel {
         match value {
             ChannelParam::Acoustic => AmpChannel::Acoustic,
             ChannelParam::Clean => AmpChannel::Clean,
+            ChannelParam::Crunch => AmpChannel::Crunch,
             ChannelParam::Rhythm => AmpChannel::Rhythm,
             ChannelParam::Lead => AmpChannel::Lead,
         }
@@ -93,6 +97,9 @@ pub enum CabPresetParam {
     #[id = "glass_open"]
     #[name = "Glass 2x12 Open"]
     GlassOpen,
+    #[id = "greenback_4x12"]
+    #[name = "Greenback 4x12 Vintage"]
+    GreenbackVintage,
     #[id = "acoustic_dread"]
     #[name = "Acoustic Dreadnought"]
     AcousticDread,
@@ -104,6 +111,7 @@ impl From<CabPresetParam> for BuiltinCab {
             CabPresetParam::ObsidianV30 => BuiltinCab::ObsidianV30,
             CabPresetParam::ShadowDark => BuiltinCab::ShadowDark,
             CabPresetParam::GlassOpen => BuiltinCab::GlassOpen,
+            CabPresetParam::GreenbackVintage => BuiltinCab::GreenbackVintage,
             CabPresetParam::AcousticDread => BuiltinCab::AcousticDread,
         }
     }

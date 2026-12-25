@@ -28,6 +28,7 @@ pub enum BuiltinCab {
     ShadowDark = 1,
     GlassOpen = 2,
     AcousticDread = 3,
+    GreenbackVintage = 4,
 }
 
 impl BuiltinCab {
@@ -37,6 +38,7 @@ impl BuiltinCab {
             BuiltinCab::ShadowDark => "Shadow 4x12 Dark",
             BuiltinCab::GlassOpen => "Glass 2x12 Open",
             BuiltinCab::AcousticDread => "Acoustic Dreadnought",
+            BuiltinCab::GreenbackVintage => "Greenback 4x12 Vintage",
         }
     }
 }
@@ -170,6 +172,14 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
             (0.00350, 0.045),
             (0.00520, -0.025),
         ],
+        BuiltinCab::GreenbackVintage => &[
+            (0.00048, -0.11),
+            (0.00105, 0.09),
+            (0.00180, -0.07),
+            (0.00285, 0.05),
+            (0.00425, -0.032),
+            (0.00580, 0.020),
+        ],
         BuiltinCab::AcousticDread => unreachable!(),
     };
     for &(delay_sec, amp) in refl {
@@ -231,6 +241,21 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
             TptSvf::new(sr, SvfMode::Bell, 5000.0, 1.4, 2.2),
             TptSvf::new(sr, SvfMode::LowPass, 7800.0, 0.75, 0.0),
             TptSvf::new(sr, SvfMode::LowPass, 9200.0, 0.707, 0.0),
+        ],
+        BuiltinCab::GreenbackVintage => vec![
+            // Classic 1970s Marshall 1960AX 4x12 with Celestion G12M-25 Greenbacks (off-axis SM57 + R121):
+            // Warm woody 115-250 Hz low-mids, light mud clean-up (no deep modern scoop),
+            // iconic 1.55 kHz woody British "kerrang" roar, and airy chimey top end without V30 spike.
+            TptSvf::new(sr, SvfMode::HighPass, 62.0, 0.78, 0.0),
+            TptSvf::new(sr, SvfMode::HighPass, 56.0, 0.707, 0.0),
+            TptSvf::new(sr, SvfMode::LowShelf, 165.0, 0.72, 3.6),
+            TptSvf::new(sr, SvfMode::Bell, 112.0, 1.35, 2.8),
+            TptSvf::new(sr, SvfMode::Bell, 340.0, 0.95, -2.6),
+            TptSvf::new(sr, SvfMode::Bell, 1550.0, 1.05, 3.8),
+            TptSvf::new(sr, SvfMode::Bell, 3850.0, 2.2, -5.8),
+            TptSvf::new(sr, SvfMode::LowPass, 5200.0, 0.74, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 5900.0, 0.707, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 6700.0, 0.707, 0.0),
         ],
         BuiltinCab::AcousticDread => unreachable!(),
     };

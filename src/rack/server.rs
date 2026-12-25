@@ -557,6 +557,7 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             let builtin = match cab.as_str() {
                 "shadow_dark" => BuiltinCab::ShadowDark,
                 "glass_open" => BuiltinCab::GlassOpen,
+                "greenback_4x12" => BuiltinCab::GreenbackVintage,
                 "acoustic_dread" => BuiltinCab::AcousticDread,
                 _ => BuiltinCab::ObsidianV30,
             };

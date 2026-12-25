@@ -84,6 +84,7 @@ impl ObsidianEguiApp {
         let ch_id = match ch {
             ChannelParam::Acoustic => "acoustic",
             ChannelParam::Clean => "clean",
+            ChannelParam::Crunch => "crunch",
             ChannelParam::Rhythm => "rhythm",
             ChannelParam::Lead => "lead",
         };
@@ -109,6 +110,7 @@ impl ObsidianEguiApp {
         match self.params.channel.value() {
             ChannelParam::Acoustic => Color32::from_rgb(218, 178, 108), // Warm Spruce Gold
             ChannelParam::Clean => Color32::from_rgb(78, 205, 196),
+            ChannelParam::Crunch => Color32::from_rgb(124, 201, 92),    // Vintage British Emerald
             ChannelParam::Rhythm => Color32::from_rgb(230, 57, 70),
             ChannelParam::Lead => Color32::from_rgb(244, 162, 97),
         }
@@ -168,6 +170,7 @@ impl ObsidianEguiApp {
         let ch_name = match self.params.channel.value() {
             ChannelParam::Acoustic => "Acoustic",
             ChannelParam::Clean => "Clean",
+            ChannelParam::Crunch => "Crunch",
             ChannelParam::Rhythm => "Rhythm",
             ChannelParam::Lead => "Lead",
         };
@@ -304,13 +307,14 @@ impl NiceEguiApp for ObsidianEguiApp {
         };
         let setter = gui_ctx.param_setter();
 
-        // Sync MIDI Program Change scene requests (PC 0-3) from the audio thread
+        // Sync MIDI Program Change scene requests (PC 0-4) from the audio thread
         let midi_scene = self.telemetry.pending_midi_scene.swap(-1, Ordering::Relaxed);
-        if (0..=3).contains(&midi_scene) {
+        if (0..=4).contains(&midi_scene) {
             let ch = match midi_scene {
                 0 => ChannelParam::Acoustic,
                 1 => ChannelParam::Clean,
-                2 => ChannelParam::Rhythm,
+                2 => ChannelParam::Crunch,
+                3 => ChannelParam::Rhythm,
                 _ => ChannelParam::Lead,
             };
             self.set_param(&setter, &self.params.channel, ch);
@@ -389,10 +393,15 @@ impl NiceEguiApp for ObsidianEguiApp {
                     for (ch, label, color) in [
                         (
                             ChannelParam::Acoustic,
-                            "ACOUSTIC",
+                            "ACOUST",
                             Color32::from_rgb(218, 178, 108),
                         ),
                         (ChannelParam::Clean, "CLEAN", Color32::from_rgb(78, 205, 196)),
+                        (
+                            ChannelParam::Crunch,
+                            "CRUNCH",
+                            Color32::from_rgb(124, 201, 92),
+                        ),
                         (ChannelParam::Rhythm, "RHYTHM", Color32::from_rgb(230, 57, 70)),
                         (ChannelParam::Lead, "LEAD", Color32::from_rgb(244, 162, 97)),
                     ] {
@@ -807,6 +816,7 @@ impl ObsidianEguiApp {
                             (CabPresetParam::ObsidianV30, "V30"),
                             (CabPresetParam::ShadowDark, "Dark"),
                             (CabPresetParam::GlassOpen, "Clean"),
+                            (CabPresetParam::GreenbackVintage, "Grnbk"),
                             (CabPresetParam::AcousticDread, "Acoust"),
                         ] {
                             let selected =
@@ -1603,7 +1613,7 @@ fn draw_geq_fader(
 
 /// Glowing channel selector footswitch.
 fn channel_switch(ui: &mut Ui, label: &str, active: bool, color: Color32) -> bool {
-    let desired = vec2(74.0, 28.0);
+    let desired = vec2(65.0, 28.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
     let bg = if active {
         Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 38)

@@ -245,6 +245,7 @@ impl ObsidianPreset {
         let channel = match params.channel.value() {
             ChannelParam::Acoustic => "acoustic",
             ChannelParam::Clean => "clean",
+            ChannelParam::Crunch => "crunch",
             ChannelParam::Rhythm => "rhythm",
             ChannelParam::Lead => "lead",
         }
@@ -268,6 +269,7 @@ impl ObsidianPreset {
             CabPresetParam::ObsidianV30 => "obsidian_v30",
             CabPresetParam::ShadowDark => "shadow_dark",
             CabPresetParam::GlassOpen => "glass_open",
+            CabPresetParam::GreenbackVintage => "greenback_4x12",
             CabPresetParam::AcousticDread => "acoustic_dread",
         }
         .to_string();
@@ -386,6 +388,7 @@ impl ObsidianPreset {
         match self.channel.as_str() {
             "acoustic" => AmpChannel::Acoustic,
             "clean" => AmpChannel::Clean,
+            "crunch" => AmpChannel::Crunch,
             "lead" => AmpChannel::Lead,
             _ => AmpChannel::Rhythm,
         }
@@ -411,6 +414,7 @@ impl ObsidianPreset {
         match self.builtin_cab.as_str() {
             "shadow_dark" => BuiltinCab::ShadowDark,
             "glass_open" => BuiltinCab::GlassOpen,
+            "greenback_4x12" => BuiltinCab::GreenbackVintage,
             "acoustic_dread" => BuiltinCab::AcousticDread,
             _ => BuiltinCab::ObsidianV30,
         }
@@ -521,6 +525,28 @@ impl ObsidianPreset {
                 self.custom_ir_path = None;
                 BuiltinCab::GlassOpen
             }
+            "crunch" => {
+                self.boost = false;
+                self.tight_hz = 135.0;
+                self.gain = 0.56;
+                self.bass = 0.52;
+                self.mid = 0.62;
+                self.treble = 0.58;
+                self.depth = 0.52;
+                self.presence = 0.56;
+                self.gate_thresh_db = -62.0;
+                self.chug_tamer = 0.18;
+                self.chorus_enabled = false;
+                self.delay_enabled = false;
+                self.reverb_enabled = true;
+                self.reverb_decay = 0.56;
+                self.reverb_tone_hz = 4600.0;
+                self.reverb_mix = 0.18;
+                self.builtin_cab = "greenback_4x12".to_string();
+                self.active_ir_name = BuiltinCab::GreenbackVintage.name().to_string();
+                self.custom_ir_path = None;
+                BuiltinCab::GreenbackVintage
+            }
             "lead" => {
                 self.boost = true;
                 self.tight_hz = 135.0;
@@ -574,6 +600,7 @@ impl ObsidianPreset {
         match self.channel.as_str() {
             "acoustic" => ChannelParam::Acoustic,
             "clean" => ChannelParam::Clean,
+            "crunch" => ChannelParam::Crunch,
             "lead" => ChannelParam::Lead,
             _ => ChannelParam::Rhythm,
         }
@@ -602,6 +629,7 @@ impl ObsidianPreset {
         match self.builtin_cab.as_str() {
             "shadow_dark" => CabPresetParam::ShadowDark,
             "glass_open" => CabPresetParam::GlassOpen,
+            "greenback_4x12" => CabPresetParam::GreenbackVintage,
             "acoustic_dread" => CabPresetParam::AcousticDread,
             _ => CabPresetParam::ObsidianV30,
         }

@@ -20,6 +20,7 @@
       --accent: #e63946;
       --ch-ac: #dab26c;
       --ch-cl: #4ecdc4;
+      --ch-cr: #7cc95c;
       --ch-rh: #e63946;
       --ch-ld: #f4a261;
       --eq: #f4b84c;
@@ -52,15 +53,16 @@
     .meter-fill { height: 100%; width: 0%; background: var(--ok); transition: width 0.04s linear; }
     .meter-fill.hot { background: #ef4444; }
 
-    .ch-grid { display: grid; grid-template-columns: repeat(4, 1fr) auto; gap: 6px; margin-top: 9px; }
+    .ch-grid { display: grid; grid-template-columns: repeat(5, 1fr) auto; gap: 5px; margin-top: 9px; }
     .ch-btn {
-      padding: 9px 4px; border-radius: 7px; border: 1px solid var(--border);
-      background: var(--card); color: var(--muted); font-size: 11px; font-weight: 800;
-      letter-spacing: 0.04em; cursor: pointer; text-align: center; transition: all 0.12s;
+      padding: 9px 2px; border-radius: 7px; border: 1px solid var(--border);
+      background: var(--card); color: var(--muted); font-size: 10.5px; font-weight: 800;
+      letter-spacing: 0.03em; cursor: pointer; text-align: center; transition: all 0.12s;
     }
     .ch-btn.active { color: #0f1116; border-color: transparent; }
     .ch-btn[data-ch="acoustic"].active { background: var(--ch-ac); }
     .ch-btn[data-ch="clean"].active { background: var(--ch-cl); }
+    .ch-btn[data-ch="crunch"].active { background: var(--ch-cr); }
     .ch-btn[data-ch="rhythm"].active { background: var(--ch-rh); color: #fff; }
     .ch-btn[data-ch="lead"].active { background: var(--ch-ld); }
     .auto-btn {
@@ -295,8 +297,9 @@
       </div>
 
       <div class="ch-grid">
-        <button class="ch-btn" data-ch="acoustic" onclick="selectChannel('acoustic')">ACOUSTIC</button>
+        <button class="ch-btn" data-ch="acoustic" onclick="selectChannel('acoustic')">ACOUST</button>
         <button class="ch-btn" data-ch="clean" onclick="selectChannel('clean')">CLEAN</button>
+        <button class="ch-btn" data-ch="crunch" onclick="selectChannel('crunch')">CRUNCH</button>
         <button class="ch-btn active" data-ch="rhythm" onclick="selectChannel('rhythm')">RHYTHM</button>
         <button class="ch-btn" data-ch="lead" onclick="selectChannel('lead')">LEAD</button>
         <button class="auto-btn on" id="btn-auto-eq" onclick="toggleBool('auto_eq')">AUTO</button>
@@ -521,6 +524,7 @@
         <div class="pill-row" style="margin-bottom:10px;">
           <button class="pill" data-cab="obsidian_v30" onclick="send({cmd:'select_cab',cab:'obsidian_v30'})">4x12 V30</button>
           <button class="pill" data-cab="shadow_dark" onclick="send({cmd:'select_cab',cab:'shadow_dark'})">4x12 Dark</button>
+          <button class="pill" data-cab="greenback_4x12" onclick="send({cmd:'select_cab',cab:'greenback_4x12'})">4x12 Grnbk</button>
           <button class="pill" data-cab="glass_open" onclick="send({cmd:'select_cab',cab:'glass_open'})">2x12 Clean</button>
           <button class="pill" data-cab="acoustic_dread" onclick="send({cmd:'select_cab',cab:'acoustic_dread'})">Acoustic</button>
         </div>
@@ -817,6 +821,7 @@
     const ACCENTS = {
       acoustic: '#dab26c',
       clean: '#4ecdc4',
+      crunch: '#7cc95c',
       rhythm: '#e63946',
       lead: '#f4a261'
     };

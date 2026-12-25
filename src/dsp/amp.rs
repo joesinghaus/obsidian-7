@@ -20,6 +20,7 @@ pub enum AmpChannel {
     Clean = 1,
     Rhythm = 2,
     Lead = 3,
+    Crunch = 4,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +122,11 @@ pub struct MetalAmp {
     ac_slow_att: f32,
     ac_env_rel: f32,
 
+    // Crunch bright cap & analytical iron output-transformer flux state
+    cr_bright_hp: OnePoleHp,
+    cr_flux_lp: OnePoleLp,
+    cr_flux_state: f32,
+
     // Main cascaded preamp inter-stage filters
     stage1_bright: TptSvf,
     inter1_hp: OnePoleHp,
@@ -209,6 +215,10 @@ impl MetalAmp {
             ac_slow_att: 0.999,
             ac_env_rel: 0.999,
 
+            cr_bright_hp: OnePoleHp::new(os_sr, 2800.0),
+            cr_flux_lp: OnePoleLp::new(base_sr, 320.0),
+            cr_flux_state: 0.0,
+
             stage1_bright: TptSvf::new(os_sr, SvfMode::HighShelf, 1800.0, 0.707, 2.5),
             inter1_hp: OnePoleHp::new(os_sr, 65.0),
             inter1_lp: OnePoleLp::new(os_sr, 5200.0),
@@ -284,6 +294,7 @@ impl MetalAmp {
         self.power_depth.set_sample_rate(self.base_sr);
         self.power_presence.set_sample_rate(self.base_sr);
         self.power_lp.set_cutoff(self.base_sr, 8500.0);
+        self.cr_flux_lp.set_cutoff(self.base_sr, 320.0);
         self.cache_valid = false;
     }
 
@@ -310,6 +321,7 @@ impl MetalAmp {
         self.ac_snap_lp.set_cutoff(self.os_sr, 8200.0);
         self.ac_exc_bp.set_sample_rate(self.os_sr);
         self.ac_exc_hp.set_cutoff(self.os_sr, 4200.0);
+        self.cr_bright_hp.set_cutoff(self.os_sr, 2800.0);
 
         self.stage1_bright.set_sample_rate(self.os_sr);
         self.inter1_hp.set_cutoff(self.os_sr, 65.0);
@@ -346,6 +358,9 @@ impl MetalAmp {
         self.ac_exc_hp.reset();
         self.ac_fast_env = 0.0;
         self.ac_slow_env = 0.0;
+        self.cr_bright_hp.reset();
+        self.cr_flux_lp.reset();
+        self.cr_flux_state = 0.0;
         self.stage1_bright.reset();
         self.inter1_hp.reset();
         self.inter1_lp.reset();
@@ -441,6 +456,7 @@ impl MetalAmp {
         let main_out = match ctrl.channel {
             AmpChannel::Acoustic => self.process_acoustic_preamp(x, ctrl.gain),
             AmpChannel::Clean => self.process_clean_preamp(x, ctrl.gain),
+            AmpChannel::Crunch => self.process_crunch_preamp(x, ctrl.gain),
             AmpChannel::Rhythm => self.process_rhythm_preamp(x, ctrl.gain),
             AmpChannel::Lead => self.process_lead_preamp(x, ctrl.gain),
         };
@@ -573,6 +589,40 @@ impl MetalAmp {
     }
 
     #[inline(always)]
+    fn process_crunch_preamp(&mut self, input: f32, gain: f32) -> f32 {
+        // Opeth / Laney GH100L / Marshall JMP British progressive crunch:
+        // Only 2 open ECC83 preamp stages + classic gain-dependent bright cap so light picking
+        // stays bell-like and glassy, while digging in drives both preamp and EL34 power stage
+        // into rich, dark, woody midrange harmonic growl.
+        let g = gain.clamp(0.0, 1.0);
+        let pot = 0.56 + g * 1.38 + g * g * 0.62;
+
+        let pos = input.max(0.0);
+        if pos > self.grid_env {
+            self.grid_env = self.grid_att * self.grid_env + (1.0 - self.grid_att) * pos;
+        } else {
+            self.grid_env =
+                self.grid_rel_lead * self.grid_env + (1.0 - self.grid_rel_lead) * pos;
+        }
+        let dyn_bias = (self.grid_env * 0.28).min(0.18);
+
+        // Classic Marshall bright cap: keeps sparkle & chime alive at low-to-mid gain,
+        // naturally tapers off as gain climbs so cranked crunch stays thick and never piercing.
+        let bright = self.cr_bright_hp.process(input) * ((1.0 - g) * 0.44);
+
+        // Stage 1: warm asymmetric British input triode
+        let mut x = Self::triode_stage(input * 1.48 + bright, 1.32 + g * 1.72, 0.06);
+        x = self.inter1_lp.process(self.inter1_hp.process(x));
+
+        // Stage 2: woody 980 Hz British mid-bark + dynamic cathode-follower compression
+        x *= pot;
+        x = self.inter2_mid_focus.process(x);
+        x = Self::triode_stage(x, 1.42 + g * 2.48, -0.07 - dyn_bias * 0.36);
+        x = self.inter3_lp.process(self.stage4_dc.process(x));
+        x * 0.78
+    }
+
+    #[inline(always)]
     fn process_rhythm_preamp(&mut self, input: f32, gain: f32) -> f32 {
         let g = gain.clamp(0.0, 1.0);
         let pot = 0.36 + g * 1.10 + g * g * 0.65;
@@ -658,6 +708,7 @@ impl MetalAmp {
             let effective_tight = match ctrl.channel {
                 AmpChannel::Acoustic => (ctrl.tight_hz * 0.45).clamp(55.0, 140.0) as f64,
                 AmpChannel::Clean => (ctrl.tight_hz * 0.40).clamp(40.0, 120.0) as f64,
+                AmpChannel::Crunch => (ctrl.tight_hz * 0.68).clamp(65.0, 190.0) as f64,
                 AmpChannel::Rhythm => ctrl.tight_hz.clamp(60.0, 350.0) as f64,
                 AmpChannel::Lead => (ctrl.tight_hz * 0.65).clamp(50.0, 210.0) as f64,
             };
@@ -714,6 +765,15 @@ impl MetalAmp {
 
         if ch_changed {
             match ctrl.channel {
+                AmpChannel::Crunch => {
+                    // Woody British Laney/Marshall midrange growl (980 Hz), open chime (5.4 kHz),
+                    // and warm vintage low-mid body (far fuller than Rhythm's -3.5 dB metal scoop!)
+                    self.inter2_mid_focus
+                        .set_params(SvfMode::Bell, 980.0, 0.78, 2.8);
+                    self.inter3_lp.set_cutoff(self.os_sr, 5400.0);
+                    self.power_low_body
+                        .set_params(SvfMode::Bell, 340.0, 0.80, -0.6);
+                }
                 AmpChannel::Rhythm => {
                     self.inter2_mid_focus
                         .set_params(SvfMode::Bell, 1850.0, 1.2, 2.8);
@@ -814,6 +874,7 @@ impl MetalAmp {
             self.power_dc.process(lim)
         } else {
             let sag_depth = match ctrl.channel {
+                AmpChannel::Crunch => 0.34,
                 AmpChannel::Rhythm => 0.12,
                 AmpChannel::Lead => 0.16,
                 AmpChannel::Clean | AmpChannel::Acoustic => 0.0,
@@ -827,13 +888,29 @@ impl MetalAmp {
             let rail = 1.0 / (1.0 + self.sag_env * sag_depth);
 
             let power_drive = match ctrl.channel {
+                AmpChannel::Crunch => 1.55 + ctrl.gain.clamp(0.0, 1.0) * 0.65,
                 AmpChannel::Rhythm => 1.05,
                 AmpChannel::Lead => 1.12,
                 AmpChannel::Clean | AmpChannel::Acoustic => 1.0,
             };
             let s = pre_out * power_drive * rail;
-            let y = s / (1.0 + 0.55 * s * s).sqrt();
-            self.power_low_body.process(self.power_dc.process(y))
+            let mut y = if ctrl.channel == AmpChannel::Crunch {
+                // Push-pull EL34 soft power-tube overdrive + analytical output-transformer
+                // iron-core flux saturation (saturates <320 Hz lows warmly with subtle
+                // magnetic hysteresis while mids/chime stay open and fizz-free)
+                let pt = s / (1.0 + 0.72 * s * s).sqrt();
+                let low = self.cr_flux_lp.process(pt);
+                let high = pt - low;
+                let flux_in = low * 1.22 + self.cr_flux_state * 0.12;
+                let flux_sat = flux_in / (1.0 + 0.55 * flux_in * flux_in).sqrt();
+                self.cr_flux_state = self.cr_flux_state * 0.72 + flux_sat * 0.28;
+                // Calibrated to match Rhythm/Clean/Lead headroom with zero bus clipping even when boosted
+                ((flux_sat * 0.78 + self.cr_flux_state * 0.12) + high) * 0.62
+            } else {
+                s / (1.0 + 0.55 * s * s).sqrt()
+            };
+            y = self.power_low_body.process(self.power_dc.process(y));
+            y
         };
 
         // 3. Authoritative 3-band Tone Stack (Bass / Mid / Treble)

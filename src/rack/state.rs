@@ -532,11 +532,12 @@ impl RackShared {
             return;
         }
 
-        // Classic 4-channel mode when Song Mode is OFF
-        let ch = match program % 4 {
+        // Classic 5-channel mode when Song Mode is OFF
+        let ch = match program % 5 {
             0 => "acoustic",
             1 => "clean",
-            2 => "rhythm",
+            2 => "crunch",
+            3 => "rhythm",
             _ => "lead",
         };
         let cab_swap = self
