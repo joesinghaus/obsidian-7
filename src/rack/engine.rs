@@ -18,8 +18,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::f32::consts::PI;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// Real-time 1-in -> 4-out (FOH L/R + IEM L/R) Obsidian-7 rack processor.
 pub struct RackDspProcessor {
@@ -49,6 +49,7 @@ pub struct AudioOptions {
     pub buffer_size: u32,
     pub sample_rate: u32,
     pub headless: bool,
+    pub no_input: bool,
 }
 
 impl Default for AudioOptions {
@@ -58,6 +59,7 @@ impl Default for AudioOptions {
             buffer_size: 128,
             sample_rate: 48_000,
             headless: false,
+            no_input: false,
         }
     }
 }
@@ -342,22 +344,131 @@ impl RackDspProcessor {
     }
 }
 
-/// Active audio + MIDI runtime handles (keep alive for duration of server).
+/// Active audio + MIDI runtime supervisor (keeps watchdog alive for duration of server).
 pub struct RackHardwareHandles {
-    _in_stream: Option<cpal::Stream>,
-    _out_stream: Option<cpal::Stream>,
-    _midi_conn: Option<midir::MidiInputConnection<()>>,
+    stop: Arc<AtomicBool>,
+    watchdog: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for RackHardwareHandles {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.watchdog.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+const PRO_AUDIO_KEYWORDS: &[&str] = &[
+    "motu",
+    "m4",
+    "m2",
+    "umc",
+    "scarlett",
+    "focusrite",
+    "audient",
+    "evo",
+    "ssl",
+    "pisound",
+    "usb audio",
+    "usb-audio",
+    "presonus",
+    "steinberg",
+    "rme",
+    "apollo",
+    "universal audio",
+    "roland",
+    "boss",
+    "helix",
+    "axe-fx",
+    "fractal",
+    "kemper",
+    "quad cortex",
+    "neural",
+    "behringer",
+    "hi-z",
+    "interface",
+    "hw:",
+];
+
+fn is_pro_audio_name(name: &str) -> bool {
+    let l = name.to_lowercase();
+    !l.contains("hdmi") && PRO_AUDIO_KEYWORDS.iter().any(|kw| l.contains(kw))
+}
+
+/// Decide whether an input capture device is safe to open automatically:
+/// - Never opens any capture stream when `--no-input` is set.
+/// - Always allows explicit `--audio-device <hint>` matches.
+/// - Always allows pro USB audio interfaces (MOTU M4, Scarlett, UMC, etc.).
+/// - Blocks built-in laptop/webcam/Continuity mics and Bluetooth headsets (e.g., AirPods,
+///   Blue Moon) so macOS testing never creates speaker feedback or forces Bluetooth HFP voice mode.
+pub fn is_safe_auto_input_device(
+    in_name: &str,
+    out_name: &str,
+    device_hint: Option<&str>,
+    no_input: bool,
+) -> bool {
+    if no_input {
+        return false;
+    }
+    if let Some(hint) = device_hint {
+        let needle = hint.to_lowercase();
+        if in_name.to_lowercase().contains(&needle) {
+            return true;
+        }
+    }
+    if is_pro_audio_name(in_name) {
+        return true;
+    }
+
+    let in_l = in_name.to_lowercase();
+    let out_l = out_name.to_lowercase();
+
+    const UNSAFE_MICS: &[&str] = &[
+        "macbook",
+        "built-in",
+        "internal",
+        "microphone",
+        "iphone",
+        "continuity",
+        "webcam",
+        "facetime",
+        "brio",
+        "airpods",
+        "bluetooth",
+        "hands-free",
+        "headset",
+        "headphone",
+        "earbuds",
+        "buds",
+        "bose",
+        "jabra",
+        "beats",
+        "wh-1000",
+        "wf-1000",
+    ];
+    if UNSAFE_MICS.iter().any(|kw| in_l.contains(kw)) {
+        return false;
+    }
+
+    // Same non-interface name for both input and output (typical Bluetooth headset like "Blue Moon")
+    if !in_l.is_empty() && in_l == out_l {
+        return false;
+    }
+
+    true
 }
 
 /// Pick the best audio device:
-/// 1. Explicit `--audio-device <substring>` if provided
+/// 1. Explicit `--audio-device <substring>` if provided (returns `(device, matched_hint)`)
 /// 2. Auto-prefer USB pro-audio interfaces (MOTU M4/M2, UMC404HD, Scarlett, Audient, SSL) over HDMI/built-in
-/// 3. OS default device fallback
+/// 3. OS default device fallback (skipped when `require_hint` is true so we keep watching for `M4`)
 fn pick_device<I: Iterator<Item = cpal::Device>>(
     devices: Option<I>,
     default_dev: Option<cpal::Device>,
     hint: Option<&str>,
-) -> Option<cpal::Device> {
+    require_hint: bool,
+) -> Option<(cpal::Device, bool)> {
     let list: Vec<cpal::Device> = devices.map(|it| it.collect()).unwrap_or_default();
     if let Some(h) = hint {
         let needle = h.to_lowercase();
@@ -366,15 +477,14 @@ fn pick_device<I: Iterator<Item = cpal::Device>>(
                 .map(|n| n.to_lowercase().contains(&needle))
                 .unwrap_or(false)
         }) {
-            return Some(d.clone());
+            return Some((d.clone(), true));
+        }
+        if require_hint {
+            return None;
         }
     }
 
-    const PREFERRED: &[&str] = &[
-        "motu", "m4", "m2", "umc", "scarlett", "focusrite", "audient", "evo", "ssl", "pisound",
-        "usb audio",
-    ];
-    for kw in PREFERRED {
+    for kw in PRO_AUDIO_KEYWORDS {
         if let Some(d) = list.iter().find(|d| {
             d.name()
                 .map(|n| {
@@ -383,10 +493,12 @@ fn pick_device<I: Iterator<Item = cpal::Device>>(
                 })
                 .unwrap_or(false)
         }) {
-            return Some(d.clone());
+            return Some((d.clone(), false));
         }
     }
-    default_dev.or_else(|| list.into_iter().next())
+    default_dev
+        .or_else(|| list.into_iter().next())
+        .map(|d| (d, false))
 }
 
 /// Build a low-latency `cpal::StreamConfig` pinned to `target_sr` (48 kHz) and `Fixed(buf_size)` when supported.
@@ -432,74 +544,276 @@ fn build_low_latency_config(
     (cfg, sr.0, channels as usize)
 }
 
-/// Start live `cpal` audio I/O (auto-selecting MOTU M4 / USB audio at fixed low latency) + `midir` FCB1010 MIDI.
+struct ActiveAudioSession {
+    _in_stream: Option<cpal::Stream>,
+    _out_stream: cpal::Stream,
+    device_name: String,
+    is_pro: bool,
+    matched_hint: bool,
+    broken: Arc<AtomicBool>,
+    callbacks: Arc<AtomicU64>,
+    last_callbacks: u64,
+    stall_ticks: u32,
+}
+
+struct HeadlessSimHandle {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for HeadlessSimHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Start live `cpal` audio I/O + `midir` FCB1010 MIDI under a stage-grade hot-plug watchdog.
+///
+/// - Handles late-booted USB audio interfaces (e.g., MOTU M4 enumerating after Pi 5 boot).
+/// - Automatically recovers if a USB audio or MIDI cable is unplugged and replugged mid-soundcheck.
+/// - Detects stalled audio callbacks and silently vanished USB devices every ~1.5 s.
 pub fn start_hardware(
+    shared: Arc<RackShared>,
+    initial_ir_rx: rtrb::Consumer<Vec<f32>>,
+    initial_ir_recycle_tx: rtrb::Producer<Vec<f32>>,
+    opts: AudioOptions,
+) -> RackHardwareHandles {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = stop.clone();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+
+    let watchdog = std::thread::spawn(move || {
+        // Take ownership of initial IR queues so first attach reuses them directly;
+        // subsequent hot-plug reconnects cleanly rotate via `shared.swap_ir_channel()`.
+        let mut pending_ir = Some((initial_ir_rx, initial_ir_recycle_tx));
+        let mut next_ir_pair = |shared: &Arc<RackShared>| -> (rtrb::Consumer<Vec<f32>>, rtrb::Producer<Vec<f32>>) {
+            pending_ir
+                .take()
+                .unwrap_or_else(|| shared.swap_ir_channel())
+        };
+
+        let mut audio: Option<ActiveAudioSession> = None;
+        let mut headless_sim: Option<HeadlessSimHandle> = None;
+        let mut midi: Option<(String, midir::MidiInputConnection<()>)> = None;
+        let mut first_pass = true;
+
+        loop {
+            // --- 1. MIDI hot-plug monitor ---
+            if midi_subsystem_available() {
+                let ports = list_midi_port_names();
+                if let Some((ref active_name, _)) = midi {
+                    if !ports.iter().any(|p| p == active_name) {
+                        let lost = active_name.clone();
+                        midi = None;
+                        if let Ok(mut n) = shared.midi_device_name.write() {
+                            *n = "No MIDI controller (watching...)".to_string();
+                        }
+                        eprintln!("MIDI disconnected: {lost} — watching for reconnect");
+                        shared.broadcast_notice("warn", format!("MIDI disconnected: {lost}"));
+                    }
+                }
+                if midi.is_none() && !ports.is_empty() {
+                    if let Some((name, conn)) = start_midi_listener(shared.clone()) {
+                        midi = Some((name.clone(), conn));
+                        if !first_pass {
+                            eprintln!("MIDI reconnected: {name}");
+                            shared.broadcast_notice("ok", format!("MIDI connected: {name}"));
+                        }
+                    }
+                }
+            }
+
+            // --- 2. Audio health & hot-plug monitor ---
+            if opts.headless {
+                if headless_sim.is_none() {
+                    if let Ok(mut name) = shared.audio_device_name.write() {
+                        *name = format!(
+                            "Headless Sim ({} Hz • {} smp • 4-Out FOH+IEM)",
+                            opts.sample_rate, opts.buffer_size
+                        );
+                    }
+                    shared
+                        .telemetry
+                        .sample_rate
+                        .store(opts.sample_rate as f32, Ordering::Relaxed);
+                    shared.telemetry.output_channels.store(4.0, Ordering::Relaxed);
+                    let (rx, rec_tx) = next_ir_pair(&shared);
+                    headless_sim = Some(spawn_headless_dsp_thread(shared.clone(), rx, rec_tx));
+                }
+            } else {
+                // Check whether an active audio stream failed, vanished, or stalled
+                let mut drop_audio_reason: Option<String> = None;
+                if let Some(ref mut sess) = audio {
+                    let cur_cb = sess.callbacks.load(Ordering::Relaxed);
+                    if cur_cb == sess.last_callbacks {
+                        sess.stall_ticks = sess.stall_ticks.saturating_add(1);
+                    } else {
+                        sess.last_callbacks = cur_cb;
+                        sess.stall_ticks = 0;
+                    }
+
+                    let host = cpal::default_host();
+                    let still_present = device_name_present(host.output_devices().ok(), &sess.device_name);
+
+                    if sess.broken.load(Ordering::Acquire) {
+                        drop_audio_reason = Some(format!("Audio stream error on {}", sess.device_name));
+                    } else if !still_present {
+                        drop_audio_reason = Some(format!("Audio unplugged: {}", sess.device_name));
+                    } else if sess.stall_ticks >= 3 {
+                        drop_audio_reason = Some(format!("Audio stream stalled on {}", sess.device_name));
+                    } else if !sess.matched_hint {
+                        if let Some(ref hint) = opts.device_hint {
+                            if any_device_matches(host.output_devices().ok(), hint) {
+                                drop_audio_reason = Some(format!("Preferred audio '{hint}' appeared"));
+                            }
+                        } else if !sess.is_pro && any_pro_device_present(host.output_devices().ok()) {
+                            drop_audio_reason = Some("USB audio interface plugged in".to_string());
+                        }
+                    }
+                }
+
+                if let Some(reason) = drop_audio_reason {
+                    eprintln!("Audio watchdog: {reason} — reconnecting...");
+                    audio = None; // Drops old streams cleanly before re-opening
+                    if let Ok(mut name) = shared.audio_device_name.write() {
+                        *name = "Audio Reconnecting...".to_string();
+                    }
+                    shared.broadcast_notice("warn", reason);
+                }
+
+                // Attempt to open audio device if none is active
+                if audio.is_none() {
+                    let (rx, rec_tx) = next_ir_pair(&shared);
+                    match open_audio_session(shared.clone(), rx, rec_tx, &opts) {
+                        Ok(sess) => {
+                            // Stop headless fallback cleanly once real hardware takes over
+                            headless_sim = None;
+                            let dev_label = shared
+                                .audio_device_name
+                                .read()
+                                .map(|s| s.clone())
+                                .unwrap_or_else(|_| sess.device_name.clone());
+                            audio = Some(sess);
+                            if !first_pass {
+                                eprintln!("Audio connected: {dev_label}");
+                                shared.broadcast_notice("ok", format!("Audio connected: {dev_label}"));
+                            }
+                        }
+                        Err(status_msg) => {
+                            if let Ok(mut name) = shared.audio_device_name.write() {
+                                *name = status_msg;
+                            }
+                            if headless_sim.is_none() {
+                                shared
+                                    .telemetry
+                                    .sample_rate
+                                    .store(opts.sample_rate as f32, Ordering::Relaxed);
+                                shared.telemetry.output_channels.store(4.0, Ordering::Relaxed);
+                                let (hrx, hrec_tx) = shared.swap_ir_channel();
+                                headless_sim =
+                                    Some(spawn_headless_dsp_thread(shared.clone(), hrx, hrec_tx));
+                            }
+                        }
+                    }
+                }
+            }
+
+            if first_pass {
+                first_pass = false;
+                let _ = ready_tx.send(());
+            }
+
+            // Sleep ~1.5 s in responsive 150 ms increments so Ctrl-C shutdown is instant
+            for _ in 0..10 {
+                if stop_bg.load(Ordering::Relaxed) {
+                    drop(audio);
+                    drop(headless_sim);
+                    drop(midi);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+    });
+
+    // Wait briefly for initial device attach so the CLI startup banner prints accurate device names
+    let _ = ready_rx.recv_timeout(Duration::from_secs(2));
+
+    RackHardwareHandles {
+        stop,
+        watchdog: Some(watchdog),
+    }
+}
+
+fn device_name_present<I: Iterator<Item = cpal::Device>>(devices: Option<I>, target: &str) -> bool {
+    devices
+        .map(|it| {
+            it.into_iter()
+                .any(|d| d.name().map(|n| n == target).unwrap_or(false))
+        })
+        .unwrap_or(false)
+}
+
+fn any_device_matches<I: Iterator<Item = cpal::Device>>(devices: Option<I>, hint: &str) -> bool {
+    let needle = hint.to_lowercase();
+    devices
+        .map(|it| {
+            it.into_iter().any(|d| {
+                d.name()
+                    .map(|n| n.to_lowercase().contains(&needle))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn any_pro_device_present<I: Iterator<Item = cpal::Device>>(devices: Option<I>) -> bool {
+    devices
+        .map(|it| {
+            it.into_iter()
+                .any(|d| d.name().map(|n| is_pro_audio_name(&n)).unwrap_or(false))
+        })
+        .unwrap_or(false)
+}
+
+fn open_audio_session(
     shared: Arc<RackShared>,
     mut ir_rx: rtrb::Consumer<Vec<f32>>,
     mut ir_recycle_tx: rtrb::Producer<Vec<f32>>,
-    opts: AudioOptions,
-) -> RackHardwareHandles {
-    // 1. Start MIDI listener for FCB1010 (or any attached MIDI controller)
-    let midi_conn = start_midi_listener(shared.clone());
-
-    if opts.headless {
-        if let Ok(mut name) = shared.audio_device_name.write() {
-            *name = format!(
-                "Headless Sim ({} Hz • {} smp • 4-Out FOH+IEM)",
-                opts.sample_rate, opts.buffer_size
-            );
-        }
-        shared
-            .telemetry
-            .sample_rate
-            .store(opts.sample_rate as f32, Ordering::Relaxed);
-        shared.telemetry.output_channels.store(4.0, Ordering::Relaxed);
-        spawn_headless_dsp_thread(shared, ir_rx, ir_recycle_tx);
-        return RackHardwareHandles {
-            _in_stream: None,
-            _out_stream: None,
-            _midi_conn: midi_conn,
-        };
+    opts: &AudioOptions,
+) -> Result<ActiveAudioSession, String> {
+    // On Linux, pre-check `/proc/asound/cards` before invoking libasound enumeration
+    // so waiting for a late-booted or unplugged USB interface produces zero ALSA stderr spam.
+    #[cfg(target_os = "linux")]
+    if !linux_sound_card_ready(opts.device_hint.as_deref()) {
+        return Err(match opts.device_hint {
+            Some(ref h) => format!("Waiting for Audio ({h}) • Headless Sim"),
+            None => "No Audio Device (Headless Sim)".to_string(),
+        });
     }
 
-    // 2. Start live CPAL audio I/O (preferring MOTU M4 / USB audio over HDMI)
     let host = cpal::default_host();
-    let out_dev = match pick_device(
+    // When an explicit `--audio-device` (e.g. M4) is requested, wait for it instead of locking onto HDMI!
+    let require_hint = opts.device_hint.is_some();
+    let (out_dev, matched_hint) = pick_device(
         host.output_devices().ok(),
         host.default_output_device(),
         opts.device_hint.as_deref(),
-    ) {
-        Some(d) => d,
-        None => {
-            if let Ok(mut name) = shared.audio_device_name.write() {
-                *name = "No Audio Device (Headless Sim)".to_string();
-            }
-            spawn_headless_dsp_thread(shared, ir_rx, ir_recycle_tx);
-            return RackHardwareHandles {
-                _in_stream: None,
-                _out_stream: None,
-                _midi_conn: midi_conn,
-            };
-        }
-    };
+        require_hint,
+    )
+    .ok_or_else(|| match opts.device_hint {
+        Some(ref h) => format!("Waiting for Audio ({h}) • Headless Sim"),
+        None => "No Audio Device (Headless Sim)".to_string(),
+    })?;
 
     let dev_name = out_dev.name().unwrap_or_else(|_| "Default Audio".to_string());
-    let out_default = match out_dev.default_output_config() {
-        Ok(c) => c,
-        Err(_) => {
-            if let Ok(mut name) = shared.audio_device_name.write() {
-                *name = "Headless Sim (48 kHz • 4-Out FOH+IEM)".to_string();
-            }
-            shared.telemetry.sample_rate.store(48_000.0, Ordering::Relaxed);
-            shared.telemetry.output_channels.store(4.0, Ordering::Relaxed);
-            spawn_headless_dsp_thread(shared, ir_rx, ir_recycle_tx);
-            return RackHardwareHandles {
-                _in_stream: None,
-                _out_stream: None,
-                _midi_conn: midi_conn,
-            };
-        }
-    };
+    let is_pro = is_pro_audio_name(&dev_name);
+    let out_default = out_dev
+        .default_output_config()
+        .map_err(|_| "Headless Sim (Audio Stream Unavailable)".to_string())?;
 
     let out_ranges: Vec<_> = out_dev
         .supported_output_configs()
@@ -513,39 +827,34 @@ pub fn start_hardware(
         cpal::BufferSize::Fixed(n) => format!("{n} smp"),
         cpal::BufferSize::Default => "auto".to_string(),
     };
-    shared.telemetry.sample_rate.store(sr, Ordering::Relaxed);
-    shared
-        .telemetry
-        .output_channels
-        .store(out_ch as f32, Ordering::Relaxed);
-    if let Ok(mut name) = shared.audio_device_name.write() {
-        *name = format!("{dev_name} ({out_ch} ch @ {actual_sr} Hz, {buf_label})");
-    }
+
+    let broken = Arc::new(AtomicBool::new(false));
+    let callbacks = Arc::new(AtomicU64::new(0));
 
     // Lock-free ring buffer bridging input callback -> output callback
     let (mut in_tx, mut in_rx) = rtrb::RingBuffer::<f32>::new(8192);
-    let in_dev = pick_device(
-        host.input_devices().ok(),
-        host.default_input_device(),
-        opts.device_hint.as_deref(),
-    );
-    // Safety guard: never auto-open a built-in laptop microphone into built-in speakers
-    // (causes instant acoustic feedback through a high-gain guitar amp!).
-    let out_lower = dev_name.to_lowercase();
-    let in_dev = in_dev.filter(|d| {
-        if opts.device_hint.is_some() {
-            return true;
-        }
-        let in_name = d.name().unwrap_or_default().to_lowercase();
-        let is_builtin_mic = in_name.contains("macbook")
-            || in_name.contains("built-in")
-            || in_name.contains("microphone")
-            || in_name.contains("mic");
-        let is_builtin_spk = out_lower.contains("macbook")
-            || out_lower.contains("built-in")
-            || out_lower.contains("speakers");
-        !(is_builtin_mic && is_builtin_spk)
-    });
+    let in_dev = if opts.no_input {
+        None
+    } else {
+        pick_device(
+            host.input_devices().ok(),
+            host.default_input_device(),
+            opts.device_hint.as_deref(),
+            require_hint,
+        )
+        .map(|(d, _)| d)
+        .filter(|d| {
+            let in_name = d.name().unwrap_or_default();
+            is_safe_auto_input_device(
+                &in_name,
+                &dev_name,
+                opts.device_hint.as_deref(),
+                opts.no_input,
+            )
+        })
+    };
+
+    let broken_in = broken.clone();
     let in_stream = in_dev.and_then(|in_dev| {
         let in_default = in_dev.default_input_config().ok()?;
         let in_ranges: Vec<_> = in_dev
@@ -564,28 +873,29 @@ pub fn start_hardware(
                         let _ = in_tx.push(frame[0]);
                     }
                 },
-                |err| eprintln!("Audio input stream error: {err}"),
+                move |err| {
+                    eprintln!("Audio input stream error: {err}");
+                    broken_in.store(true, Ordering::Release);
+                },
                 None,
             )
             .ok()?;
-        let _ = stream.play();
+        stream.play().ok()?;
         Some(stream)
     });
-    if in_stream.is_none() {
-        if let Ok(mut name) = shared.audio_device_name.write() {
-            *name = format!("{dev_name} ({out_ch} ch @ {actual_sr} Hz, {buf_label} • mic muted)");
-        }
-    }
 
     let init_ir = shared.build_initial_ir(sr as f64);
     let mut dsp = RackDspProcessor::new(sr, &init_ir);
     let shared_out = shared.clone();
     let mut mono_in = vec![0.0_f32; 2048];
+    let broken_out = broken.clone();
+    let cb_out = callbacks.clone();
 
     let out_stream = out_dev
         .build_output_stream(
             &stream_cfg,
             move |data: &mut [f32], _| {
+                cb_out.fetch_add(1, Ordering::Relaxed);
                 // Check lock-free IR hot-swap queue
                 while let Ok(new_ir) = ir_rx.pop() {
                     dsp.set_ir_realtime(&new_ir);
@@ -608,24 +918,42 @@ pub fn start_hardware(
 
                 dsp.process_block(&mono_in[..frames], data, out_ch, &snap, &shared_out);
             },
-            |err| eprintln!("Audio output stream error: {err}"),
+            move |err| {
+                eprintln!("Audio output stream error: {err}");
+                broken_out.store(true, Ordering::Release);
+            },
             None,
         )
-        .ok();
+        .map_err(|_| "Headless Sim (Audio Stream Unavailable)".to_string())?;
 
-    if let Some(ref s) = out_stream {
-        let _ = s.play();
-    } else {
-        if let Ok(mut name) = shared.audio_device_name.write() {
-            *name = "Headless Sim (Audio Stream Unavailable)".to_string();
+    out_stream
+        .play()
+        .map_err(|_| "Headless Sim (Audio Stream Unavailable)".to_string())?;
+
+    shared.telemetry.sample_rate.store(sr, Ordering::Relaxed);
+    shared
+        .telemetry
+        .output_channels
+        .store(out_ch as f32, Ordering::Relaxed);
+    if let Ok(mut name) = shared.audio_device_name.write() {
+        if in_stream.is_some() {
+            *name = format!("{dev_name} ({out_ch} ch @ {actual_sr} Hz, {buf_label})");
+        } else {
+            *name = format!("{dev_name} ({out_ch} ch @ {actual_sr} Hz, {buf_label} • mic muted)");
         }
     }
 
-    RackHardwareHandles {
+    Ok(ActiveAudioSession {
         _in_stream: in_stream,
         _out_stream: out_stream,
-        _midi_conn: midi_conn,
-    }
+        device_name: dev_name,
+        is_pro,
+        matched_hint,
+        broken,
+        callbacks,
+        last_callbacks: 0,
+        stall_ticks: 0,
+    })
 }
 
 /// Runs the real DSP processor at 48 kHz in a background thread when no audio hardware is open.
@@ -633,17 +961,19 @@ fn spawn_headless_dsp_thread(
     shared: Arc<RackShared>,
     mut ir_rx: rtrb::Consumer<Vec<f32>>,
     mut ir_recycle_tx: rtrb::Producer<Vec<f32>>,
-) {
-    std::thread::spawn(move || {
+) -> HeadlessSimHandle {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = stop.clone();
+    let thread = std::thread::spawn(move || {
         let sr = 48_000.0_f32;
         let block = 256usize;
         let init_ir = shared.build_initial_ir(sr as f64);
         let mut dsp = RackDspProcessor::new(sr, &init_ir);
         let silence = vec![0.0_f32; block];
         let mut out = vec![0.0_f32; block * 4];
-        let period = std::time::Duration::from_micros(((block as f64 / sr as f64) * 1e6) as u64);
+        let period = Duration::from_micros(((block as f64 / sr as f64) * 1e6) as u64);
 
-        loop {
+        while !stop_bg.load(Ordering::Relaxed) {
             let t0 = Instant::now();
             while let Ok(new_ir) = ir_rx.pop() {
                 dsp.set_ir_realtime(&new_ir);
@@ -656,11 +986,53 @@ fn spawn_headless_dsp_thread(
             }
         }
     });
+    HeadlessSimHandle {
+        stop,
+        thread: Some(thread),
+    }
 }
 
-/// Listen for FCB1010 MIDI Program Changes (`PC 0–3`), Expression Pedals (`CC 4/11/27` Wah, `CC 7` Swell),
-/// and Stompbox Toggles (`CC 20–26`), immediately syncing all connected Android PWA clients!
-fn start_midi_listener(shared: Arc<RackShared>) -> Option<midir::MidiInputConnection<()>> {
+#[cfg(target_os = "linux")]
+fn linux_sound_card_ready(hint: Option<&str>) -> bool {
+    let Ok(cards) = std::fs::read_to_string("/proc/asound/cards") else {
+        return false;
+    };
+    if cards.contains("--- no soundcards ---") || cards.trim().is_empty() {
+        return false;
+    }
+    if let Some(h) = hint {
+        let needle = h.to_lowercase();
+        cards.to_lowercase().contains(&needle)
+    } else {
+        true
+    }
+}
+
+fn midi_subsystem_available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        Path::new("/dev/snd/seq").exists()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
+fn list_midi_port_names() -> Vec<String> {
+    let Ok(midi_in) = midir::MidiInput::new("Obsidian-7 MIDI Probe") else {
+        return Vec::new();
+    };
+    midi_in
+        .ports()
+        .iter()
+        .filter_map(|p| midi_in.port_name(p).ok())
+        .collect()
+}
+
+/// Listen for FCB1010 MIDI Program Changes (`PC 0–127`), Expression Pedals (`CC 4/11/27` Wah, `CC 7` Swell),
+/// Tap Tempo (`CC 64`), Song Step (`CC 31/32`), and Stompbox Toggles (`CC 20–30`), syncing all PWA clients!
+fn start_midi_listener(shared: Arc<RackShared>) -> Option<(String, midir::MidiInputConnection<()>)> {
     let midi_in = midir::MidiInput::new("Obsidian-7 Rack MIDI").ok()?;
     let ports = midi_in.ports();
     if ports.is_empty() {
@@ -689,7 +1061,7 @@ fn start_midi_listener(shared: Arc<RackShared>) -> Option<midir::MidiInputConnec
     }
 
     let shared_cb = shared.clone();
-    midi_in
+    let conn = midi_in
         .connect(
             port,
             "obsidian-7-fcb1010",
@@ -699,7 +1071,7 @@ fn start_midi_listener(shared: Arc<RackShared>) -> Option<midir::MidiInputConnec
                 }
                 let status = msg[0] & 0xF0;
                 match status {
-                    // Program Change: Song Mode (Bank×4 or Scenes 0-3) or Classic Channels (PC 0-3)
+                    // Program Change: Song Mode (Bank×4 or Scenes 0-3) or Classic Channels (PC 0-4)
                     0xC0 if msg.len() >= 2 => {
                         shared_cb.handle_midi_pc(msg[1]);
                     }
@@ -748,7 +1120,8 @@ fn start_midi_listener(shared: Arc<RackShared>) -> Option<midir::MidiInputConnec
             },
             (),
         )
-        .ok()
+        .ok()?;
+    Some((port_name, conn))
 }
 
 fn db_to_gain(db: f32) -> f32 {
@@ -810,4 +1183,56 @@ fn build_demo_riff(sr: f32) -> Vec<f32> {
         }
     }
     samples
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_input_guard_blocks_laptop_and_bluetooth_mics_but_allows_usb_interfaces() {
+        // Pro USB audio interfaces always allowed unless --no-input is set
+        assert!(is_safe_auto_input_device("M4", "M4", None, false));
+        assert!(is_safe_auto_input_device("MOTU M4", "MOTU M4", Some("M4"), false));
+        assert!(is_safe_auto_input_device(
+            "Scarlett 2i2 USB",
+            "MacBook Pro Speakers",
+            None,
+            false
+        ));
+        assert!(!is_safe_auto_input_device("MOTU M4", "MOTU M4", Some("M4"), true));
+
+        // Built-in MacBook mics & Bluetooth headsets blocked automatically
+        assert!(!is_safe_auto_input_device(
+            "MacBook Pro Microphone",
+            "MacBook Pro Speakers",
+            None,
+            false
+        ));
+        assert!(!is_safe_auto_input_device(
+            "Blue Moon",
+            "Blue Moon",
+            None,
+            false
+        ));
+        assert!(!is_safe_auto_input_device(
+            "AirPods Pro",
+            "AirPods Pro",
+            None,
+            false
+        ));
+    }
+
+    #[test]
+    fn ir_channel_hot_swap_survives_audio_reconnect() {
+        let (shared, _rx0, _rec0) = RackShared::new();
+        let (mut rx1, _rec1) = shared.swap_ir_channel();
+        shared.push_ir(vec![0.5, 0.25]);
+        assert_eq!(rx1.pop().unwrap(), vec![0.5, 0.25]);
+
+        // Simulate disconnect + reconnect rotating to a fresh IR channel
+        let (mut rx2, _rec2) = shared.swap_ir_channel();
+        shared.push_ir(vec![0.9, 0.1]);
+        assert_eq!(rx2.pop().unwrap(), vec![0.9, 0.1]);
+    }
 }

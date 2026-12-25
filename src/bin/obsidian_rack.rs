@@ -6,6 +6,7 @@
 //! Usage:
 //!   obsidian-rack --port 8080 --buffer-size 128 --sample-rate 48000
 //!   obsidian-rack --port 8080 --audio-device "M4" --buffer-size 64
+//!   obsidian-rack --port 8080 --no-input          # output-only (Mac/PWA testing)
 
 use obsidian_7::rack::engine::{AudioOptions, start_hardware};
 use obsidian_7::rack::server::build_router;
@@ -44,6 +45,10 @@ async fn main() {
             }
             "--headless-audio" => {
                 audio_opts.headless = true;
+                i += 1;
+            }
+            "--no-input" => {
+                audio_opts.no_input = true;
                 i += 1;
             }
             _ => i += 1,

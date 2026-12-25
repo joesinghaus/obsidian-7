@@ -266,6 +266,20 @@ impl RackShared {
         }
     }
 
+    /// Replace the lock-free IR hot-swap queues cleanly when the hardware watchdog
+    /// opens or hot-reattaches an audio stream (zero locks on the audio thread!).
+    pub fn swap_ir_channel(&self) -> (rtrb::Consumer<Vec<f32>>, rtrb::Producer<Vec<f32>>) {
+        let (new_tx, new_rx) = rtrb::RingBuffer::<Vec<f32>>::new(4);
+        let (new_rec_tx, new_rec_rx) = rtrb::RingBuffer::<Vec<f32>>::new(4);
+        if let Ok(mut tx) = self.ir_tx.lock() {
+            *tx = new_tx;
+        }
+        if let Ok(mut rx) = self.ir_recycle_rx.lock() {
+            *rx = new_rec_rx;
+        }
+        (new_rx, new_rec_tx)
+    }
+
     pub fn load_builtin_cab(&self, cab: BuiltinCab) {
         let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
         let ir = synthesize_builtin_ir(cab, sr);
