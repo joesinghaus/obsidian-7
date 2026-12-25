@@ -15,8 +15,10 @@ use std::path::Path;
 /// Maximum IR length supported for real-time zero-allocation `set_response()` swaps.
 /// 16,384 samples ≈ 341 ms at 48 kHz (typical guitar cab IRs are 20–100 ms).
 pub const MAX_IR_SAMPLES: usize = 16_384;
-/// Built-in synthesized cab IR length (2048 samples ≈ 42.6 ms at 48 kHz).
+/// Built-in synthesized cab IR length (2048 samples ≈ 42.6 ms at 48 kHz for electric cabs,
+/// 4096 samples ≈ 85.3 ms for physical modal spruce-top Acoustic Dreadnought resonance).
 const BUILTIN_IR_LEN: usize = 2048;
+const ACOUSTIC_IR_LEN: usize = 4096;
 /// Partition size for zero-latency FFT convolution.
 const CONV_BLOCK_SIZE: usize = 128;
 
@@ -54,6 +56,92 @@ pub struct LoadedIr {
 /// cabinet reflections so raw amp gain immediately sounds mix-ready.
 pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
     let sr = sample_rate.max(8000.0);
+
+    // Physical modal + wood-chamber impulse response synthesizer for AcousticDread:
+    // models a studio-mic'd Martin/Taylor spruce-top Dreadnought (KM184 @ 12th fret + U87 @ lower bout)
+    // with authentic decaying body modes (Helmholtz A0, spruce top T(1,1), back plate, X-brace wood
+    // modes) and warm diffuse hollow-box early reflections — zero metallic comb-filter buzz!
+    if cab == BuiltinCab::AcousticDread {
+        let len = ACOUSTIC_IR_LEN;
+        let mut ir = vec![0.0_f32; len];
+        ir[0] = 1.0;
+
+        // 1. Direct string/saddle + condenser mic voicing filter chain
+        let mut direct_filters = vec![
+            TptSvf::new(sr, SvfMode::HighPass, 75.0, 0.72, 0.0),
+            TptSvf::new(sr, SvfMode::Bell, 102.0, 2.0, 3.4),   // Helmholtz soundhole warmth
+            TptSvf::new(sr, SvfMode::Bell, 202.0, 1.9, 2.4),   // Spruce top-plate body
+            TptSvf::new(sr, SvfMode::Bell, 370.0, 0.92, -5.4), // Clear electric-pickup wooliness
+            TptSvf::new(sr, SvfMode::Bell, 1180.0, 1.35, -3.5), // Kill nasal electric/piezo quack
+            TptSvf::new(sr, SvfMode::Bell, 2850.0, 1.10, 1.8), // Crisp string articulation
+            TptSvf::new(sr, SvfMode::HighShelf, 5600.0, 0.707, 4.2), // Phosphor-bronze sheen
+            TptSvf::new(sr, SvfMode::LowPass, 15500.0, 0.707, 0.0),  // Open condenser mic air
+        ];
+        for s in &mut ir {
+            let mut v = *s;
+            for f in &mut direct_filters {
+                v = f.process(v);
+            }
+            *s = v;
+        }
+
+        // 2. Physical damped spruce/rosewood Dreadnought cavity & top-plate modal resonances
+        //    (freq_hz, decay_tau_sec, amplitude, phase_rad)
+        let modes: &[(f64, f64, f64, f64)] = &[
+            (98.0, 0.030, 0.024, 0.2),    // A0 Helmholtz soundhole air mode
+            (196.0, 0.023, 0.022, 1.1),   // T(1,1) main spruce top monopole
+            (256.0, 0.018, 0.015, 2.4),   // Back-plate coupled resonance
+            (388.0, 0.012, 0.010, 0.7),   // T(2,1) cross-dipole top mode
+            (545.0, 0.009, 0.0085, 1.9),  // Lower-bout X-brace wood mode
+            (740.0, 0.007, 0.0075, 3.1),  // Mid soundboard mode
+            (990.0, 0.0055, 0.0055, 0.4), // Upper-bout wood resonance
+            (1420.0, 0.0042, 0.0040, 2.2),
+            (2150.0, 0.0030, 0.0030, 1.3),
+            (3380.0, 0.0020, 0.0022, 0.8),
+        ];
+        let start_idx = (0.00035 * sr).round() as usize;
+        let ramp_samples = (0.0012 * sr).max(1.0);
+        for i in start_idx..len {
+            let t = (i - start_idx) as f64 / sr;
+            let attack = ((i - start_idx) as f64 / ramp_samples).min(1.0);
+            let mut modal_sum = 0.0_f64;
+            for &(freq, tau, amp, phase) in modes {
+                modal_sum += amp * (-t / tau).exp() * (std::f64::consts::TAU * freq * t + phase).sin();
+            }
+            ir[i] += (modal_sum * attack) as f32;
+        }
+
+        // 3. Subtle low-passed diffuse internal cavity & near-field studio wood reflections (1.4-28 ms)
+        let mut cavity = vec![0.0_f32; len];
+        let mut seed: u32 = 0x5A17_D28E;
+        let mut next_rand = || -> f32 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((seed >> 8) as f32 / 8_388_608.0) - 1.0
+        };
+        let cav_start = (0.0014 * sr).round() as usize;
+        let cav_end = ((0.032 * sr).round() as usize).min(len);
+        for i in cav_start..cav_end {
+            let t = (i - cav_start) as f64 / sr;
+            let env = (-t / 0.011).exp() as f32;
+            cavity[i] = next_rand() * env * 0.026;
+        }
+        let mut cav_hp = TptSvf::new(sr, SvfMode::HighPass, 140.0, 0.707, 0.0);
+        let mut cav_lp = TptSvf::new(sr, SvfMode::LowPass, 3800.0, 0.707, 0.0);
+        for i in 0..len {
+            ir[i] += cav_lp.process(cav_hp.process(cavity[i]));
+        }
+
+        // Smooth fade-out on the last 256 samples (zero truncation click)
+        let fade = 256.min(len);
+        for i in 0..fade {
+            let t = (fade - 1 - i) as f32 / fade as f32;
+            ir[len - fade + i] *= 0.5 * (1.0 - (std::f32::consts::PI * (1.0 - t)).cos());
+        }
+
+        normalize_ir(&mut ir);
+        return ir;
+    }
+
     let len = BUILTIN_IR_LEN;
     let mut ir = vec![0.0_f32; len];
     ir[0] = 1.0;
@@ -82,21 +170,7 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
             (0.00350, 0.045),
             (0.00520, -0.025),
         ],
-        // Hollow spruce Dreadnought acoustic box cavity early reflections (0.65–18.5 ms)
-        BuiltinCab::AcousticDread => &[
-            (0.00065, -0.22),
-            (0.00135, 0.19),
-            (0.00215, -0.17),
-            (0.00320, 0.15),
-            (0.00445, -0.13),
-            (0.00590, 0.11),
-            (0.00760, -0.09),
-            (0.00950, 0.075),
-            (0.01180, -0.060),
-            (0.01420, 0.045),
-            (0.01680, -0.032),
-            (0.01950, 0.022),
-        ],
+        BuiltinCab::AcousticDread => unreachable!(),
     };
     for &(delay_sec, amp) in refl {
         let idx = (delay_sec * sr).round() as usize;
@@ -158,20 +232,7 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
             TptSvf::new(sr, SvfMode::LowPass, 7800.0, 0.75, 0.0),
             TptSvf::new(sr, SvfMode::LowPass, 9200.0, 0.707, 0.0),
         ],
-        BuiltinCab::AcousticDread => vec![
-            // Authentic Martin/Taylor spruce-top Dreadnought acoustic body modal response:
-            // Helmholtz soundhole air resonance (102 Hz), top-plate main mode (208 Hz),
-            // electric-pickup mid-boxiness carve (460 Hz), brace resonances, and 13.5 kHz steel-string air!
-            TptSvf::new(sr, SvfMode::HighPass, 78.0, 0.78, 0.0),
-            TptSvf::new(sr, SvfMode::Bell, 102.0, 2.6, 6.2),
-            TptSvf::new(sr, SvfMode::Bell, 208.0, 3.0, 4.6),
-            TptSvf::new(sr, SvfMode::Bell, 460.0, 1.15, -6.5),
-            TptSvf::new(sr, SvfMode::Bell, 880.0, 2.4, 2.6),
-            TptSvf::new(sr, SvfMode::Bell, 1550.0, 1.6, -3.5),
-            TptSvf::new(sr, SvfMode::Bell, 3200.0, 1.4, 3.4),
-            TptSvf::new(sr, SvfMode::HighShelf, 6200.0, 0.707, 4.5),
-            TptSvf::new(sr, SvfMode::LowPass, 13500.0, 0.707, 0.0),
-        ],
+        BuiltinCab::AcousticDread => unreachable!(),
     };
 
     for s in &mut ir {

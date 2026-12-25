@@ -42,7 +42,7 @@ impl PostCabPolish {
             room_hp: TptSvf::new(sr as f64, SvfMode::HighPass, 48.0, 0.72, 0.0),
             room_shelf: TptSvf::new(sr as f64, SvfMode::LowShelf, 118.0, 0.75, 4.5),
             room_punch: TptSvf::new(sr as f64, SvfMode::Bell, 90.0, 1.25, 2.2),
-            post_lp: TptSvf::new(sr as f64, SvfMode::LowPass, 10500.0, 0.707, 0.0),
+            post_lp: TptSvf::new(sr as f64, SvfMode::LowPass, 15500.0, 0.707, 0.0),
             env: 0.0,
             gain_reduction_db: 0.0,
             room_mix: 0.0,

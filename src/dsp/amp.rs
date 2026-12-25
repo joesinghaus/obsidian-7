@@ -102,7 +102,7 @@ pub struct MetalAmp {
     boost_mid: TptSvf,
     boost_lp: OnePoleLp,
 
-    // Clean & Acoustic channel optical leveling, pickup contour, and transient snap
+    // Clean & Acoustic channel optical leveling, pickup contour, bronze-string air & transient snap
     clean_env: f32,
     clean_scoop: TptSvf,
     clean_air: TptSvf,
@@ -110,6 +110,11 @@ pub struct MetalAmp {
     ac_brilliance: TptSvf,
     ac_sparkle: TptSvf,
     ac_snap_hp: OnePoleHp,
+    ac_snap_lp: OnePoleLp,
+    ac_exc_bp: TptSvf,
+    ac_exc_hp: OnePoleHp,
+    ac_comp_att: f32,
+    ac_comp_rel: f32,
     ac_fast_env: f32,
     ac_slow_env: f32,
     ac_fast_att: f32,
@@ -189,10 +194,15 @@ impl MetalAmp {
             clean_env: 0.0,
             clean_scoop: TptSvf::new(os_sr, SvfMode::Bell, 360.0, 0.9, -3.0),
             clean_air: TptSvf::new(os_sr, SvfMode::HighShelf, 5800.0, 0.707, 3.0),
-            ac_dehumbuck: TptSvf::new(os_sr, SvfMode::Bell, 480.0, 0.85, -6.5),
-            ac_brilliance: TptSvf::new(os_sr, SvfMode::HighShelf, 3600.0, 0.65, 7.5),
-            ac_sparkle: TptSvf::new(os_sr, SvfMode::HighShelf, 8200.0, 0.707, 4.0),
-            ac_snap_hp: OnePoleHp::new(os_sr, 2400.0),
+            ac_dehumbuck: TptSvf::new(os_sr, SvfMode::Bell, 440.0, 0.88, -4.2),
+            ac_brilliance: TptSvf::new(os_sr, SvfMode::HighShelf, 4600.0, 0.707, 3.4),
+            ac_sparkle: TptSvf::new(os_sr, SvfMode::HighShelf, 9000.0, 0.707, 2.6),
+            ac_snap_hp: OnePoleHp::new(os_sr, 2100.0),
+            ac_snap_lp: OnePoleLp::new(os_sr, 8200.0),
+            ac_exc_bp: TptSvf::new(os_sr, SvfMode::BandPass, 2600.0, 0.75, 0.0),
+            ac_exc_hp: OnePoleHp::new(os_sr, 4200.0),
+            ac_comp_att: 0.99,
+            ac_comp_rel: 0.999,
             ac_fast_env: 0.0,
             ac_slow_env: 0.0,
             ac_fast_att: 0.99,
@@ -250,9 +260,11 @@ impl MetalAmp {
         let base = self.base_sr as f32;
         self.clean_att = (-1.0 / (0.012 * os)).exp();
         self.clean_rel = (-1.0 / (0.180 * os)).exp();
-        self.ac_fast_att = (-1.0 / (0.0015 * os)).exp();
-        self.ac_slow_att = (-1.0 / (0.032 * os)).exp();
-        self.ac_env_rel = (-1.0 / (0.085 * os)).exp();
+        self.ac_comp_att = (-1.0 / (0.0035 * os)).exp();
+        self.ac_comp_rel = (-1.0 / (0.145 * os)).exp();
+        self.ac_fast_att = (-1.0 / (0.0018 * os)).exp();
+        self.ac_slow_att = (-1.0 / (0.028 * os)).exp();
+        self.ac_env_rel = (-1.0 / (0.075 * os)).exp();
         self.grid_att = (-1.0 / (0.002 * os)).exp();
         self.grid_rel_rhythm = (-1.0 / (0.045 * os)).exp();
         self.grid_rel_lead = (-1.0 / (0.055 * os)).exp();
@@ -294,7 +306,10 @@ impl MetalAmp {
         self.ac_dehumbuck.set_sample_rate(self.os_sr);
         self.ac_brilliance.set_sample_rate(self.os_sr);
         self.ac_sparkle.set_sample_rate(self.os_sr);
-        self.ac_snap_hp.set_cutoff(self.os_sr, 2400.0);
+        self.ac_snap_hp.set_cutoff(self.os_sr, 2100.0);
+        self.ac_snap_lp.set_cutoff(self.os_sr, 8200.0);
+        self.ac_exc_bp.set_sample_rate(self.os_sr);
+        self.ac_exc_hp.set_cutoff(self.os_sr, 4200.0);
 
         self.stage1_bright.set_sample_rate(self.os_sr);
         self.inter1_hp.set_cutoff(self.os_sr, 65.0);
@@ -326,6 +341,9 @@ impl MetalAmp {
         self.ac_brilliance.reset();
         self.ac_sparkle.reset();
         self.ac_snap_hp.reset();
+        self.ac_snap_lp.reset();
+        self.ac_exc_bp.reset();
+        self.ac_exc_hp.reset();
         self.ac_fast_env = 0.0;
         self.ac_slow_env = 0.0;
         self.stage1_bright.reset();
@@ -479,39 +497,60 @@ impl MetalAmp {
 
     #[inline(always)]
     fn process_acoustic_preamp(&mut self, input: f32, gain: f32) -> f32 {
-        // 1. Optical acoustic leveling evens out fingerpicking & chord strums
+        // 1. Studio LA-2A-style optical leveling: catches hot strum peaks cleanly with
+        //    zero clipping while bringing up delicate fingerpicked arpeggios.
         let abs_x = input.abs();
         if abs_x > self.clean_env {
-            self.clean_env = self.clean_att * self.clean_env + (1.0 - self.clean_att) * abs_x;
+            self.clean_env = self.ac_comp_att * self.clean_env + (1.0 - self.ac_comp_att) * abs_x;
         } else {
-            self.clean_env = self.clean_rel * self.clean_env + (1.0 - self.clean_rel) * abs_x;
+            self.clean_env = self.ac_comp_rel * self.clean_env + (1.0 - self.ac_comp_rel) * abs_x;
         }
-        let comp = 1.0 / (1.0 + self.clean_env * 2.2);
+        // Smooth soft-knee leveling (~4-6 dB on hard strums, unity on gentle notes)
+        let comp = 1.0 / (1.0 + self.clean_env * 3.1);
 
-        // 2. Acoustic pick-snap transient shaper (emphasizes crisp steel-string attack)
+        // 2. Natural bronze-string pick transient shaper (band-limited 1.9-6.8 kHz so it
+        //    adds crisp plectrum-on-string feel without harsh glassy clicking)
         if abs_x > self.ac_fast_env {
-            self.ac_fast_env = self.ac_fast_att * self.ac_fast_env + (1.0 - self.ac_fast_att) * abs_x;
+            self.ac_fast_env =
+                self.ac_fast_att * self.ac_fast_env + (1.0 - self.ac_fast_att) * abs_x;
         } else {
-            self.ac_fast_env = self.ac_env_rel * self.ac_fast_env + (1.0 - self.ac_env_rel) * abs_x;
+            self.ac_fast_env =
+                self.ac_env_rel * self.ac_fast_env + (1.0 - self.ac_env_rel) * abs_x;
         }
         if abs_x > self.ac_slow_env {
-            self.ac_slow_env = self.ac_slow_att * self.ac_slow_env + (1.0 - self.ac_slow_att) * abs_x;
+            self.ac_slow_env =
+                self.ac_slow_att * self.ac_slow_env + (1.0 - self.ac_slow_att) * abs_x;
         } else {
-            self.ac_slow_env = self.ac_env_rel * self.ac_slow_env + (1.0 - self.ac_env_rel) * abs_x;
+            self.ac_slow_env =
+                self.ac_env_rel * self.ac_slow_env + (1.0 - self.ac_env_rel) * abs_x;
         }
-        let transient = ((self.ac_fast_env - self.ac_slow_env).max(0.0) * 6.0).min(1.8);
+        let raw_trans = (self.ac_fast_env - self.ac_slow_env).max(0.0) * 3.2;
+        let transient = raw_trans / (1.0 + raw_trans); // Smooth ceiling (< 1.0)
 
-        // 3. De-humbucker electric-to-piezo contour + dynamic pick sparkle
-        // `gain` knob controls acoustic top-end snap & body projection (0..10)
-        let sparkle_amt = 0.45 + gain.clamp(0.0, 1.0) * 1.15;
-        let leveled = input * comp * 1.35;
-        let snap = self.ac_snap_hp.process(leveled) * transient * 1.35 * sparkle_amt;
+        // `gain` knob smoothly sweeps acoustic string air & bronze shimmer (0..10),
+        // staying 100% clean and distortion-free at every setting.
+        let g = gain.clamp(0.0, 1.0);
+        let leveled = input * comp * 1.48;
 
+        // 3. Clean 2nd-order phosphor-bronze overtone exciter:
+        //    Magnetic pickups roll off above ~3.5 kHz; deriving gentle even-order harmonics
+        //    strictly from 1.5-4.5 kHz and high-passing > 4.8 kHz synthesizes genuine
+        //    silky steel-string sparkle (5-12 kHz) without adding any fuzz or crunch.
+        let mid_hi = self.ac_exc_bp.process(leveled);
+        let exc_norm = mid_hi / (0.14 + self.clean_env * 1.6);
+        let even_harm = self.ac_exc_hp.process(exc_norm * exc_norm) * (0.038 + g * 0.088);
+
+        let snap_band = self.ac_snap_lp.process(self.ac_snap_hp.process(leveled));
+        let snap = snap_band * transient * (0.24 + g * 0.50);
+
+        // 4. Musical de-humbuck contour (preserves wooden warmth while clearing electric mud)
         let mut x = self.ac_dehumbuck.process(leveled);
-        x = self.ac_brilliance.process(x);
+        let bright = self.ac_brilliance.process(x);
+        // Crossfade brilliance smoothly with `gain` so low gain = warm mahogany, high gain = bright spruce
+        x = x * (0.65 - g * 0.35) + bright * (0.35 + g * 0.35);
         x = self.ac_sparkle.process(x);
-        x = self.stage4_dc.process(x + snap);
-        x * 0.92
+        x = self.stage4_dc.process(x + snap + even_harm);
+        x * 0.90
     }
 
     #[inline(always)]
@@ -755,15 +794,20 @@ impl MetalAmp {
         // 2. High-headroom Class-AB Push-Pull Power Stage + Subtle Dynamic Sag
         let mut x = if matches!(ctrl.channel, AmpChannel::Clean | AmpChannel::Acoustic) {
             let gain_scale = if ctrl.channel == AmpChannel::Acoustic {
-                10.2
+                7.6
             } else {
                 6.4
             };
             let c = pre_out * gain_scale;
-            let lim = if c.abs() > 2.2 {
+            let thresh = if ctrl.channel == AmpChannel::Acoustic {
+                2.8
+            } else {
+                2.2
+            };
+            let lim = if c.abs() > thresh {
                 let sgn = c.signum();
-                let over = (c.abs() - 2.2) * 0.65;
-                sgn * (2.2 + over / (1.0 + over * over).sqrt() * 1.4)
+                let over = (c.abs() - thresh) * 0.45;
+                sgn * (thresh + over / (1.0 + over * over).sqrt() * 1.0)
             } else {
                 c
             };

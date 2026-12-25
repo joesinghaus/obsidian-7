@@ -838,7 +838,12 @@ mod tests {
             BuiltinCab::AcousticDread,
         ] {
             let ir = synthesize_builtin_ir(cab, sr);
-            assert_eq!(ir.len(), 2048);
+            let expected_len = if cab == BuiltinCab::AcousticDread {
+                4096
+            } else {
+                2048
+            };
+            assert_eq!(ir.len(), expected_len);
             assert!(ir.iter().all(|s| s.is_finite()));
             let energy: f32 = ir.iter().map(|s| s * s).sum();
             assert!((energy.sqrt() - 0.45).abs() < 0.05);
