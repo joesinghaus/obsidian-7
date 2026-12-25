@@ -5,7 +5,7 @@
 //! - **Outs 3–4 (Band IEMs):** Cab Sim ON + independent `ROOM THUMP` / `MIX CUT`, trim & mute
 //! On a 2-channel stereo device (e.g., MacBook speakers), routes the IEM/monitor bus cleanly.
 
-use crate::dsp::amp::{AmpControl, MetalAmp};
+use crate::dsp::amp::{AmpChannel, AmpControl, MetalAmp};
 use crate::dsp::cab::CabConvolver;
 use crate::dsp::drop_tune::DropTuner;
 use crate::dsp::fx_chain::{StereoFxChain, StereoFxParams};
@@ -41,6 +41,10 @@ pub struct RackDspProcessor {
     demo_buf: Vec<f32>,
     demo_pos: usize,
     in_hold_samples: u32,
+    // 6 ms click-free micro-fade on channel or IR switches
+    last_channel: Option<AmpChannel>,
+    switch_fade_pos: u32,
+    switch_fade_len: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -89,11 +93,31 @@ impl RackDspProcessor {
             demo_buf,
             demo_pos: 0,
             in_hold_samples: 0,
+            last_channel: None,
+            switch_fade_pos: (sr * 0.006).round().max(1.0) as u32,
+            switch_fade_len: (sr * 0.006).round().max(1.0) as u32,
         }
     }
 
     pub fn set_ir_realtime(&mut self, ir: &[f32]) {
         self.cab.set_ir_realtime(ir);
+        // Trigger smooth 6 ms click-free micro-fade across cab IR hot-swap
+        self.switch_fade_pos = 0;
+    }
+
+    /// Reset all stateful IIR/delay filters cleanly if a non-finite (`NaN`/`Inf`) sample ever occurs.
+    fn reset_filters(&mut self) {
+        self.gate.reset();
+        self.drop_tuner.reset();
+        self.wah.reset();
+        self.amp.reset();
+        self.mark_eq.reset();
+        self.cab.reset();
+        self.foh_polish.reset();
+        self.iem_polish.reset();
+        self.foh_fx.reset();
+        self.iem_fx.reset();
+        self.switch_fade_pos = 0;
     }
 
     /// Process `mono_in` into interleaved `out` (`out_channels`: 2 = stereo, 4+ = FOH 1-2 & IEM 3-4).
@@ -128,8 +152,17 @@ impl RackDspProcessor {
             out_gain * db_to_gain(p.iem_trim_db)
         };
 
+        let ch = p.amp_channel();
+        if let Some(prev_ch) = self.last_channel {
+            if prev_ch != ch {
+                // Smooth 6 ms raised-cosine ramp prevents sub-bass pops on abrupt channel stomps
+                self.switch_fade_pos = 0;
+            }
+        }
+        self.last_channel = Some(ch);
+
         let ctrl = AmpControl {
-            channel: p.amp_channel(),
+            channel: ch,
             gain: p.gain,
             tight_hz: p.tight_hz,
             boost: p.boost,
@@ -207,7 +240,8 @@ impl RackDspProcessor {
                 mono_in[i]
             };
 
-            let dry = src * in_gain;
+            let dry_raw = src * in_gain;
+            let dry = if dry_raw.is_finite() { dry_raw } else { 0.0 };
             in_pk = in_pk.max(dry.abs());
 
             let (gated, gg) = self.gate.process(dry, p.gate_thresh_db, p.gate_release_ms);
@@ -241,11 +275,27 @@ impl RackDspProcessor {
         // Stage C: Independent FOH (1-2) and IEM (3-4) post-cab + stereo FX buses
         let swell_alpha = 1.0 / (0.015 * self.sr).max(1.0);
         let run_split_iem = out_channels >= 4;
+        let mut nan_detected = false;
 
         for i in 0..frames {
             self.swell_smooth += (p.swell_pedal - self.swell_smooth) * swell_alpha;
             let swell = self.swell_smooth * self.swell_smooth;
-            let cab_s = self.block_buf[i];
+            // Smooth 6 ms raised-cosine ramp after channel switch, IR swap, or NaN recovery
+            let switch_env = if self.switch_fade_pos < self.switch_fade_len {
+                let frac = self.switch_fade_pos as f32 / self.switch_fade_len.max(1) as f32;
+                self.switch_fade_pos += 1;
+                0.5 * (1.0 - (PI * frac).cos())
+            } else {
+                1.0
+            };
+
+            let cab_raw = self.block_buf[i];
+            let cab_s = if cab_raw.is_finite() {
+                cab_raw
+            } else {
+                nan_detected = true;
+                0.0
+            };
 
             // Primary stereo bus (FOH on 4-ch, or Monitor out on 2-ch MacBook testing)
             let primary_room = if run_split_iem {
@@ -257,15 +307,16 @@ impl RackDspProcessor {
                 self.foh_polish
                     .process(cab_s, p.chug_tamer, p.cab_enabled, primary_room);
             max_chug = max_chug.max(gr_f);
-            let pf = pol_f * swell;
+            let pf = pol_f * swell * switch_env;
 
             let foh_out = self.foh_fx.process(pf, pf, &fx_params);
             last_harm_midi = foh_out.harm_detected_midi;
             last_harm_st = foh_out.harm_shift_st;
             max_duck = max_duck.max(foh_out.delay_duck_db);
 
-            let out_f_l = (foh_out.left * foh_gain).clamp(-1.0, 1.0);
-            let out_f_r = (foh_out.right * foh_gain).clamp(-1.0, 1.0);
+            let (out_f_l, nf1) = safety_limit(foh_out.left * foh_gain);
+            let (out_f_r, nf2) = safety_limit(foh_out.right * foh_gain);
+            nan_detected |= nf1 || nf2;
             foh_pk = foh_pk.max(out_f_l.abs().max(out_f_r.abs()));
 
             let base = i * out_channels;
@@ -277,10 +328,11 @@ impl RackDspProcessor {
                     p.cab_enabled,
                     p.iem_room_thump,
                 );
-                let pi = pol_i * swell;
+                let pi = pol_i * swell * switch_env;
                 let iem_out = self.iem_fx.process(pi, pi, &fx_params);
-                let out_i_l = (iem_out.left * iem_gain).clamp(-1.0, 1.0);
-                let out_i_r = (iem_out.right * iem_gain).clamp(-1.0, 1.0);
+                let (out_i_l, ni1) = safety_limit(iem_out.left * iem_gain);
+                let (out_i_r, ni2) = safety_limit(iem_out.right * iem_gain);
+                nan_detected |= ni1 || ni2;
                 iem_pk = iem_pk.max(out_i_l.abs().max(out_i_r.abs()));
 
                 out[base] = out_f_l;
@@ -297,14 +349,23 @@ impl RackDspProcessor {
                 } else {
                     out_gain * db_to_gain(p.iem_trim_db)
                 };
-                let ml = (foh_out.left * mon_gain).clamp(-1.0, 1.0);
-                let mr = (foh_out.right * mon_gain).clamp(-1.0, 1.0);
+                let (ml, nm1) = safety_limit(foh_out.left * mon_gain);
+                let (mr, nm2) = safety_limit(foh_out.right * mon_gain);
+                nan_detected |= nm1 || nm2;
                 iem_pk = iem_pk.max(ml.abs().max(mr.abs()));
                 out[base] = ml;
                 if out_channels >= 2 {
                     out[base + 1] = mr;
                 }
             }
+        }
+
+        if nan_detected {
+            self.reset_filters();
+            shared
+                .telemetry
+                .nan_recoveries
+                .fetch_add(1, Ordering::Relaxed);
         }
 
         // Update lock-free telemetry
@@ -601,6 +662,10 @@ pub fn start_hardware(
         let mut first_pass = true;
 
         loop {
+            // --- 0. Poll Pi 5 system health & ping systemd deadlock watchdog ---
+            poll_system_health(&shared);
+            sd_notify("WATCHDOG=1");
+
             // --- 1. MIDI hot-plug monitor ---
             if midi_subsystem_available() {
                 let ports = list_midi_port_names();
@@ -677,6 +742,7 @@ pub fn start_hardware(
 
                 if let Some(reason) = drop_audio_reason {
                     eprintln!("Audio watchdog: {reason} — reconnecting...");
+                    shared.telemetry.xrun_count.fetch_add(1, Ordering::Relaxed);
                     audio = None; // Drops old streams cleanly before re-opening
                     if let Ok(mut name) = shared.audio_device_name.write() {
                         *name = "Audio Reconnecting...".to_string();
@@ -855,6 +921,7 @@ fn open_audio_session(
     };
 
     let broken_in = broken.clone();
+    let shared_in = shared.clone();
     let in_stream = in_dev.and_then(|in_dev| {
         let in_default = in_dev.default_input_config().ok()?;
         let in_ranges: Vec<_> = in_dev
@@ -864,13 +931,24 @@ fn open_audio_session(
         let (in_cfg, _, in_ch) =
             build_low_latency_config(&in_ranges, &in_default, actual_sr, opts.buffer_size);
         let in_ch = in_ch.max(1);
+        let mut rt_promoted = false;
         let stream = in_dev
             .build_input_stream(
                 &in_cfg,
                 move |data: &[f32], _| {
+                    if !rt_promoted {
+                        rt_promoted = true;
+                        promote_current_thread_realtime(80);
+                    }
                     // Channel 1 = Hi-Z guitar input on MOTU M4 / interface
+                    let mut dropped = false;
                     for frame in data.chunks(in_ch) {
-                        let _ = in_tx.push(frame[0]);
+                        if in_tx.push(frame[0]).is_err() {
+                            dropped = true;
+                        }
+                    }
+                    if dropped {
+                        shared_in.telemetry.xrun_count.fetch_add(1, Ordering::Relaxed);
                     }
                 },
                 move |err| {
@@ -890,11 +968,16 @@ fn open_audio_session(
     let mut mono_in = vec![0.0_f32; 2048];
     let broken_out = broken.clone();
     let cb_out = callbacks.clone();
+    let mut out_rt_promoted = false;
 
     let out_stream = out_dev
         .build_output_stream(
             &stream_cfg,
             move |data: &mut [f32], _| {
+                if !out_rt_promoted {
+                    out_rt_promoted = true;
+                    promote_current_thread_realtime(80);
+                }
                 cb_out.fetch_add(1, Ordering::Relaxed);
                 // Check lock-free IR hot-swap queue
                 while let Ok(new_ir) = ir_rx.pop() {
@@ -1124,6 +1207,107 @@ fn start_midi_listener(shared: Arc<RackShared>) -> Option<(String, midir::MidiIn
     Some((port_name, conn))
 }
 
+/// Transparent `-0.5 dBFS` (`0.944`) brickwall safety limiter for FOH & IEM ear protection.
+/// - Below `0.85` (`-1.4 dBFS`): bit-exact linear passthrough (zero coloration).
+/// - Above `0.85`: smooth asymptotic knee strictly bounded `< 0.944` (`-0.5 dBFS`).
+/// - Non-finite (`NaN`/`Inf`): returns `(0.0, true)` so the DSP engine can self-heal.
+#[inline(always)]
+pub fn safety_limit(x: f32) -> (f32, bool) {
+    if !x.is_finite() {
+        return (0.0, true);
+    }
+    let abs = x.abs();
+    if abs <= 0.85 {
+        return (x, false);
+    }
+    let over = (abs - 0.85) / 0.094;
+    let limited = 0.85 + 0.094 * (over / (1.0 + over));
+    (x.signum() * limited, false)
+}
+
+/// Pin process memory pages into RAM on Linux (`mlockall`) so paging can never stall audio.
+pub fn pin_process_memory() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let _ = libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE);
+    }
+}
+
+/// Promote ONLY the calling real-time audio I/O thread to `SCHED_FIFO` priority on Linux,
+/// leaving HTTP/WebSocket/PWA/Watchdog threads at normal `SCHED_OTHER` priority.
+fn promote_current_thread_realtime(priority: i32) {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let param = libc::sched_param {
+            sched_priority: priority,
+        };
+        let _ = libc::pthread_setschedparam(libc::pthread_self(), libc::SCHED_FIFO, &param);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = priority;
+}
+
+/// Zero-dependency systemd notification (`READY=1`, `WATCHDOG=1`) via `$NOTIFY_SOCKET`.
+pub fn sd_notify(state: &str) {
+    #[cfg(unix)]
+    {
+        if let Some(sock_path) = std::env::var_os("NOTIFY_SOCKET") {
+            let path_str = sock_path.to_string_lossy();
+            // Standard filesystem socket path (systemd sets `/run/systemd/notify`)
+            if !path_str.is_empty() && !path_str.starts_with('@') {
+                if let Ok(sock) = std::os::unix::net::UnixDatagram::unbound() {
+                    let _ = sock.send_to(state.as_bytes(), path_str.as_ref());
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = state;
+}
+
+/// Poll Pi 5 / Linux system health on the non-RT watchdog thread:
+/// CPU temperature (`°C`), Pi undervoltage/thermal throttle flag, and OverlayFS Read-Only mode.
+fn poll_system_health(shared: &RackShared) {
+    #[cfg(target_os = "linux")]
+    {
+        // 1. CPU temperature in degrees C
+        if let Ok(raw) = std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp") {
+            if let Ok(milli_c) = raw.trim().parse::<f32>() {
+                shared
+                    .telemetry
+                    .cpu_temp_c
+                    .store(milli_c / 1000.0, Ordering::Relaxed);
+            }
+        }
+
+        // 2. OverlayFS Read-Only Gig Mode detection (`/` mounted as overlay)
+        if let Ok(mounts) = std::fs::read_to_string("/proc/mounts") {
+            let is_ro = mounts
+                .lines()
+                .any(|l| l.contains(" / overlay ") || l.starts_with("overlay / "));
+            shared.telemetry.readonly_fs.store(is_ro, Ordering::Relaxed);
+        }
+
+        // 3. Raspberry Pi firmware undervoltage / thermal throttling check
+        // Bits 0x1 (under-voltage now), 0x2 (freq capped), 0x4 (throttled now),
+        // 0x10000 (under-voltage occurred), 0x40000 (throttling occurred)
+        let mut throttled = false;
+        let sysfs_thr = "/sys/devices/platform/soc/soc:firmware/get_throttled";
+        if let Ok(raw) = std::fs::read_to_string(sysfs_thr) {
+            let hex = raw.trim().trim_start_matches("0x").trim_start_matches("0X");
+            if let Ok(bits) = u32::from_str_radix(hex, 16) {
+                throttled = (bits & 0x5_0007) != 0;
+            }
+        }
+        shared
+            .telemetry
+            .throttled_or_undervolt
+            .store(throttled, Ordering::Relaxed);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = shared;
+}
+
 fn db_to_gain(db: f32) -> f32 {
     10.0_f32.powf(db / 20.0)
 }
@@ -1234,5 +1418,44 @@ mod tests {
         let (mut rx2, _rec2) = shared.swap_ir_channel();
         shared.push_ir(vec![0.9, 0.1]);
         assert_eq!(rx2.pop().unwrap(), vec![0.9, 0.1]);
+    }
+
+    #[test]
+    fn safety_limiter_bounds_spikes_and_heals_nans() {
+        // Linear passthrough below 0.85 (-1.4 dBFS)
+        let (y, nan) = safety_limit(0.5);
+        assert!(!nan && (y - 0.5).abs() < 1e-6);
+
+        // Massive +40 dB spike strictly bounded below -0.5 dBFS (0.944)
+        let (hi, nan_hi) = safety_limit(100.0);
+        assert!(!nan_hi && hi > 0.90 && hi < 0.9441);
+        let (lo, nan_lo) = safety_limit(-100.0);
+        assert!(!nan_lo && lo < -0.90 && lo > -0.9441);
+
+        // NaN & Inf sanitized cleanly
+        assert_eq!(safety_limit(f32::NAN), (0.0, true));
+        assert_eq!(safety_limit(f32::INFINITY), (0.0, true));
+    }
+
+    #[test]
+    fn dsp_processor_recovers_from_nan_input_and_ramps_on_channel_switch() {
+        let (shared, _rx, _rec) = RackShared::new();
+        let ir = shared.build_initial_ir(48_000.0);
+        let mut dsp = RackDspProcessor::new(48_000.0, &ir);
+        let mut params = RackParams::default();
+        params.gate_thresh_db = -80.0;
+
+        let bad_in = vec![f32::NAN, f32::INFINITY, 0.2, -0.2];
+        let mut out = vec![0.0_f32; 16];
+        dsp.process_block(&bad_in, &mut out, 4, &params, &shared);
+        assert!(out.iter().all(|s| s.is_finite() && s.abs() < 0.95));
+
+        // Channel switch triggers 6 ms micro-fade starting from 0.0 (click-free!)
+        params.apply_channel_defaults("acoustic");
+        let clean_in = vec![0.3_f32; 64];
+        let mut out2 = vec![0.0_f32; 256];
+        dsp.process_block(&clean_in, &mut out2, 4, &params, &shared);
+        assert!(out2.iter().all(|s| s.is_finite() && s.abs() < 0.95));
+        assert!(out2[0].abs() < 1e-4, "first sample after switch should ramp from 0");
     }
 }

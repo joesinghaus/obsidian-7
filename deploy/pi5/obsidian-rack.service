@@ -4,7 +4,7 @@ After=sound.target network-online.target avahi-daemon.service
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=notify
 User=OBSIDIAN_USER
 Group=audio
 SupplementaryGroups=audio
@@ -13,17 +13,18 @@ Environment=OBSIDIAN7_CONFIG_DIR=/var/lib/obsidian-7
 ExecStartPre=-+/usr/sbin/rfkill unblock wifi
 ExecStartPre=-+/usr/bin/nmcli radio wifi on
 ExecStartPre=-+/usr/sbin/iw dev wlan0 set txpower fixed 400
-# MOTU M4 4-out @ 48 kHz / 64 samples (~1.33 ms audio buffer, ~3 ms round-trip)
+# MOTU M4 4-out @ 48 kHz / 64 samples (~1.33 ms audio buffer, ~3.5 ms round-trip)
 ExecStart=/usr/local/bin/obsidian-rack --port 80 --audio-device M4 --buffer-size 64 --sample-rate 48000
 Restart=always
 RestartSec=1
+# Auto-restart if the process ever deadlocks (obsidian-rack pings WATCHDOG=1 every ~1.5 s)
+WatchdogSec=8
 
-# Real-time audio priority & low-jitter CPU scheduling
-CPUSchedulingPolicy=fifo
-CPUSchedulingPriority=80
+# Allow ONLY the audio I/O threads to promote themselves to SCHED_FIFO prio 80 + mlockall,
+# keeping HTTP/PWA/Watchdog at normal SCHED_OTHER priority so UI traffic never stalls audio.
 LimitRTPRIO=95
 LimitMEMLOCK=infinity
-Nice=-15
+Nice=-10
 
 # Allow binding port 80 cleanly without running the DSP server as root
 AmbientCapabilities=CAP_NET_BIND_SERVICE

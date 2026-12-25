@@ -288,6 +288,8 @@
         <div class="brand">
           <div class="conn-dot" id="conn-dot"></div>
           <h1>OBSIDIAN-7</h1>
+          <span id="badge-ro" style="display:none;padding:2px 5px;border-radius:4px;background:#3a2b12;color:#fbbf24;border:1px solid #f59e0b;font-size:9px;font-weight:800;letter-spacing:0.04em;">RO GIG</span>
+          <span id="badge-health" style="display:none;padding:2px 5px;border-radius:4px;background:#451218;color:#fca5a5;border:1px solid #ef4444;font-size:9px;font-weight:800;letter-spacing:0.04em;">ALERT</span>
         </div>
         <div class="mini-stats">
           <div class="meter-wrap"><span>IN</span><div class="meter-bar"><div class="meter-fill" id="m-in"></div></div></div>
@@ -801,6 +803,7 @@
         <div style="font-size:12px;color:var(--muted);line-height:1.6;">
           <div>Audio: <strong id="hw-audio" style="color:var(--text);">--</strong></div>
           <div>MIDI: <strong id="hw-midi" style="color:var(--text);">--</strong></div>
+          <div>Health: <strong id="hw-health" style="color:var(--ok);">Checking...</strong></div>
           <div style="margin-top:6px;">MIDI: <code>PC 0–127</code> Songs×4 (or Scenes 1–4) • <code>CC 31/32</code> Prev/Next Song • <code>CC 64</code> Tap Tempo • <code>CC 4/7</code> Wah/Swell • <code>CC 20–30</code> FX</div>
         </div>
       </div>
@@ -1133,6 +1136,29 @@
       document.getElementById('chug-gr-bar').style.width = Math.min(100, (t.chug_gr_db / 8.5) * 100) + '%';
       document.getElementById('hw-audio').textContent = t.audio_device || '--';
       document.getElementById('hw-midi').textContent = t.midi_device || '--';
+
+      // Pi 5 / Linux stage health badges (temp, undervolt/throttle, xruns, Read-Only SD)
+      const roBadge = document.getElementById('badge-ro');
+      if (roBadge) roBadge.style.display = t.readonly_fs ? 'inline-block' : 'none';
+
+      const alerts = [];
+      if (t.throttled_or_undervolt) alerts.push('LOW V/THROTTLE');
+      if (t.cpu_temp_c >= 78) alerts.push(t.cpu_temp_c.toFixed(0) + '°C!');
+      if ((t.xrun_count || 0) > 0) alerts.push(t.xrun_count + ' XRUN');
+      const hBadge = document.getElementById('badge-health');
+      if (hBadge) {
+        hBadge.style.display = alerts.length ? 'inline-block' : 'none';
+        hBadge.textContent = alerts.join(' • ');
+      }
+      const hwHealth = document.getElementById('hw-health');
+      if (hwHealth) {
+        const tempStr = t.cpu_temp_c >= 0 ? (t.cpu_temp_c.toFixed(1) + '°C') : 'N/A';
+        const pwrStr = t.throttled_or_undervolt ? 'UNDERVOLT/THROTTLE' : 'PWR OK';
+        const fsStr = t.readonly_fs ? 'RO GIG SD' : 'RW SD';
+        const nanStr = (t.nan_recoveries || 0) > 0 ? ` • ${t.nan_recoveries} NaN healed` : '';
+        hwHealth.textContent = `${tempStr} • ${pwrStr} • ${t.xrun_count || 0} XRUNs • ${fsStr}${nanStr}`;
+        hwHealth.style.color = alerts.length ? '#f87171' : (t.readonly_fs ? '#fbbf24' : '#4cd982');
+      }
     }
 
     // Touch-friendly vertical Mesa Mark V Graphic EQ faders

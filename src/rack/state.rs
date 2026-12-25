@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::broadcast;
 
@@ -114,6 +114,12 @@ pub struct RackTelemetry {
     pub harm_shift_st: AtomicF32,
     pub sample_rate: AtomicF32,
     pub output_channels: AtomicF32,
+    // Touring health & reliability telemetry (Pi 5 thermal, power, xruns, NaN guards, OverlayFS RO)
+    pub xrun_count: AtomicU32,
+    pub nan_recoveries: AtomicU32,
+    pub cpu_temp_c: AtomicF32,
+    pub throttled_or_undervolt: AtomicBool,
+    pub readonly_fs: AtomicBool,
 }
 
 impl Default for RackTelemetry {
@@ -132,6 +138,11 @@ impl Default for RackTelemetry {
             harm_shift_st: AtomicF32::new(0.0),
             sample_rate: AtomicF32::new(48_000.0),
             output_channels: AtomicF32::new(2.0),
+            xrun_count: AtomicU32::new(0),
+            nan_recoveries: AtomicU32::new(0),
+            cpu_temp_c: AtomicF32::new(-1.0),
+            throttled_or_undervolt: AtomicBool::new(false),
+            readonly_fs: AtomicBool::new(false),
         }
     }
 }
@@ -153,6 +164,11 @@ pub struct TelemetrySnapshot {
     pub output_channels: u32,
     pub audio_device: String,
     pub midi_device: String,
+    pub xrun_count: u32,
+    pub nan_recoveries: u32,
+    pub cpu_temp_c: f32,
+    pub throttled_or_undervolt: bool,
+    pub readonly_fs: bool,
 }
 
 /// Broadcast messages pushed to all connected Android PWA clients over WebSocket.
@@ -381,6 +397,14 @@ impl RackShared {
                 .read()
                 .map(|s| s.clone())
                 .unwrap_or_default(),
+            xrun_count: self.telemetry.xrun_count.load(Ordering::Relaxed),
+            nan_recoveries: self.telemetry.nan_recoveries.load(Ordering::Relaxed),
+            cpu_temp_c: self.telemetry.cpu_temp_c.load(Ordering::Relaxed),
+            throttled_or_undervolt: self
+                .telemetry
+                .throttled_or_undervolt
+                .load(Ordering::Relaxed),
+            readonly_fs: self.telemetry.readonly_fs.load(Ordering::Relaxed),
         }
     }
 

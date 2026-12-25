@@ -8,7 +8,9 @@
 //!   obsidian-rack --port 8080 --audio-device "M4" --buffer-size 64
 //!   obsidian-rack --port 8080 --no-input          # output-only (Mac/PWA testing)
 
-use obsidian_7::rack::engine::{AudioOptions, start_hardware};
+use obsidian_7::rack::engine::{
+    AudioOptions, pin_process_memory, sd_notify, start_hardware,
+};
 use obsidian_7::rack::server::build_router;
 use obsidian_7::rack::state::RackShared;
 use std::net::{SocketAddr, UdpSocket};
@@ -55,6 +57,7 @@ async fn main() {
         }
     }
 
+    pin_process_memory();
     let (shared, ir_rx, ir_recycle_tx) = RackShared::new();
     let _hw = start_hardware(shared.clone(), ir_rx, ir_recycle_tx, audio_opts);
 
@@ -95,6 +98,8 @@ async fn main() {
     println!("  Config Dir: {}", shared.config_dir.display());
     println!("  (Open on Android Chrome -> Menu -> 'Add to Home screen')");
     println!("============================================================");
+
+    sd_notify("READY=1");
 
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {

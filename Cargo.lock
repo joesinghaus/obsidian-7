@@ -2164,6 +2164,7 @@ dependencies = [
  "egui",
  "fft-convolver",
  "hound",
+ "libc",
  "midir",
  "nice-plug",
  "nice-plug-egui",

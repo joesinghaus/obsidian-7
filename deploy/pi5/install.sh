@@ -53,6 +53,14 @@ for gov in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
   [[ -w "$gov" ]] && echo performance | sudo tee "$gov" >/dev/null || true
 done
 
+echo "==> Enabling Pi 5 BCM2712 hardware watchdog (auto-reboot on kernel freeze)..."
+sudo mkdir -p /etc/systemd/system.conf.d
+cat <<'EOF' | sudo tee /etc/systemd/system.conf.d/99-obsidian-watchdog.conf >/dev/null
+[Manager]
+RuntimeWatchdogSec=10s
+RebootWatchdogSec=2min
+EOF
+
 echo "==> Installing & enabling obsidian-rack systemd service..."
 sed "s/OBSIDIAN_USER/${RUN_USER}/g" "${DEPLOY_DIR}/obsidian-rack.service" \
   | sudo tee /etc/systemd/system/obsidian-rack.service >/dev/null
