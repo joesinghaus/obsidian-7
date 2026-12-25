@@ -25,7 +25,9 @@ use crate::dsp::delay::DuckingStereoDelay;
 use crate::dsp::doubler::StereoDoubler;
 use crate::dsp::drop_tune::DropTuner;
 use crate::dsp::gate::NoiseGate;
+use crate::dsp::harmonizer::{DiatonicHarmonizer, HarmInterval, HarmScale};
 use crate::dsp::mark_eq::MarkGraphicEq;
+use crate::dsp::phaser::StereoPhaser;
 use crate::dsp::reverb::StudioReverb;
 use crate::dsp::sneap_eq::PostCabPolish;
 use crate::dsp::wah::InductorWah;
@@ -57,20 +59,22 @@ pub struct Obsidian7 {
     post_eqs: [PostCabPolish; 2],
 
     // Stereo Post-FX Rack
+    harmonizer: DiatonicHarmonizer,
+    phaser: StereoPhaser,
     doubler: StereoDoubler,
     chorus: StereoChorus,
     delay: DuckingStereoDelay,
     reverb: StudioReverb,
 
-    // Real-time FCB1010 MIDI overrides (Wah CC 4/11/27, Volume Swell CC 7, PC 0-3, Stomps CC 20-26)
+    // Real-time FCB1010 MIDI overrides (Wah CC 4/11/27, Volume Swell CC 7, PC 0-3, Stomps CC 20-29)
     midi_wah_pos: Option<f32>,
     last_param_wah_pos: f32,
     midi_swell_target: f32,
     midi_swell_smooth: f32,
     midi_channel_override: Option<AmpChannel>,
     last_param_channel: AmpChannel,
-    midi_fx_override: [Option<bool>; 7],
-    last_param_fx: [bool; 7],
+    midi_fx_override: [Option<bool>; 9],
+    last_param_fx: [bool; 9],
 
     // Pre-allocated audio-thread work buffers
     block_buf: [Vec<f32>; 2],
@@ -102,6 +106,8 @@ impl Default for Obsidian7 {
             mark_eqs: [MarkGraphicEq::new(sr as f64), MarkGraphicEq::new(sr as f64)],
             cabs: [CabConvolver::new(), CabConvolver::new()],
             post_eqs: [PostCabPolish::new(sr), PostCabPolish::new(sr)],
+            harmonizer: DiatonicHarmonizer::new(sr),
+            phaser: StereoPhaser::new(sr),
             doubler: StereoDoubler::new(sr),
             chorus: StereoChorus::new(sr),
             delay: DuckingStereoDelay::new(sr),
@@ -112,8 +118,8 @@ impl Default for Obsidian7 {
             midi_swell_smooth: 1.0,
             midi_channel_override: None,
             last_param_channel: AmpChannel::Rhythm,
-            midi_fx_override: [None; 7],
-            last_param_fx: [true, false, false, false, false, false, true],
+            midi_fx_override: [None; 9],
+            last_param_fx: [true, false, false, false, false, false, true, false, false],
             block_buf: [Vec::new(), Vec::new()],
             sample_rate: sr,
             last_cab_preset: BuiltinCab::ObsidianV30,
@@ -228,6 +234,8 @@ impl Plugin for Obsidian7 {
             self.post_eqs[ch].set_sample_rate(self.sample_rate);
             self.block_buf[ch].resize(max_len, 0.0);
         }
+        self.harmonizer.set_sample_rate(self.sample_rate);
+        self.phaser.set_sample_rate(self.sample_rate);
         self.doubler.set_sample_rate(self.sample_rate);
         self.chorus.set_sample_rate(self.sample_rate);
         self.delay.set_sample_rate(self.sample_rate);
@@ -246,6 +254,8 @@ impl Plugin for Obsidian7 {
             self.cabs[ch].reset();
             self.post_eqs[ch].reset();
         }
+        self.harmonizer.reset();
+        self.phaser.reset();
         self.doubler.reset();
         self.chorus.reset();
         self.delay.reset();
@@ -272,9 +282,13 @@ impl Plugin for Obsidian7 {
                         7 => {
                             self.midi_swell_target = v;
                         }
-                        // Top-row Stompbox Toggles (CC 20..=26): Boost, GEQ, Doubler, Chorus, Delay, Reverb, RoomThump
-                        20..=26 => {
-                            let idx = (cc - 20) as usize;
+                        // Top-row Stompbox Toggles (CC 20..=26, 28=Harmonizer, 29=Phaser)
+                        20..=26 | 28 | 29 => {
+                            let idx = match cc {
+                                28 => 7,
+                                29 => 8,
+                                _ => (cc - 20) as usize,
+                            };
                             let state = v >= 0.5;
                             self.midi_fx_override[idx] = Some(state);
                             self.telemetry.pending_midi_fx[idx]
@@ -330,8 +344,10 @@ impl Plugin for Obsidian7 {
             self.params.delay_enabled.value(),
             self.params.reverb_enabled.value(),
             self.params.room_thump.value(),
+            self.params.harm_enabled.value(),
+            self.params.phaser_enabled.value(),
         ];
-        for idx in 0..7 {
+        for idx in 0..9 {
             if param_fx[idx] != self.last_param_fx[idx] {
                 self.last_param_fx[idx] = param_fx[idx];
                 self.midi_fx_override[idx] = None;
@@ -344,6 +360,12 @@ impl Plugin for Obsidian7 {
         let delay_on = self.midi_fx_override[4].unwrap_or(param_fx[4]);
         let reverb_on = self.midi_fx_override[5].unwrap_or(param_fx[5]);
         let room_thump = self.midi_fx_override[6].unwrap_or(param_fx[6]);
+        let harm_on = self.midi_fx_override[7].unwrap_or(param_fx[7]);
+        let phaser_on = self.midi_fx_override[8].unwrap_or(param_fx[8]);
+
+        let harm_key = self.params.harm_key.value();
+        let harm_scale: HarmScale = self.params.harm_scale.value().into();
+        let harm_interval: HarmInterval = self.params.harm_interval.value().into();
 
         let boost_mode = self.params.boost_mode.value().into();
         let dual_amp = self.params.dual_amp_enabled.value();
@@ -364,6 +386,8 @@ impl Plugin for Obsidian7 {
         let mut max_chug_gr = 0.0_f32;
         let mut max_delay_duck = 0.0_f32;
         let mut any_wah_active = false;
+        let mut last_harm_midi = -1_i32;
+        let mut last_harm_st = 0.0_f32;
 
         while offset < num_samples {
             let chunk = (num_samples - offset).min(max_chunk);
@@ -423,6 +447,10 @@ impl Plugin for Obsidian7 {
                     let (gated, g_gain) = self.gates[ch].process(dry, gate_thresh, gate_rel);
                     if ch == 0 {
                         last_gate_gain = g_gain;
+                        if harm_on {
+                            // Feed clean DI into Harmonizer's pitch detector before amp distortion!
+                            self.harmonizer.analyze_di(gated);
+                        }
                     }
 
                     let pitched = self.drop_tuners[ch].process(gated, drop_semi, drop_mix);
@@ -458,6 +486,11 @@ impl Plugin for Obsidian7 {
                 let rev_decay = self.params.reverb_decay.smoothed.next();
                 let rev_tone = self.params.reverb_tone_hz.smoothed.next();
                 let rev_mix = self.params.reverb_mix.smoothed.next();
+                let harm_mix = self.params.harm_mix.smoothed.next();
+                let phaser_rate = self.params.phaser_rate_hz.smoothed.next();
+                let phaser_depth = self.params.phaser_depth.smoothed.next();
+                let phaser_fb = self.params.phaser_feedback.smoothed.next();
+                let phaser_mix = self.params.phaser_mix.smoothed.next();
                 let out_gain = util::db_to_gain(self.params.output_db.smoothed.next());
 
                 // Smooth ~15 ms Pre-FX Volume Swell (FCB1010 Pedal B / CC 7):
@@ -482,9 +515,27 @@ impl Plugin for Obsidian7 {
                 }
 
                 if num_channels >= 2 {
-                    let (dl, dr) =
-                        self.doubler
-                            .process(ch_out[0], ch_out[1], doubler_on, spread_ms);
+                    let ((hl, hr), h_midi, h_st) = self.harmonizer.process(
+                        ch_out[0],
+                        ch_out[1],
+                        harm_on,
+                        harm_key,
+                        harm_scale,
+                        harm_interval,
+                        harm_mix,
+                    );
+                    last_harm_midi = h_midi;
+                    last_harm_st = h_st;
+                    let (pl, pr) = self.phaser.process(
+                        hl,
+                        hr,
+                        phaser_on,
+                        phaser_rate,
+                        phaser_depth,
+                        phaser_fb,
+                        phaser_mix,
+                    );
+                    let (dl, dr) = self.doubler.process(pl, pr, doubler_on, spread_ms);
                     let (cl, cr) = self.chorus.process(
                         dl,
                         dr,
@@ -503,9 +554,29 @@ impl Plugin for Obsidian7 {
                     ch_out[0] = yl;
                     ch_out[1] = yr;
                 } else {
+                    let ((hl, _), h_midi, h_st) = self.harmonizer.process(
+                        ch_out[0],
+                        ch_out[0],
+                        harm_on,
+                        harm_key,
+                        harm_scale,
+                        harm_interval,
+                        harm_mix,
+                    );
+                    last_harm_midi = h_midi;
+                    last_harm_st = h_st;
+                    let (pl, _) = self.phaser.process(
+                        hl,
+                        hl,
+                        phaser_on,
+                        phaser_rate,
+                        phaser_depth,
+                        phaser_fb,
+                        phaser_mix,
+                    );
                     let (cl, _) = self.chorus.process(
-                        ch_out[0],
-                        ch_out[0],
+                        pl,
+                        pl,
                         chorus_on,
                         chorus_rate,
                         chorus_depth,
@@ -568,6 +639,12 @@ impl Plugin for Obsidian7 {
         self.telemetry
             .wah_active
             .store(any_wah_active, Ordering::Relaxed);
+        self.telemetry
+            .harm_detected_midi
+            .store(if harm_on { last_harm_midi } else { -1 }, Ordering::Relaxed);
+        self.telemetry
+            .harm_shift_st
+            .store(if harm_on { last_harm_st } else { 0.0 }, Ordering::Relaxed);
 
         if self.params.editor_state.is_open() {
             self.repaint_notifier.request_repaint();
@@ -1046,5 +1123,52 @@ mod tests {
                 assert!(sq > 0.1, "Silent output for {bm:?} + {dv:?}");
             }
         }
+    }
+
+    #[test]
+    fn diatonic_harmonizer_computes_exact_scale_thirds_and_tracks_pitch() {
+        use crate::dsp::harmonizer::diatonic_shift_semitones;
+        // E Natural Minor (key=4: E, F#, G, A, B, C, D):
+        assert_eq!(diatonic_shift_semitones(64, 4, HarmScale::NaturalMinor, HarmInterval::ThirdUp), 3.0);
+        assert_eq!(diatonic_shift_semitones(67, 4, HarmScale::NaturalMinor, HarmInterval::ThirdUp), 4.0);
+        assert_eq!(diatonic_shift_semitones(71, 4, HarmScale::NaturalMinor, HarmInterval::FifthUp), 7.0);
+        assert_eq!(diatonic_shift_semitones(66, 4, HarmScale::NaturalMinor, HarmInterval::FifthUp), 6.0);
+
+        // E Harmonic Minor (raised 7th D#): B4 (71) +3rd -> D#5 (+4 st vs +3 st in Nat Minor!)
+        assert_eq!(diatonic_shift_semitones(71, 4, HarmScale::NaturalMinor, HarmInterval::ThirdUp), 3.0);
+        assert_eq!(diatonic_shift_semitones(71, 4, HarmScale::HarmonicMinor, HarmInterval::ThirdUp), 4.0);
+
+        // Live pitch tracking on clean 440 Hz (A4 = MIDI 69) in A Natural Minor (key=9) -> +3rd = +3 st (C5)
+        let sr = 48_000.0;
+        let mut h = DiatonicHarmonizer::new(sr);
+        let mut last_midi = -1;
+        let mut last_st = 0.0;
+        for n in 0..8000 {
+            let s = 0.35 * (2.0 * PI * 440.0 * n as f32 / sr).sin();
+            h.analyze_di(s);
+            let ((yl, yr), m, st) = h.process(s, s, true, 9, HarmScale::NaturalMinor, HarmInterval::ThirdUp, 0.5);
+            assert!(yl.is_finite() && yr.is_finite());
+            last_midi = m;
+            last_st = st;
+        }
+        assert_eq!(last_midi, 69, "Expected A4 (69), got {last_midi}");
+        assert_eq!(last_st, 3.0, "Expected +3 st in A minor, got {last_st}");
+    }
+
+    #[test]
+    fn stereo_phaser_modulates_cleanly_and_bypasses() {
+        let sr = 48_000.0;
+        let mut ph = StereoPhaser::new(sr);
+        let mut diff = 0.0_f32;
+        for n in 0..16_000 {
+            let x = 0.3 * (2.0 * PI * 330.0 * n as f32 / sr).sin()
+                + 0.2 * (2.0 * PI * 990.0 * n as f32 / sr).sin();
+            let (yl, yr) = ph.process(x, x, true, 0.8, 0.75, 0.50, 0.50);
+            assert!(yl.is_finite() && yr.is_finite());
+            if n > 2000 {
+                diff += (yl - yr).abs();
+            }
+        }
+        assert!(diff > 50.0, "Phaser stereo sweep too weak: {diff}");
     }
 }

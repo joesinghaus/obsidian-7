@@ -4,11 +4,12 @@
 
 use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
 use crate::dsp::cab::{BuiltinCab, load_wav_ir, synthesize_builtin_ir};
+use crate::dsp::harmonizer::{HarmInterval, HarmScale};
 use atomic_float::AtomicF32;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::broadcast;
 
@@ -83,6 +84,18 @@ pub struct RackParams {
     pub reverb_tone_hz: f32,
     pub reverb_mix: f32,
 
+    // Intelligent Diatonic Harmonizer & 4-Stage Analog Phaser
+    pub harm_enabled: bool,
+    pub harm_key: i32,
+    pub harm_scale: String,
+    pub harm_interval: String,
+    pub harm_mix: f32,
+    pub phaser_enabled: bool,
+    pub phaser_rate_hz: f32,
+    pub phaser_depth: f32,
+    pub phaser_feedback: f32,
+    pub phaser_mix: f32,
+
     // Master & 4-Output FOH / IEM Independent Routing
     pub output_db: f32,
     pub swell_pedal: f32, // 0..1 (FCB1010 Pedal B / CC 7)
@@ -150,6 +163,16 @@ impl Default for RackParams {
             reverb_decay: 0.62,
             reverb_tone_hz: 4200.0,
             reverb_mix: 0.24,
+            harm_enabled: false,
+            harm_key: 4,
+            harm_scale: "nat_min".to_string(),
+            harm_interval: "third_up".to_string(),
+            harm_mix: 0.45,
+            phaser_enabled: false,
+            phaser_rate_hz: 0.45,
+            phaser_depth: 0.65,
+            phaser_feedback: 0.45,
+            phaser_mix: 0.50,
             output_db: 0.0,
             swell_pedal: 1.0,
             foh_trim_db: 0.0,
@@ -195,6 +218,29 @@ impl RackParams {
             "glass_open" => BuiltinCab::GlassOpen,
             "acoustic_dread" => BuiltinCab::AcousticDread,
             _ => BuiltinCab::ObsidianV30,
+        }
+    }
+
+    pub fn harm_scale_enum(&self) -> HarmScale {
+        match self.harm_scale.as_str() {
+            "harm_min" => HarmScale::HarmonicMinor,
+            "phrygian" => HarmScale::Phrygian,
+            "phryg_dom" => HarmScale::PhrygianDom,
+            "dorian" => HarmScale::Dorian,
+            "major" => HarmScale::Major,
+            _ => HarmScale::NaturalMinor,
+        }
+    }
+
+    pub fn harm_interval_enum(&self) -> HarmInterval {
+        match self.harm_interval.as_str() {
+            "oct_down" => HarmInterval::OctDown,
+            "fifth_down" => HarmInterval::FifthDown,
+            "third_down" => HarmInterval::ThirdDown,
+            "fifth_up" => HarmInterval::FifthUp,
+            "sixth_up" => HarmInterval::SixthUp,
+            "oct_up" => HarmInterval::OctUp,
+            _ => HarmInterval::ThirdUp,
         }
     }
 
@@ -357,6 +403,12 @@ impl RackParams {
         self.reverb_decay = self.reverb_decay.clamp(0.20, 0.90);
         self.reverb_tone_hz = self.reverb_tone_hz.clamp(1500.0, 8000.0);
         self.reverb_mix = self.reverb_mix.clamp(0.0, 0.60);
+        self.harm_key = self.harm_key.clamp(0, 11);
+        self.harm_mix = self.harm_mix.clamp(0.0, 1.0);
+        self.phaser_rate_hz = self.phaser_rate_hz.clamp(0.10, 5.0);
+        self.phaser_depth = self.phaser_depth.clamp(0.0, 1.0);
+        self.phaser_feedback = self.phaser_feedback.clamp(0.0, 0.85);
+        self.phaser_mix = self.phaser_mix.clamp(0.0, 1.0);
         self.output_db = self.output_db.clamp(-24.0, 12.0);
         self.swell_pedal = self.swell_pedal.clamp(0.0, 1.0);
         self.foh_trim_db = self.foh_trim_db.clamp(-24.0, 12.0);
@@ -375,6 +427,8 @@ pub struct RackTelemetry {
     pub delay_duck_db: AtomicF32,
     pub cpu_pct: AtomicF32,
     pub wah_active: AtomicBool,
+    pub harm_detected_midi: AtomicI32,
+    pub harm_shift_st: AtomicF32,
     pub sample_rate: AtomicF32,
     pub output_channels: AtomicF32,
 }
@@ -391,6 +445,8 @@ impl Default for RackTelemetry {
             delay_duck_db: AtomicF32::new(0.0),
             cpu_pct: AtomicF32::new(0.0),
             wah_active: AtomicBool::new(false),
+            harm_detected_midi: AtomicI32::new(-1),
+            harm_shift_st: AtomicF32::new(0.0),
             sample_rate: AtomicF32::new(48_000.0),
             output_channels: AtomicF32::new(2.0),
         }
@@ -407,6 +463,8 @@ pub struct TelemetrySnapshot {
     pub chug_gr_db: f32,
     pub delay_duck_db: f32,
     pub wah_active: bool,
+    pub harm_detected_midi: i32,
+    pub harm_shift_st: f32,
     pub cpu_pct: f32,
     pub sample_rate: u32,
     pub output_channels: u32,
@@ -597,6 +655,8 @@ impl RackShared {
             chug_gr_db: self.telemetry.chug_gr_db.load(Ordering::Relaxed),
             delay_duck_db: self.telemetry.delay_duck_db.load(Ordering::Relaxed),
             wah_active: self.telemetry.wah_active.load(Ordering::Relaxed),
+            harm_detected_midi: self.telemetry.harm_detected_midi.load(Ordering::Relaxed),
+            harm_shift_st: self.telemetry.harm_shift_st.load(Ordering::Relaxed),
             cpu_pct: self.telemetry.cpu_pct.load(Ordering::Relaxed),
             sample_rate: self.telemetry.sample_rate.load(Ordering::Relaxed) as u32,
             output_channels: self.telemetry.output_channels.load(Ordering::Relaxed) as u32,

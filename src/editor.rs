@@ -2,8 +2,8 @@
 
 use crate::dsp::cab::{BuiltinCab, load_wav_ir, synthesize_builtin_ir};
 use crate::params::{
-    BoostModeParam, CabPresetParam, ChannelParam, DualVoiceParam, IrSwapGuiHandle, ObsidianParams,
-    SharedTelemetry,
+    BoostModeParam, CabPresetParam, ChannelParam, DualVoiceParam, HarmIntervalParam,
+    HarmScaleParam, IrSwapGuiHandle, KEY_NAMES, ObsidianParams, SharedTelemetry, midi_note_name,
 };
 use crate::preset::ObsidianPreset;
 use egui::{
@@ -22,6 +22,7 @@ use std::sync::atomic::Ordering;
 enum RackTab {
     EqCab,
     PedalsFx,
+    HarmPhaser,
 }
 
 pub struct ObsidianEguiApp {
@@ -407,8 +408,8 @@ impl NiceEguiApp for ObsidianEguiApp {
             }
         }
 
-        // Sync FCB1010 top-row Stompbox CCs (CC 20-26) into DAW params
-        let fx_params: [&BoolParam; 7] = [
+        // Sync FCB1010 top-row Stompbox CCs (CC 20-26, 28=Harm, 29=Phaser) into DAW params
+        let fx_params: [&BoolParam; 9] = [
             &self.params.boost,
             &self.params.mark_eq_enabled,
             &self.params.doubler_enabled,
@@ -416,6 +417,8 @@ impl NiceEguiApp for ObsidianEguiApp {
             &self.params.delay_enabled,
             &self.params.reverb_enabled,
             &self.params.room_thump,
+            &self.params.harm_enabled,
+            &self.params.phaser_enabled,
         ];
         for (i, p) in fx_params.iter().enumerate() {
             let v = self.telemetry.pending_midi_fx[i].swap(-1, Ordering::Relaxed);
@@ -755,11 +758,15 @@ impl NiceEguiApp for ObsidianEguiApp {
                     || self.params.delay_enabled.value()
                     || self.params.reverb_enabled.value();
 
+                let harm_phaser_on =
+                    self.params.harm_enabled.value() || self.params.phaser_enabled.value();
+
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if rack_tab_button(
                         ui,
-                        "MARK V 5-BAND EQ  •  CAB IR  •  CHUG",
+                        "EQ • CAB • CHUG",
+                        180.0,
                         self.active_tab == RackTab::EqCab,
                         self.params.mark_eq_enabled.value(),
                         accent,
@@ -768,12 +775,23 @@ impl NiceEguiApp for ObsidianEguiApp {
                     }
                     if rack_tab_button(
                         ui,
-                        "PEDALS (DROP / WAH)  •  STEREO FX RACK",
+                        "DROP • WAH • FX",
+                        180.0,
                         self.active_tab == RackTab::PedalsFx,
                         fx_any_on,
                         Color32::from_rgb(86, 196, 232),
                     ) {
                         self.active_tab = RackTab::PedalsFx;
+                    }
+                    if rack_tab_button(
+                        ui,
+                        "HARMONY • PHASER",
+                        180.0,
+                        self.active_tab == RackTab::HarmPhaser,
+                        harm_phaser_on,
+                        Color32::from_rgb(245, 118, 178),
+                    ) {
+                        self.active_tab = RackTab::HarmPhaser;
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -785,7 +803,7 @@ impl NiceEguiApp for ObsidianEguiApp {
                             self.save_preset_dialog();
                         }
                         ui.label(
-                            egui::RichText::new("MIDI: PC 0-3 • CC 4/7/20-26")
+                            egui::RichText::new("MIDI: PC 0-3 • CC 4/7/20-29")
                                 .font(FontId::proportional(8.8))
                                 .color(Color32::from_rgb(108, 116, 134)),
                         );
@@ -798,6 +816,7 @@ impl NiceEguiApp for ObsidianEguiApp {
                 match self.active_tab {
                     RackTab::EqCab => self.ui_tab_eq_cab(ui, &setter, accent),
                     RackTab::PedalsFx => self.ui_tab_pedals_fx(ui, &setter, accent),
+                    RackTab::HarmPhaser => self.ui_tab_harm_phaser(ui, &setter),
                 }
             });
     }
@@ -1178,6 +1197,226 @@ impl ObsidianEguiApp {
             });
         });
     }
+
+    /// Tab 3: Intelligent Diatonic Harmonizer (500 px) + 4-Stage Analog Phaser (340 px) = 848 px exact
+    fn ui_tab_harm_phaser(&mut self, ui: &mut Ui, setter: &ParamSetter) {
+        let harm_col = Color32::from_rgb(245, 118, 178);
+        let ph_col = Color32::from_rgb(255, 148, 66);
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+
+            // --- LEFT (500 x 276): INTELLIGENT DIATONIC HARMONIZER ---
+            section_panel(
+                ui,
+                "DIATONIC HARMONIZER (CLEAN-DI TRACKED • POST-CAB)",
+                500.0,
+                276.0,
+                harm_col,
+                |ui| {
+                    let h_on = self.params.harm_enabled.value();
+                    let det_midi = self.telemetry.harm_detected_midi.load(Ordering::Relaxed);
+                    let det_st = self.telemetry.harm_shift_st.load(Ordering::Relaxed);
+
+                    ui.horizontal(|ui| {
+                        if pill_toggle(
+                            ui,
+                            if h_on { "HARMONY ON" } else { "HARMONY OFF" },
+                            h_on,
+                            harm_col,
+                        ) {
+                            self.set_param(setter, &self.params.harm_enabled, !h_on);
+                        }
+                        ui.add_space(10.0);
+
+                        let track_txt = if !h_on {
+                            "Bypassed (MIDI CC 28)".to_string()
+                        } else if det_midi >= 0 {
+                            let root_name = midi_note_name(det_midi);
+                            let dst_name = midi_note_name(det_midi + det_st.round() as i32);
+                            format!("TRACK: {root_name}  →  {det_st:+.0} st ({dst_name})")
+                        } else {
+                            "Listening on clean DI...".to_string()
+                        };
+                        ui.label(
+                            egui::RichText::new(track_txt)
+                                .font(FontId::proportional(10.2))
+                                .strong()
+                                .color(if h_on && det_midi >= 0 {
+                                    harm_col
+                                } else {
+                                    Color32::from_rgb(132, 140, 158)
+                                }),
+                        );
+                    });
+
+                    ui.add_space(10.0);
+
+                    // 12-Key selector row
+                    ui.label(
+                        egui::RichText::new("KEY (TONIC)")
+                            .font(FontId::proportional(9.0))
+                            .strong()
+                            .color(Color32::from_rgb(138, 146, 164)),
+                    );
+                    ui.add_space(3.0);
+                    let cur_key = self.params.harm_key.value();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (idx, &kname) in KEY_NAMES.iter().enumerate() {
+                            if mini_pill(ui, kname, cur_key == idx as i32, harm_col) {
+                                self.set_param(setter, &self.params.harm_key, idx as i32);
+                            }
+                        }
+                    });
+
+                    ui.add_space(10.0);
+
+                    // Scale + Interval + Mix row
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                egui::RichText::new("SCALE")
+                                    .font(FontId::proportional(9.0))
+                                    .strong()
+                                    .color(Color32::from_rgb(138, 146, 164)),
+                            );
+                            ui.add_space(3.0);
+                            let cur_scale = self.params.harm_scale.value();
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for (sc, lbl) in [
+                                    (HarmScaleParam::NaturalMinor, "Nat Min"),
+                                    (HarmScaleParam::HarmonicMinor, "Harm Min"),
+                                    (HarmScaleParam::Phrygian, "Phrygian"),
+                                    (HarmScaleParam::PhrygianDom, "Phryg Dom"),
+                                    (HarmScaleParam::Dorian, "Dorian"),
+                                    (HarmScaleParam::Major, "Major"),
+                                ] {
+                                    if mini_pill(ui, lbl, cur_scale == sc, harm_col) {
+                                        self.set_param(setter, &self.params.harm_scale, sc);
+                                    }
+                                }
+                            });
+
+                            ui.add_space(10.0);
+
+                            ui.label(
+                                egui::RichText::new("HARMONY INTERVAL")
+                                    .font(FontId::proportional(9.0))
+                                    .strong()
+                                    .color(Color32::from_rgb(138, 146, 164)),
+                            );
+                            ui.add_space(3.0);
+                            let cur_int = self.params.harm_interval.value();
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for (iv, lbl) in [
+                                    (HarmIntervalParam::OctDown, "-Oct"),
+                                    (HarmIntervalParam::FifthDown, "-5th"),
+                                    (HarmIntervalParam::ThirdDown, "-3rd"),
+                                    (HarmIntervalParam::ThirdUp, "+3rd"),
+                                    (HarmIntervalParam::FifthUp, "+5th"),
+                                    (HarmIntervalParam::SixthUp, "+6th"),
+                                    (HarmIntervalParam::OctUp, "+Oct"),
+                                ] {
+                                    if mini_pill(ui, lbl, cur_int == iv, harm_col) {
+                                        self.set_param(setter, &self.params.harm_interval, iv);
+                                    }
+                                }
+                            });
+
+                            ui.add_space(10.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "Tracks clean DI pitch, shifts post-cab tone for zero-mud twin-guitar harmonies.",
+                                )
+                                .font(FontId::proportional(9.0))
+                                .color(Color32::from_rgb(118, 126, 144)),
+                            );
+                        });
+
+                        ui.add_space(18.0);
+                        ui.vertical(|ui| {
+                            ui.add_space(12.0);
+                            draw_knob(ui, &self.params.harm_mix, setter, "MIX", 58.0, harm_col);
+                        });
+                    });
+                },
+            );
+
+            // --- RIGHT (340 x 276): 4-STAGE ANALOG PHASER ---
+            section_panel(
+                ui,
+                "4-STAGE ANALOG PHASER (PHASE 90)",
+                340.0,
+                276.0,
+                ph_col,
+                |ui| {
+                    let ph_on = self.params.phaser_enabled.value();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        if pill_toggle(
+                            ui,
+                            if ph_on { "PHASER ON" } else { "PHASER OFF" },
+                            ph_on,
+                            ph_col,
+                        ) {
+                            self.set_param(setter, &self.params.phaser_enabled, !ph_on);
+                        }
+                        if mini_pill(ui, "SCRIPT 90", false, ph_col) {
+                            self.set_param(setter, &self.params.phaser_enabled, true);
+                            self.set_param(setter, &self.params.phaser_rate_hz, 0.42);
+                            self.set_param(setter, &self.params.phaser_depth, 0.65);
+                            self.set_param(setter, &self.params.phaser_feedback, 0.35);
+                            self.set_param(setter, &self.params.phaser_mix, 0.50);
+                        }
+                        if mini_pill(ui, "JET", false, ph_col) {
+                            self.set_param(setter, &self.params.phaser_enabled, true);
+                            self.set_param(setter, &self.params.phaser_rate_hz, 0.28);
+                            self.set_param(setter, &self.params.phaser_depth, 0.88);
+                            self.set_param(setter, &self.params.phaser_feedback, 0.72);
+                            self.set_param(setter, &self.params.phaser_mix, 0.60);
+                        }
+                        if mini_pill(ui, "CLEAN", false, ph_col) {
+                            self.set_param(setter, &self.params.phaser_enabled, true);
+                            self.set_param(setter, &self.params.phaser_rate_hz, 0.22);
+                            self.set_param(setter, &self.params.phaser_depth, 0.55);
+                            self.set_param(setter, &self.params.phaser_feedback, 0.25);
+                            self.set_param(setter, &self.params.phaser_mix, 0.40);
+                        }
+                    });
+
+                    ui.add_space(24.0);
+
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        draw_knob(ui, &self.params.phaser_rate_hz, setter, "RATE", 54.0, ph_col);
+                        draw_knob(ui, &self.params.phaser_depth, setter, "DEPTH", 54.0, ph_col);
+                        draw_knob(
+                            ui,
+                            &self.params.phaser_feedback,
+                            setter,
+                            "RESON",
+                            54.0,
+                            ph_col,
+                        );
+                        draw_knob(ui, &self.params.phaser_mix, setter, "MIX", 54.0, ph_col);
+                    });
+
+                    ui.add_space(26.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "90° quadrature stereo 4-stage allpass sweep (MIDI CC 29).\nClassic Phase 90 notch depth peaks at 50% MIX.",
+                        )
+                        .font(FontId::proportional(9.2))
+                        .color(Color32::from_rgb(120, 128, 146)),
+                    );
+                },
+            );
+        });
+    }
 }
 
 /// Framed gunmetal section panel.
@@ -1273,11 +1512,12 @@ fn fx_panel_with_toggle(
 fn rack_tab_button(
     ui: &mut Ui,
     label: &str,
+    width: f32,
     selected: bool,
     has_active: bool,
     accent: Color32,
 ) -> bool {
-    let desired = vec2(276.0, 26.0);
+    let desired = vec2(width, 26.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
     let bg = if selected {
         Color32::from_rgb(31, 36, 46)

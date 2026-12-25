@@ -2,6 +2,7 @@
 
 use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
 use crate::dsp::cab::BuiltinCab;
+use crate::dsp::harmonizer::{HarmInterval, HarmScale};
 use nice_plug::prelude::*;
 use nice_plug_egui::EguiEditorState;
 use std::sync::atomic::{AtomicBool, AtomicI32};
@@ -107,6 +108,93 @@ impl From<CabPresetParam> for BuiltinCab {
     }
 }
 
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HarmScaleParam {
+    #[id = "nat_min"]
+    #[name = "Natural Minor"]
+    NaturalMinor,
+    #[id = "harm_min"]
+    #[name = "Harmonic Minor"]
+    HarmonicMinor,
+    #[id = "phrygian"]
+    #[name = "Phrygian"]
+    Phrygian,
+    #[id = "phryg_dom"]
+    #[name = "Phrygian Dom"]
+    PhrygianDom,
+    #[id = "dorian"]
+    #[name = "Dorian"]
+    Dorian,
+    #[id = "major"]
+    #[name = "Major"]
+    Major,
+}
+
+impl From<HarmScaleParam> for HarmScale {
+    fn from(value: HarmScaleParam) -> Self {
+        match value {
+            HarmScaleParam::NaturalMinor => HarmScale::NaturalMinor,
+            HarmScaleParam::HarmonicMinor => HarmScale::HarmonicMinor,
+            HarmScaleParam::Phrygian => HarmScale::Phrygian,
+            HarmScaleParam::PhrygianDom => HarmScale::PhrygianDom,
+            HarmScaleParam::Dorian => HarmScale::Dorian,
+            HarmScaleParam::Major => HarmScale::Major,
+        }
+    }
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HarmIntervalParam {
+    #[id = "oct_down"]
+    #[name = "-Oct"]
+    OctDown,
+    #[id = "fifth_down"]
+    #[name = "-5th"]
+    FifthDown,
+    #[id = "third_down"]
+    #[name = "-3rd"]
+    ThirdDown,
+    #[id = "third_up"]
+    #[name = "+3rd"]
+    ThirdUp,
+    #[id = "fifth_up"]
+    #[name = "+5th"]
+    FifthUp,
+    #[id = "sixth_up"]
+    #[name = "+6th"]
+    SixthUp,
+    #[id = "oct_up"]
+    #[name = "+Oct"]
+    OctUp,
+}
+
+impl From<HarmIntervalParam> for HarmInterval {
+    fn from(value: HarmIntervalParam) -> Self {
+        match value {
+            HarmIntervalParam::OctDown => HarmInterval::OctDown,
+            HarmIntervalParam::FifthDown => HarmInterval::FifthDown,
+            HarmIntervalParam::ThirdDown => HarmInterval::ThirdDown,
+            HarmIntervalParam::ThirdUp => HarmInterval::ThirdUp,
+            HarmIntervalParam::FifthUp => HarmInterval::FifthUp,
+            HarmIntervalParam::SixthUp => HarmInterval::SixthUp,
+            HarmIntervalParam::OctUp => HarmInterval::OctUp,
+        }
+    }
+}
+
+pub const KEY_NAMES: [&str; 12] = [
+    "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B",
+];
+
+pub fn midi_note_name(midi: i32) -> String {
+    if !(0..=127).contains(&midi) {
+        return "--".to_string();
+    }
+    let name = KEY_NAMES[(midi.rem_euclid(12)) as usize];
+    let oct = (midi / 12) - 1;
+    format!("{name}{oct}")
+}
+
 /// Lock-free telemetry shared between the audio thread and egui editor.
 pub struct SharedTelemetry {
     pub input_peak: AtomicF32,
@@ -116,10 +204,13 @@ pub struct SharedTelemetry {
     pub chug_gr_db: AtomicF32,
     pub delay_duck_db: AtomicF32,
     pub wah_active: AtomicBool,
+    /// Detected clean-DI MIDI note for Harmonizer display (-1 = idle) & active semitone shift.
+    pub harm_detected_midi: AtomicI32,
+    pub harm_shift_st: AtomicF32,
     /// Pending MIDI Program Change scene (0=Acoustic, 1=Clean, 2=Rhythm, 3=Lead, -1=none).
     pub pending_midi_scene: AtomicI32,
-    /// Pending FCB1010 stompbox CC updates (`[boost, geq, doubler, chorus, delay, reverb, room_thump]`: -1=none, 0=off, 1=on).
-    pub pending_midi_fx: [AtomicI32; 7],
+    /// Pending FCB1010 stompbox CC updates (`[boost, geq, doubler, chorus, delay, reverb, room_thump, harm, phaser]`).
+    pub pending_midi_fx: [AtomicI32; 9],
     pub sample_rate: AtomicF32,
     /// GUI-only display metadata (never locked on the audio thread).
     pub active_ir_label: Mutex<String>,
@@ -136,8 +227,12 @@ impl Default for SharedTelemetry {
             chug_gr_db: AtomicF32::new(0.0),
             delay_duck_db: AtomicF32::new(0.0),
             wah_active: AtomicBool::new(false),
+            harm_detected_midi: AtomicI32::new(-1),
+            harm_shift_st: AtomicF32::new(0.0),
             pending_midi_scene: AtomicI32::new(-1),
             pending_midi_fx: [
+                AtomicI32::new(-1),
+                AtomicI32::new(-1),
                 AtomicI32::new(-1),
                 AtomicI32::new(-1),
                 AtomicI32::new(-1),
@@ -321,6 +416,38 @@ pub struct ObsidianParams {
 
     #[id = "rev_mix"]
     pub reverb_mix: FloatParam,
+
+    // --- Intelligent Diatonic Harmonizer (Clean-DI tracked, Post-Cab twin-guitar shifter) ---
+    #[id = "harm_on"]
+    pub harm_enabled: BoolParam,
+
+    #[id = "harm_key"]
+    pub harm_key: IntParam,
+
+    #[id = "harm_scale"]
+    pub harm_scale: EnumParam<HarmScaleParam>,
+
+    #[id = "harm_int"]
+    pub harm_interval: EnumParam<HarmIntervalParam>,
+
+    #[id = "harm_mix"]
+    pub harm_mix: FloatParam,
+
+    // --- 4-Stage Analog Stereo Phaser (MXR Phase 90 lineage) ---
+    #[id = "phaser_on"]
+    pub phaser_enabled: BoolParam,
+
+    #[id = "phaser_rate"]
+    pub phaser_rate_hz: FloatParam,
+
+    #[id = "phaser_depth"]
+    pub phaser_depth: FloatParam,
+
+    #[id = "phaser_fb"]
+    pub phaser_feedback: FloatParam,
+
+    #[id = "phaser_mix"]
+    pub phaser_mix: FloatParam,
 
     // --- Cabinet & Master ---
     #[id = "cab_on"]
@@ -652,6 +779,68 @@ impl Default for ObsidianParams {
                     min: 0.0,
                     max: 0.60,
                 },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            harm_enabled: BoolParam::new("Harmonizer", false),
+
+            harm_key: IntParam::new("Harmony Key", 4, IntRange::Linear { min: 0, max: 11 })
+                .with_value_to_string(Arc::new(|v| {
+                    KEY_NAMES[(v.rem_euclid(12)) as usize].to_string()
+                })),
+
+            harm_scale: EnumParam::new("Harmony Scale", HarmScaleParam::NaturalMinor),
+
+            harm_interval: EnumParam::new("Harmony Interval", HarmIntervalParam::ThirdUp),
+
+            harm_mix: FloatParam::new(
+                "Harmony Mix",
+                0.45,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            phaser_enabled: BoolParam::new("Analog Phaser", false),
+
+            phaser_rate_hz: FloatParam::new(
+                "Phaser Rate",
+                0.45,
+                FloatRange::Skewed {
+                    min: 0.10,
+                    max: 5.0,
+                    factor: FloatRange::skew_factor(-1.1),
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(20.0))
+            .with_unit(" Hz")
+            .with_value_to_string(formatters::v2s_f32_rounded(2)),
+
+            phaser_depth: FloatParam::new(
+                "Phaser Depth",
+                0.65,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            phaser_feedback: FloatParam::new(
+                "Phaser Feedback",
+                0.45,
+                FloatRange::Linear { min: 0.0, max: 0.85 },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            phaser_mix: FloatParam::new(
+                "Phaser Mix",
+                0.50,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
             )
             .with_smoother(SmoothingStyle::Linear(15.0))
             .with_value_to_string(formatters::v2s_f32_percentage(0))

@@ -6,7 +6,8 @@
 
 use crate::dsp::cab::BuiltinCab;
 use crate::params::{
-    BoostModeParam, CabPresetParam, ChannelParam, DualVoiceParam, ObsidianParams,
+    BoostModeParam, CabPresetParam, ChannelParam, DualVoiceParam, HarmIntervalParam,
+    HarmScaleParam, ObsidianParams,
 };
 use nice_plug::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -88,6 +89,18 @@ pub struct ObsidianPreset {
     pub reverb_tone_hz: f32,
     pub reverb_mix: f32,
 
+    // Intelligent Diatonic Harmonizer & 4-Stage Analog Phaser
+    pub harm_enabled: bool,
+    pub harm_key: i32,
+    pub harm_scale: String,
+    pub harm_interval: String,
+    pub harm_mix: f32,
+    pub phaser_enabled: bool,
+    pub phaser_rate_hz: f32,
+    pub phaser_depth: f32,
+    pub phaser_feedback: f32,
+    pub phaser_mix: f32,
+
     // Master Output
     pub output_db: f32,
 }
@@ -148,6 +161,16 @@ impl Default for ObsidianPreset {
             reverb_decay: 0.62,
             reverb_tone_hz: 4200.0,
             reverb_mix: 0.24,
+            harm_enabled: false,
+            harm_key: 4,
+            harm_scale: "nat_min".to_string(),
+            harm_interval: "third_up".to_string(),
+            harm_mix: 0.45,
+            phaser_enabled: false,
+            phaser_rate_hz: 0.45,
+            phaser_depth: 0.65,
+            phaser_feedback: 0.45,
+            phaser_mix: 0.50,
             output_db: 0.0,
         }
     }
@@ -187,6 +210,12 @@ impl ObsidianPreset {
         self.reverb_decay = self.reverb_decay.clamp(0.20, 0.90);
         self.reverb_tone_hz = self.reverb_tone_hz.clamp(1500.0, 8000.0);
         self.reverb_mix = self.reverb_mix.clamp(0.0, 0.60);
+        self.harm_key = self.harm_key.clamp(0, 11);
+        self.harm_mix = self.harm_mix.clamp(0.0, 1.0);
+        self.phaser_rate_hz = self.phaser_rate_hz.clamp(0.10, 5.0);
+        self.phaser_depth = self.phaser_depth.clamp(0.0, 1.0);
+        self.phaser_feedback = self.phaser_feedback.clamp(0.0, 0.85);
+        self.phaser_mix = self.phaser_mix.clamp(0.0, 1.0);
         self.output_db = self.output_db.clamp(-24.0, 12.0);
     }
 
@@ -218,6 +247,27 @@ impl ObsidianPreset {
             CabPresetParam::ShadowDark => "shadow_dark",
             CabPresetParam::GlassOpen => "glass_open",
             CabPresetParam::AcousticDread => "acoustic_dread",
+        }
+        .to_string();
+
+        let harm_scale = match params.harm_scale.value() {
+            HarmScaleParam::NaturalMinor => "nat_min",
+            HarmScaleParam::HarmonicMinor => "harm_min",
+            HarmScaleParam::Phrygian => "phrygian",
+            HarmScaleParam::PhrygianDom => "phryg_dom",
+            HarmScaleParam::Dorian => "dorian",
+            HarmScaleParam::Major => "major",
+        }
+        .to_string();
+
+        let harm_interval = match params.harm_interval.value() {
+            HarmIntervalParam::OctDown => "oct_down",
+            HarmIntervalParam::FifthDown => "fifth_down",
+            HarmIntervalParam::ThirdDown => "third_down",
+            HarmIntervalParam::ThirdUp => "third_up",
+            HarmIntervalParam::FifthUp => "fifth_up",
+            HarmIntervalParam::SixthUp => "sixth_up",
+            HarmIntervalParam::OctUp => "oct_up",
         }
         .to_string();
 
@@ -281,6 +331,16 @@ impl ObsidianPreset {
             reverb_decay: params.reverb_decay.value(),
             reverb_tone_hz: params.reverb_tone_hz.value(),
             reverb_mix: params.reverb_mix.value(),
+            harm_enabled: params.harm_enabled.value(),
+            harm_key: params.harm_key.value(),
+            harm_scale,
+            harm_interval,
+            harm_mix: params.harm_mix.value(),
+            phaser_enabled: params.phaser_enabled.value(),
+            phaser_rate_hz: params.phaser_rate_hz.value(),
+            phaser_depth: params.phaser_depth.value(),
+            phaser_feedback: params.phaser_feedback.value(),
+            phaser_mix: params.phaser_mix.value(),
             output_db: params.output_db.value(),
         }
     }
@@ -316,6 +376,29 @@ impl ObsidianPreset {
             "glass_open" => CabPresetParam::GlassOpen,
             "acoustic_dread" => CabPresetParam::AcousticDread,
             _ => CabPresetParam::ObsidianV30,
+        }
+    }
+
+    pub fn harm_scale_param(&self) -> HarmScaleParam {
+        match self.harm_scale.as_str() {
+            "harm_min" => HarmScaleParam::HarmonicMinor,
+            "phrygian" => HarmScaleParam::Phrygian,
+            "phryg_dom" => HarmScaleParam::PhrygianDom,
+            "dorian" => HarmScaleParam::Dorian,
+            "major" => HarmScaleParam::Major,
+            _ => HarmScaleParam::NaturalMinor,
+        }
+    }
+
+    pub fn harm_interval_param(&self) -> HarmIntervalParam {
+        match self.harm_interval.as_str() {
+            "oct_down" => HarmIntervalParam::OctDown,
+            "fifth_down" => HarmIntervalParam::FifthDown,
+            "third_down" => HarmIntervalParam::ThirdDown,
+            "fifth_up" => HarmIntervalParam::FifthUp,
+            "sixth_up" => HarmIntervalParam::SixthUp,
+            "oct_up" => HarmIntervalParam::OctUp,
+            _ => HarmIntervalParam::ThirdUp,
         }
     }
 
@@ -377,6 +460,16 @@ impl ObsidianPreset {
         set_p(setter, &params.reverb_decay, p.reverb_decay);
         set_p(setter, &params.reverb_tone_hz, p.reverb_tone_hz);
         set_p(setter, &params.reverb_mix, p.reverb_mix);
+        set_p(setter, &params.harm_enabled, p.harm_enabled);
+        set_p(setter, &params.harm_key, p.harm_key);
+        set_p(setter, &params.harm_scale, p.harm_scale_param());
+        set_p(setter, &params.harm_interval, p.harm_interval_param());
+        set_p(setter, &params.harm_mix, p.harm_mix);
+        set_p(setter, &params.phaser_enabled, p.phaser_enabled);
+        set_p(setter, &params.phaser_rate_hz, p.phaser_rate_hz);
+        set_p(setter, &params.phaser_depth, p.phaser_depth);
+        set_p(setter, &params.phaser_feedback, p.phaser_feedback);
+        set_p(setter, &params.phaser_mix, p.phaser_mix);
         set_p(setter, &params.output_db, p.output_db);
     }
 

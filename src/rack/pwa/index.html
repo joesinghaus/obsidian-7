@@ -363,6 +363,64 @@
 
       <div class="card">
         <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:#f576b2"></span>Diatonic Harmonizer <span id="harm-track" style="font-size:11px;font-family:ui-monospace,monospace;color:#f576b2;margin-left:4px;"></span></div>
+          <button class="pill" id="btn-harm" onclick="toggleBool('harm_enabled')">OFF</button>
+        </div>
+        <div style="font-size:10px;color:var(--muted);font-weight:700;margin-bottom:4px;">KEY</div>
+        <div class="pill-row" style="margin-bottom:8px;">
+          <button class="pill" data-hk="0" onclick="patch({harm_key:0})">C</button>
+          <button class="pill" data-hk="1" onclick="patch({harm_key:1})">C#</button>
+          <button class="pill" data-hk="2" onclick="patch({harm_key:2})">D</button>
+          <button class="pill" data-hk="3" onclick="patch({harm_key:3})">Eb</button>
+          <button class="pill" data-hk="4" onclick="patch({harm_key:4})">E</button>
+          <button class="pill" data-hk="5" onclick="patch({harm_key:5})">F</button>
+          <button class="pill" data-hk="6" onclick="patch({harm_key:6})">F#</button>
+          <button class="pill" data-hk="7" onclick="patch({harm_key:7})">G</button>
+          <button class="pill" data-hk="8" onclick="patch({harm_key:8})">Ab</button>
+          <button class="pill" data-hk="9" onclick="patch({harm_key:9})">A</button>
+          <button class="pill" data-hk="10" onclick="patch({harm_key:10})">Bb</button>
+          <button class="pill" data-hk="11" onclick="patch({harm_key:11})">B</button>
+        </div>
+        <div style="font-size:10px;color:var(--muted);font-weight:700;margin-bottom:4px;">SCALE</div>
+        <div class="pill-row" style="margin-bottom:8px;">
+          <button class="pill" data-hs="nat_min" onclick="patch({harm_scale:'nat_min'})">Nat Min</button>
+          <button class="pill" data-hs="harm_min" onclick="patch({harm_scale:'harm_min'})">Harm Min</button>
+          <button class="pill" data-hs="phrygian" onclick="patch({harm_scale:'phrygian'})">Phrygian</button>
+          <button class="pill" data-hs="phryg_dom" onclick="patch({harm_scale:'phryg_dom'})">Phryg Dom</button>
+          <button class="pill" data-hs="dorian" onclick="patch({harm_scale:'dorian'})">Dorian</button>
+          <button class="pill" data-hs="major" onclick="patch({harm_scale:'major'})">Major</button>
+        </div>
+        <div style="font-size:10px;color:var(--muted);font-weight:700;margin-bottom:4px;">INTERVAL</div>
+        <div class="pill-row" style="margin-bottom:10px;">
+          <button class="pill" data-hi="oct_down" onclick="patch({harm_interval:'oct_down'})">-Oct</button>
+          <button class="pill" data-hi="fifth_down" onclick="patch({harm_interval:'fifth_down'})">-5th</button>
+          <button class="pill" data-hi="third_down" onclick="patch({harm_interval:'third_down'})">-3rd</button>
+          <button class="pill" data-hi="third_up" onclick="patch({harm_interval:'third_up'})">+3rd</button>
+          <button class="pill" data-hi="fifth_up" onclick="patch({harm_interval:'fifth_up'})">+5th</button>
+          <button class="pill" data-hi="sixth_up" onclick="patch({harm_interval:'sixth_up'})">+6th</button>
+          <button class="pill" data-hi="oct_up" onclick="patch({harm_interval:'oct_up'})">+Oct</button>
+        </div>
+        <div class="ctrl">
+          <div class="ctrl-top"><span class="ctrl-lbl">HARMONY MIX</span><span class="ctrl-val" id="v-harm_mix">45%</span></div>
+          <input type="range" id="s-harm_mix" min="0" max="1" step="0.01" oninput="setNum('harm_mix', this.value)" />
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:#ff9442"></span>4-Stage Analog Phaser</div>
+          <button class="pill" id="btn-phaser" onclick="toggleBool('phaser_enabled')">OFF</button>
+        </div>
+        <div class="slider-grid">
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">RATE</span><span class="ctrl-val" id="v-phaser_rate_hz">0.45 Hz</span></div><input type="range" id="s-phaser_rate_hz" min="0.1" max="5" step="0.05" oninput="setNum('phaser_rate_hz', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">DEPTH</span><span class="ctrl-val" id="v-phaser_depth">65%</span></div><input type="range" id="s-phaser_depth" min="0" max="1" step="0.01" oninput="setNum('phaser_depth', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">RESONANCE</span><span class="ctrl-val" id="v-phaser_feedback">45%</span></div><input type="range" id="s-phaser_feedback" min="0" max="0.85" step="0.01" oninput="setNum('phaser_feedback', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">MIX</span><span class="ctrl-val" id="v-phaser_mix">50%</span></div><input type="range" id="s-phaser_mix" min="0" max="1" step="0.01" oninput="setNum('phaser_mix', this.value)" /></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
           <div class="card-title"><span class="card-pip" style="background:#b078ff"></span>Live Stereo Doubler</div>
           <button class="pill" id="btn-doubler" onclick="toggleBool('doubler_enabled')">OFF</button>
         </div>
@@ -634,6 +692,25 @@
       setSlider('wah_pos', p.wah_pos, Math.round(p.wah_pos * 100) + '%');
       setSlider('wah_q', p.wah_q, (p.wah_q * 10).toFixed(1));
 
+      // Harmonizer & Phaser
+      setFxBtn('btn-harm', p.harm_enabled, 'warn-on');
+      document.querySelectorAll('[data-hk]').forEach(b => {
+        b.className = 'pill ' + (parseInt(b.dataset.hk, 10) === (p.harm_key ?? 4) ? 'warn-on' : '');
+      });
+      document.querySelectorAll('[data-hs]').forEach(b => {
+        b.className = 'pill ' + (b.dataset.hs === (p.harm_scale || 'nat_min') ? 'warn-on' : '');
+      });
+      document.querySelectorAll('[data-hi]').forEach(b => {
+        b.className = 'pill ' + (b.dataset.hi === (p.harm_interval || 'third_up') ? 'warn-on' : '');
+      });
+      setSlider('harm_mix', p.harm_mix ?? 0.45, Math.round((p.harm_mix ?? 0.45) * 100) + '%');
+
+      setFxBtn('btn-phaser', p.phaser_enabled, 'warn-on');
+      setSlider('phaser_rate_hz', p.phaser_rate_hz ?? 0.45, (p.phaser_rate_hz ?? 0.45).toFixed(2) + ' Hz');
+      setSlider('phaser_depth', p.phaser_depth ?? 0.65, Math.round((p.phaser_depth ?? 0.65) * 100) + '%');
+      setSlider('phaser_feedback', p.phaser_feedback ?? 0.45, Math.round((p.phaser_feedback ?? 0.45) * 100) + '%');
+      setSlider('phaser_mix', p.phaser_mix ?? 0.50, Math.round((p.phaser_mix ?? 0.50) * 100) + '%');
+
       // Stereo FX
       setFxBtn('btn-doubler', p.doubler_enabled, 'fx-on');
       setSlider('doubler_spread_ms', p.doubler_spread_ms, p.doubler_spread_ms.toFixed(1) + ' ms');
@@ -749,6 +826,17 @@
       }
       document.getElementById('gate-led').style.color = t.gate_open ? '#4cd982' : '#ef4444';
       document.getElementById('wah-led').style.color = t.wah_active ? '#ffc648' : '#475569';
+      const ht = document.getElementById('harm-track');
+      if (ht) {
+        if (t.harm_detected_midi >= 0) {
+          const kn = ['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
+          const n1 = kn[((t.harm_detected_midi % 12) + 12) % 12] + (Math.floor(t.harm_detected_midi / 12) - 1);
+          const st = Math.round(t.harm_shift_st || 0);
+          ht.textContent = `${n1} ${st >= 0 ? '+' : ''}${st}st`;
+        } else {
+          ht.textContent = '';
+        }
+      }
       document.getElementById('chug-gr-txt').textContent = `GR -${t.chug_gr_db.toFixed(1)} dB`;
       document.getElementById('chug-gr-bar').style.width = Math.min(100, (t.chug_gr_db / 8.5) * 100) + '%';
       document.getElementById('hw-audio').textContent = t.audio_device || '--';

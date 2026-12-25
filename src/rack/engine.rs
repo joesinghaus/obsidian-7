@@ -12,7 +12,9 @@ use crate::dsp::delay::DuckingStereoDelay;
 use crate::dsp::doubler::StereoDoubler;
 use crate::dsp::drop_tune::DropTuner;
 use crate::dsp::gate::NoiseGate;
+use crate::dsp::harmonizer::DiatonicHarmonizer;
 use crate::dsp::mark_eq::MarkGraphicEq;
+use crate::dsp::phaser::StereoPhaser;
 use crate::dsp::reverb::StudioReverb;
 use crate::dsp::sneap_eq::PostCabPolish;
 use crate::dsp::wah::InductorWah;
@@ -36,6 +38,10 @@ pub struct RackDspProcessor {
     // Independent FOH (Mix Cut) and IEM (Room Thump) post-cab chains
     foh_polish: PostCabPolish,
     iem_polish: PostCabPolish,
+    foh_harm: DiatonicHarmonizer,
+    iem_harm: DiatonicHarmonizer,
+    foh_phaser: StereoPhaser,
+    iem_phaser: StereoPhaser,
     foh_doubler: StereoDoubler,
     iem_doubler: StereoDoubler,
     foh_chorus: StereoChorus,
@@ -89,6 +95,10 @@ impl RackDspProcessor {
             cab,
             foh_polish: PostCabPolish::new(sr),
             iem_polish: PostCabPolish::new(sr),
+            foh_harm: DiatonicHarmonizer::new(sr),
+            iem_harm: DiatonicHarmonizer::new(sr),
+            foh_phaser: StereoPhaser::new(sr),
+            iem_phaser: StereoPhaser::new(sr),
             foh_doubler: StereoDoubler::new(sr),
             iem_doubler: StereoDoubler::new(sr),
             foh_chorus: StereoChorus::new(sr),
@@ -172,6 +182,10 @@ impl RackDspProcessor {
         let mut max_chug = 0.0_f32;
         let mut max_duck = 0.0_f32;
         let mut any_wah = false;
+        let mut last_harm_midi = -1_i32;
+        let mut last_harm_st = 0.0_f32;
+        let harm_scale = p.harm_scale_enum();
+        let harm_interval = p.harm_interval_enum();
 
         // Stage A: Gate -> Drop-Tune -> Auto-Engage Wah -> 4x Amp (+ Dual Amp) -> Mark V 5-Band EQ
         for i in 0..frames {
@@ -191,6 +205,12 @@ impl RackDspProcessor {
 
             let (gated, gg) = self.gate.process(dry, p.gate_thresh_db, p.gate_release_ms);
             last_gate = gg;
+            if p.harm_enabled {
+                self.foh_harm.analyze_di(gated);
+                if out_channels >= 4 {
+                    self.iem_harm.analyze_di(gated);
+                }
+            }
 
             let pitched = self.drop_tuner.process(gated, p.drop_semitones, p.drop_mix);
             let (wahed, w_act) = self.wah.process(
@@ -232,9 +252,29 @@ impl RackDspProcessor {
             max_chug = max_chug.max(gr_f);
             let pf = pol_f * swell;
 
+            let ((hl, hr), h_midi, h_st) = self.foh_harm.process(
+                pf,
+                pf,
+                p.harm_enabled,
+                p.harm_key,
+                harm_scale,
+                harm_interval,
+                p.harm_mix,
+            );
+            last_harm_midi = h_midi;
+            last_harm_st = h_st;
+            let (phl, phr) = self.foh_phaser.process(
+                hl,
+                hr,
+                p.phaser_enabled,
+                p.phaser_rate_hz,
+                p.phaser_depth,
+                p.phaser_feedback,
+                p.phaser_mix,
+            );
             let (dl, dr) =
                 self.foh_doubler
-                    .process(pf, pf, p.doubler_enabled, p.doubler_spread_ms);
+                    .process(phl, phr, p.doubler_enabled, p.doubler_spread_ms);
             let (cl, cr) = self.foh_chorus.process(
                 dl,
                 dr,
@@ -276,9 +316,27 @@ impl RackDspProcessor {
                     p.iem_room_thump,
                 );
                 let pi = pol_i * swell;
+                let ((ihl, ihr), _, _) = self.iem_harm.process(
+                    pi,
+                    pi,
+                    p.harm_enabled,
+                    p.harm_key,
+                    harm_scale,
+                    harm_interval,
+                    p.harm_mix,
+                );
+                let (iphl, iphr) = self.iem_phaser.process(
+                    ihl,
+                    ihr,
+                    p.phaser_enabled,
+                    p.phaser_rate_hz,
+                    p.phaser_depth,
+                    p.phaser_feedback,
+                    p.phaser_mix,
+                );
                 let (idl, idr) =
                     self.iem_doubler
-                        .process(pi, pi, p.doubler_enabled, p.doubler_spread_ms);
+                        .process(iphl, iphr, p.doubler_enabled, p.doubler_spread_ms);
                 let (icl, icr) = self.iem_chorus.process(
                     idl,
                     idr,
@@ -360,6 +418,10 @@ impl RackDspProcessor {
         t.chug_gr_db.store(max_chug, Ordering::Relaxed);
         t.delay_duck_db.store(max_duck, Ordering::Relaxed);
         t.wah_active.store(any_wah, Ordering::Relaxed);
+        t.harm_detected_midi
+            .store(if p.harm_enabled { last_harm_midi } else { -1 }, Ordering::Relaxed);
+        t.harm_shift_st
+            .store(if p.harm_enabled { last_harm_st } else { 0.0 }, Ordering::Relaxed);
         t.cpu_pct
             .store(t.cpu_pct.load(Ordering::Relaxed) * 0.985 + cpu * 0.015, Ordering::Relaxed);
     }
@@ -735,6 +797,8 @@ fn start_midi_listener(shared: Arc<RackShared>) -> Option<midir::MidiInputConnec
                                 24 => p.delay_enabled = on,
                                 25 => p.reverb_enabled = on,
                                 26 => p.iem_room_thump = on,
+                                28 => p.harm_enabled = on,
+                                29 => p.phaser_enabled = on,
                                 _ => changed = false,
                             }
                         }
