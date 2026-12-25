@@ -8,7 +8,7 @@
 //! - Switching scenes inside the same song preserves any live **Tap Tempo** BPM override
 //!   and always preserves soundcheck FOH/IEM trims, mutes, and Mix Cut / Room Thump routing.
 
-use crate::rack::state::RackParams;
+use crate::rack::state::{RackParams, atomic_write_file};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -322,13 +322,8 @@ pub fn load_setlist_disk(path: &Path) -> SetlistState {
 }
 
 pub fn save_setlist_disk(path: &Path, sl: &SetlistState) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Failed creating dir: {e}"))?;
-    }
     let json = serde_json::to_string_pretty(sl).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, json.as_bytes()).map_err(|e| format!("Failed writing setlist tmp: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("Failed atomic rename: {e}"))
+    atomic_write_file(path, json.as_bytes())
 }
 
 #[cfg(test)]

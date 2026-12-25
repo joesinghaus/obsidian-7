@@ -100,7 +100,7 @@ fn main() {
                     let (dl, dr) = doubler.process(p0, p1, true, 15.0);
                     let (cl, cr) = chorus.process(dl, dr, true, 0.65, 0.55, 0.42);
                     let ((tl, tr), _) = delay.process(cl, cr, true, 380.0, 0.40, 0.32, 0.65);
-                    let (yl, yr) = reverb.process(tl, tr, true, 0.65, 4200.0, 0.25);
+                    let (yl, yr) = reverb.process(tl, tr, true, 0.65, 4200.0, 0.25, 0.0);
                     sink += yl + yr;
                 } else {
                     sink += p0 + p1;

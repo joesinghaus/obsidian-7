@@ -23,10 +23,10 @@ pub enum DelaySubdivision {
 impl DelaySubdivision {
     pub fn from_str_id(s: &str) -> Self {
         match s {
-            "1/4" | "quarter" => Self::Quarter,
-            "1/8d" | "dotted_eighth" => Self::DottedEighth,
-            "1/8" | "eighth" => Self::Eighth,
-            "1/4t" | "quarter_triplet" => Self::QuarterTriplet,
+            "1/4" => Self::Quarter,
+            "1/8d" => Self::DottedEighth,
+            "1/8" => Self::Eighth,
+            "1/4t" => Self::QuarterTriplet,
             _ => Self::Free,
         }
     }

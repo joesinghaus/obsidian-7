@@ -228,20 +228,6 @@ impl StudioReverb {
         buf[i0] + (buf[i1] - buf[i0]) * frac
     }
 
-    /// Process a stereo pair with true Trails Spillover (shimmer = 0.0).
-    #[inline(always)]
-    pub fn process(
-        &mut self,
-        in_l: f32,
-        in_r: f32,
-        enabled: bool,
-        decay: f32,
-        tone_hz: f32,
-        mix: f32,
-    ) -> (f32, f32) {
-        self.process_with_shimmer(in_l, in_r, enabled, decay, tone_hz, mix, 0.0)
-    }
-
     /// Process a stereo pair with true Trails Spillover and optional `+1 octave` Shimmer halo.
     ///
     /// - `decay`: `0.20..=0.92`
@@ -249,7 +235,7 @@ impl StudioReverb {
     /// - `mix`: `0.0..=0.65`
     /// - `shimmer`: `0.0..=1.0` (`0.0` = classic Dattorro hall/plate; `0.4..0.8` = angelic octave halo)
     #[inline(always)]
-    pub fn process_with_shimmer(
+    pub fn process(
         &mut self,
         in_l: f32,
         in_r: f32,

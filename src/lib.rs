@@ -20,17 +20,13 @@ pub mod rack;
 
 use crate::dsp::amp::{AmpChannel, AmpControl, MetalAmp};
 use crate::dsp::cab::{BuiltinCab, CabConvolver, load_wav_ir, synthesize_builtin_ir};
-use crate::dsp::chorus::StereoChorus;
-use crate::dsp::delay::{DelaySubdivision, DuckingStereoDelay};
-use crate::dsp::doubler::StereoDoubler;
+use crate::dsp::delay::DelaySubdivision;
 use crate::dsp::drop_tune::DropTuner;
+use crate::dsp::fx_chain::{StereoFxChain, StereoFxParams};
 use crate::dsp::gate::NoiseGate;
-use crate::dsp::harmonizer::{DiatonicHarmonizer, HarmInterval, HarmScale};
+use crate::dsp::harmonizer::{HarmInterval, HarmScale};
 use crate::dsp::mark_eq::MarkGraphicEq;
-use crate::dsp::phaser::StereoPhaser;
-use crate::dsp::reverb::StudioReverb;
 use crate::dsp::sneap_eq::PostCabPolish;
-use crate::dsp::tremolo::StereoTremolo;
 use crate::dsp::wah::InductorWah;
 use crate::editor::ObsidianEguiApp;
 use crate::params::{IrSwapGuiHandle, ObsidianParams, SharedTelemetry};
@@ -59,14 +55,8 @@ pub struct Obsidian7 {
     cabs: [CabConvolver; 2],
     post_eqs: [PostCabPolish; 2],
 
-    // Stereo Post-FX Rack
-    harmonizer: DiatonicHarmonizer,
-    phaser: StereoPhaser,
-    tremolo: StereoTremolo,
-    doubler: StereoDoubler,
-    chorus: StereoChorus,
-    delay: DuckingStereoDelay,
-    reverb: StudioReverb,
+    // Unified Stereo Post-FX Rack (identical to `obsidian-rack`)
+    fx: StereoFxChain,
 
     // Real-time FCB1010 MIDI overrides (Wah CC 4/11/27, Volume Swell CC 7, PC 0-3, Stomps CC 20-30)
     midi_wah_pos: Option<f32>,
@@ -108,13 +98,7 @@ impl Default for Obsidian7 {
             mark_eqs: [MarkGraphicEq::new(sr as f64), MarkGraphicEq::new(sr as f64)],
             cabs: [CabConvolver::new(), CabConvolver::new()],
             post_eqs: [PostCabPolish::new(sr), PostCabPolish::new(sr)],
-            harmonizer: DiatonicHarmonizer::new(sr),
-            phaser: StereoPhaser::new(sr),
-            tremolo: StereoTremolo::new(sr),
-            doubler: StereoDoubler::new(sr),
-            chorus: StereoChorus::new(sr),
-            delay: DuckingStereoDelay::new(sr),
-            reverb: StudioReverb::new(sr),
+            fx: StereoFxChain::new(sr),
             midi_wah_pos: None,
             last_param_wah_pos: 0.0,
             midi_swell_target: 1.0,
@@ -237,13 +221,7 @@ impl Plugin for Obsidian7 {
             self.post_eqs[ch].set_sample_rate(self.sample_rate);
             self.block_buf[ch].resize(max_len, 0.0);
         }
-        self.harmonizer.set_sample_rate(self.sample_rate);
-        self.phaser.set_sample_rate(self.sample_rate);
-        self.tremolo.set_sample_rate(self.sample_rate);
-        self.doubler.set_sample_rate(self.sample_rate);
-        self.chorus.set_sample_rate(self.sample_rate);
-        self.delay.set_sample_rate(self.sample_rate);
-        self.reverb.set_sample_rate(self.sample_rate);
+        self.fx.set_sample_rate(self.sample_rate);
 
         true
     }
@@ -258,13 +236,7 @@ impl Plugin for Obsidian7 {
             self.cabs[ch].reset();
             self.post_eqs[ch].reset();
         }
-        self.harmonizer.reset();
-        self.phaser.reset();
-        self.tremolo.reset();
-        self.doubler.reset();
-        self.chorus.reset();
-        self.delay.reset();
-        self.reverb.reset();
+        self.fx.reset();
     }
 
     fn process(
@@ -466,7 +438,7 @@ impl Plugin for Obsidian7 {
                         last_gate_gain = g_gain;
                         if harm_on {
                             // Feed clean DI into Harmonizer's pitch detector before amp distortion!
-                            self.harmonizer.analyze_di(gated);
+                            self.fx.analyze_di(gated);
                         }
                     }
 
@@ -535,100 +507,50 @@ impl Plugin for Obsidian7 {
                     ch_out[ch] = polished * swell_gain;
                 }
 
-                if num_channels >= 2 {
-                    let ((hl, hr), h_midi, h_st) = self.harmonizer.process(
-                        ch_out[0],
-                        ch_out[1],
-                        harm_on,
-                        harm_key,
-                        harm_scale,
-                        harm_interval,
-                        harm_mix,
-                    );
-                    last_harm_midi = h_midi;
-                    last_harm_st = h_st;
-                    let (pl, pr) = self.phaser.process(
-                        hl,
-                        hr,
-                        phaser_on,
-                        phaser_rate,
-                        phaser_depth,
-                        phaser_fb,
-                        phaser_mix,
-                    );
-                    let (trl, trr) =
-                        self.tremolo
-                            .process(pl, pr, trem_on, trem_rate, trem_depth, trem_stereo);
-                    let (dl, dr) = self.doubler.process(trl, trr, doubler_on, spread_ms);
-                    let (cl, cr) = self.chorus.process(
-                        dl,
-                        dr,
-                        chorus_on,
-                        chorus_rate,
-                        chorus_depth,
-                        chorus_mix,
-                    );
-                    let ((tl, tr), duck_db) = self.delay.process(
-                        cl, cr, delay_on, delay_ms, delay_fb, delay_mix, delay_duck,
-                    );
-                    let (yl, yr) = self.reverb.process_with_shimmer(
-                        tl,
-                        tr,
-                        reverb_on,
-                        rev_decay,
-                        rev_tone,
-                        rev_mix,
-                        rev_shimmer,
-                    );
-                    max_delay_duck = max_delay_duck.max(duck_db);
-                    ch_out[0] = yl;
-                    ch_out[1] = yr;
+                let fx_params = StereoFxParams {
+                    harm_enabled: harm_on,
+                    harm_key,
+                    harm_scale,
+                    harm_interval,
+                    harm_mix,
+                    phaser_enabled: phaser_on,
+                    phaser_rate_hz: phaser_rate,
+                    phaser_depth,
+                    phaser_feedback: phaser_fb,
+                    phaser_mix,
+                    trem_enabled: trem_on,
+                    trem_rate_hz: trem_rate,
+                    trem_depth,
+                    trem_stereo,
+                    doubler_enabled: doubler_on && num_channels >= 2,
+                    doubler_spread_ms: spread_ms,
+                    chorus_enabled: chorus_on,
+                    chorus_rate_hz: chorus_rate,
+                    chorus_depth,
+                    chorus_mix,
+                    delay_enabled: delay_on,
+                    delay_time_ms: delay_ms,
+                    delay_feedback: delay_fb,
+                    delay_mix,
+                    delay_duck,
+                    reverb_enabled: reverb_on,
+                    reverb_decay: rev_decay,
+                    reverb_tone_hz: rev_tone,
+                    reverb_mix: rev_mix,
+                    reverb_shimmer: rev_shimmer,
+                };
+                let (in_l, in_r) = if num_channels >= 2 {
+                    (ch_out[0], ch_out[1])
                 } else {
-                    let ((hl, _), h_midi, h_st) = self.harmonizer.process(
-                        ch_out[0],
-                        ch_out[0],
-                        harm_on,
-                        harm_key,
-                        harm_scale,
-                        harm_interval,
-                        harm_mix,
-                    );
-                    last_harm_midi = h_midi;
-                    last_harm_st = h_st;
-                    let (pl, _) = self.phaser.process(
-                        hl,
-                        hl,
-                        phaser_on,
-                        phaser_rate,
-                        phaser_depth,
-                        phaser_fb,
-                        phaser_mix,
-                    );
-                    let (trl, _) =
-                        self.tremolo
-                            .process(pl, pl, trem_on, trem_rate, trem_depth, trem_stereo);
-                    let (cl, _) = self.chorus.process(
-                        trl,
-                        trl,
-                        chorus_on,
-                        chorus_rate,
-                        chorus_depth,
-                        chorus_mix,
-                    );
-                    let ((tl, _), duck_db) = self.delay.process(
-                        cl, cl, delay_on, delay_ms, delay_fb, delay_mix, delay_duck,
-                    );
-                    let (yl, _) = self.reverb.process_with_shimmer(
-                        tl,
-                        tl,
-                        reverb_on,
-                        rev_decay,
-                        rev_tone,
-                        rev_mix,
-                        rev_shimmer,
-                    );
-                    max_delay_duck = max_delay_duck.max(duck_db);
-                    ch_out[0] = yl;
+                    (ch_out[0], ch_out[0])
+                };
+                let fx_out = self.fx.process(in_l, in_r, &fx_params);
+                last_harm_midi = fx_out.harm_detected_midi;
+                last_harm_st = fx_out.harm_shift_st;
+                max_delay_duck = max_delay_duck.max(fx_out.delay_duck_db);
+                ch_out[0] = fx_out.left;
+                if num_channels >= 2 {
+                    ch_out[1] = fx_out.right;
                 }
 
                 for ch in 0..num_channels {
@@ -723,6 +645,13 @@ nice_export_vst3!(Obsidian7);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dsp::chorus::StereoChorus;
+    use crate::dsp::delay::DuckingStereoDelay;
+    use crate::dsp::doubler::StereoDoubler;
+    use crate::dsp::harmonizer::DiatonicHarmonizer;
+    use crate::dsp::phaser::StereoPhaser;
+    use crate::dsp::reverb::StudioReverb;
+    use crate::dsp::tremolo::StereoTremolo;
     use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
     use std::f32::consts::PI;
 
@@ -1124,7 +1053,7 @@ mod tests {
                 0.0
             };
             let enabled = n < 4000;
-            let (yl, yr) = rev.process(dry, dry, enabled, 0.72, 4500.0, 0.35);
+            let (yl, yr) = rev.process(dry, dry, enabled, 0.72, 4500.0, 0.35, 0.0);
             assert!(yl.is_finite() && yr.is_finite());
             if n > 8000 {
                 tail_l += yl * yl;
@@ -1223,8 +1152,8 @@ mod tests {
             } else {
                 0.0
             };
-            let (pl, _) = rev_plain.process_with_shimmer(x, x, true, 0.78, 5000.0, 0.40, 0.0);
-            let (sl, sr_o) = rev_shim.process_with_shimmer(x, x, true, 0.78, 5000.0, 0.40, 0.70);
+            let (pl, _) = rev_plain.process(x, x, true, 0.78, 5000.0, 0.40, 0.0);
+            let (sl, sr_o) = rev_shim.process(x, x, true, 0.78, 5000.0, 0.40, 0.70);
             assert!(sl.is_finite() && sr_o.is_finite());
             if n > 4000 {
                 shim_diff += (sl - pl).abs();

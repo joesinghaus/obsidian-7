@@ -7,17 +7,11 @@
 
 use crate::dsp::amp::{AmpControl, MetalAmp};
 use crate::dsp::cab::CabConvolver;
-use crate::dsp::chorus::StereoChorus;
-use crate::dsp::delay::DuckingStereoDelay;
-use crate::dsp::doubler::StereoDoubler;
 use crate::dsp::drop_tune::DropTuner;
+use crate::dsp::fx_chain::{StereoFxChain, StereoFxParams};
 use crate::dsp::gate::NoiseGate;
-use crate::dsp::harmonizer::DiatonicHarmonizer;
 use crate::dsp::mark_eq::MarkGraphicEq;
-use crate::dsp::phaser::StereoPhaser;
-use crate::dsp::reverb::StudioReverb;
 use crate::dsp::sneap_eq::PostCabPolish;
-use crate::dsp::tremolo::StereoTremolo;
 use crate::dsp::wah::InductorWah;
 use crate::rack::state::{RackParams, RackShared};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -39,20 +33,8 @@ pub struct RackDspProcessor {
     // Independent FOH (Mix Cut) and IEM (Room Thump) post-cab chains
     foh_polish: PostCabPolish,
     iem_polish: PostCabPolish,
-    foh_harm: DiatonicHarmonizer,
-    iem_harm: DiatonicHarmonizer,
-    foh_phaser: StereoPhaser,
-    iem_phaser: StereoPhaser,
-    foh_trem: StereoTremolo,
-    iem_trem: StereoTremolo,
-    foh_doubler: StereoDoubler,
-    iem_doubler: StereoDoubler,
-    foh_chorus: StereoChorus,
-    iem_chorus: StereoChorus,
-    foh_delay: DuckingStereoDelay,
-    iem_delay: DuckingStereoDelay,
-    foh_reverb: StudioReverb,
-    iem_reverb: StudioReverb,
+    foh_fx: StereoFxChain,
+    iem_fx: StereoFxChain,
     swell_smooth: f32,
     block_buf: Vec<f32>,
     // Optional built-in demo riff buffer for testing without a guitar plugged in
@@ -98,20 +80,8 @@ impl RackDspProcessor {
             cab,
             foh_polish: PostCabPolish::new(sr),
             iem_polish: PostCabPolish::new(sr),
-            foh_harm: DiatonicHarmonizer::new(sr),
-            iem_harm: DiatonicHarmonizer::new(sr),
-            foh_phaser: StereoPhaser::new(sr),
-            iem_phaser: StereoPhaser::new(sr),
-            foh_trem: StereoTremolo::new(sr),
-            iem_trem: StereoTremolo::new(sr),
-            foh_doubler: StereoDoubler::new(sr),
-            iem_doubler: StereoDoubler::new(sr),
-            foh_chorus: StereoChorus::new(sr),
-            iem_chorus: StereoChorus::new(sr),
-            foh_delay: DuckingStereoDelay::new(sr),
-            iem_delay: DuckingStereoDelay::new(sr),
-            foh_reverb: StudioReverb::new(sr),
-            iem_reverb: StudioReverb::new(sr),
+            foh_fx: StereoFxChain::new(sr),
+            iem_fx: StereoFxChain::new(sr),
             swell_smooth: 1.0,
             block_buf: vec![0.0; 2048],
             demo_buf,
@@ -189,9 +159,38 @@ impl RackDspProcessor {
         let mut any_wah = false;
         let mut last_harm_midi = -1_i32;
         let mut last_harm_st = 0.0_f32;
-        let harm_scale = p.harm_scale_enum();
-        let harm_interval = p.harm_interval_enum();
-        let effective_delay_ms = p.effective_delay_ms();
+        let fx_params = StereoFxParams {
+            harm_enabled: p.harm_enabled,
+            harm_key: p.harm_key,
+            harm_scale: p.harm_scale_enum(),
+            harm_interval: p.harm_interval_enum(),
+            harm_mix: p.harm_mix,
+            phaser_enabled: p.phaser_enabled,
+            phaser_rate_hz: p.phaser_rate_hz,
+            phaser_depth: p.phaser_depth,
+            phaser_feedback: p.phaser_feedback,
+            phaser_mix: p.phaser_mix,
+            trem_enabled: p.trem_enabled,
+            trem_rate_hz: p.trem_rate_hz,
+            trem_depth: p.trem_depth,
+            trem_stereo: p.trem_stereo,
+            doubler_enabled: p.doubler_enabled,
+            doubler_spread_ms: p.doubler_spread_ms,
+            chorus_enabled: p.chorus_enabled,
+            chorus_rate_hz: p.chorus_rate_hz,
+            chorus_depth: p.chorus_depth,
+            chorus_mix: p.chorus_mix,
+            delay_enabled: p.delay_enabled,
+            delay_time_ms: p.effective_delay_ms(),
+            delay_feedback: p.delay_feedback,
+            delay_mix: p.delay_mix,
+            delay_duck: p.delay_duck,
+            reverb_enabled: p.reverb_enabled,
+            reverb_decay: p.reverb_decay,
+            reverb_tone_hz: p.reverb_tone_hz,
+            reverb_mix: p.reverb_mix,
+            reverb_shimmer: p.reverb_shimmer,
+        };
 
         // Stage A: Gate -> Drop-Tune -> Auto-Engage Wah -> 4x Amp (+ Dual Amp) -> Mark V 5-Band EQ
         for i in 0..frames {
@@ -212,9 +211,9 @@ impl RackDspProcessor {
             let (gated, gg) = self.gate.process(dry, p.gate_thresh_db, p.gate_release_ms);
             last_gate = gg;
             if p.harm_enabled {
-                self.foh_harm.analyze_di(gated);
+                self.foh_fx.analyze_di(gated);
                 if out_channels >= 4 {
-                    self.iem_harm.analyze_di(gated);
+                    self.iem_fx.analyze_di(gated);
                 }
             }
 
@@ -258,67 +257,13 @@ impl RackDspProcessor {
             max_chug = max_chug.max(gr_f);
             let pf = pol_f * swell;
 
-            let ((hl, hr), h_midi, h_st) = self.foh_harm.process(
-                pf,
-                pf,
-                p.harm_enabled,
-                p.harm_key,
-                harm_scale,
-                harm_interval,
-                p.harm_mix,
-            );
-            last_harm_midi = h_midi;
-            last_harm_st = h_st;
-            let (phl, phr) = self.foh_phaser.process(
-                hl,
-                hr,
-                p.phaser_enabled,
-                p.phaser_rate_hz,
-                p.phaser_depth,
-                p.phaser_feedback,
-                p.phaser_mix,
-            );
-            let (trl, trr) = self.foh_trem.process(
-                phl,
-                phr,
-                p.trem_enabled,
-                p.trem_rate_hz,
-                p.trem_depth,
-                p.trem_stereo,
-            );
-            let (dl, dr) =
-                self.foh_doubler
-                    .process(trl, trr, p.doubler_enabled, p.doubler_spread_ms);
-            let (cl, cr) = self.foh_chorus.process(
-                dl,
-                dr,
-                p.chorus_enabled,
-                p.chorus_rate_hz,
-                p.chorus_depth,
-                p.chorus_mix,
-            );
-            let ((tl, tr), duck) = self.foh_delay.process(
-                cl,
-                cr,
-                p.delay_enabled,
-                effective_delay_ms,
-                p.delay_feedback,
-                p.delay_mix,
-                p.delay_duck,
-            );
-            max_duck = max_duck.max(duck);
-            let (fl, fr) = self.foh_reverb.process_with_shimmer(
-                tl,
-                tr,
-                p.reverb_enabled,
-                p.reverb_decay,
-                p.reverb_tone_hz,
-                p.reverb_mix,
-                p.reverb_shimmer,
-            );
+            let foh_out = self.foh_fx.process(pf, pf, &fx_params);
+            last_harm_midi = foh_out.harm_detected_midi;
+            last_harm_st = foh_out.harm_shift_st;
+            max_duck = max_duck.max(foh_out.delay_duck_db);
 
-            let out_f_l = (fl * foh_gain).clamp(-1.0, 1.0);
-            let out_f_r = (fr * foh_gain).clamp(-1.0, 1.0);
+            let out_f_l = (foh_out.left * foh_gain).clamp(-1.0, 1.0);
+            let out_f_r = (foh_out.right * foh_gain).clamp(-1.0, 1.0);
             foh_pk = foh_pk.max(out_f_l.abs().max(out_f_r.abs()));
 
             let base = i * out_channels;
@@ -331,63 +276,9 @@ impl RackDspProcessor {
                     p.iem_room_thump,
                 );
                 let pi = pol_i * swell;
-                let ((ihl, ihr), _, _) = self.iem_harm.process(
-                    pi,
-                    pi,
-                    p.harm_enabled,
-                    p.harm_key,
-                    harm_scale,
-                    harm_interval,
-                    p.harm_mix,
-                );
-                let (iphl, iphr) = self.iem_phaser.process(
-                    ihl,
-                    ihr,
-                    p.phaser_enabled,
-                    p.phaser_rate_hz,
-                    p.phaser_depth,
-                    p.phaser_feedback,
-                    p.phaser_mix,
-                );
-                let (itrl, itrr) = self.iem_trem.process(
-                    iphl,
-                    iphr,
-                    p.trem_enabled,
-                    p.trem_rate_hz,
-                    p.trem_depth,
-                    p.trem_stereo,
-                );
-                let (idl, idr) =
-                    self.iem_doubler
-                        .process(itrl, itrr, p.doubler_enabled, p.doubler_spread_ms);
-                let (icl, icr) = self.iem_chorus.process(
-                    idl,
-                    idr,
-                    p.chorus_enabled,
-                    p.chorus_rate_hz,
-                    p.chorus_depth,
-                    p.chorus_mix,
-                );
-                let ((itl, itr), _) = self.iem_delay.process(
-                    icl,
-                    icr,
-                    p.delay_enabled,
-                    effective_delay_ms,
-                    p.delay_feedback,
-                    p.delay_mix,
-                    p.delay_duck,
-                );
-                let (il, ir) = self.iem_reverb.process_with_shimmer(
-                    itl,
-                    itr,
-                    p.reverb_enabled,
-                    p.reverb_decay,
-                    p.reverb_tone_hz,
-                    p.reverb_mix,
-                    p.reverb_shimmer,
-                );
-                let out_i_l = (il * iem_gain).clamp(-1.0, 1.0);
-                let out_i_r = (ir * iem_gain).clamp(-1.0, 1.0);
+                let iem_out = self.iem_fx.process(pi, pi, &fx_params);
+                let out_i_l = (iem_out.left * iem_gain).clamp(-1.0, 1.0);
+                let out_i_r = (iem_out.right * iem_gain).clamp(-1.0, 1.0);
                 iem_pk = iem_pk.max(out_i_l.abs().max(out_i_r.abs()));
 
                 out[base] = out_f_l;
@@ -404,8 +295,8 @@ impl RackDspProcessor {
                 } else {
                     out_gain * db_to_gain(p.iem_trim_db)
                 };
-                let ml = (fl * mon_gain).clamp(-1.0, 1.0);
-                let mr = (fr * mon_gain).clamp(-1.0, 1.0);
+                let ml = (foh_out.left * mon_gain).clamp(-1.0, 1.0);
+                let mr = (foh_out.right * mon_gain).clamp(-1.0, 1.0);
                 iem_pk = iem_pk.max(ml.abs().max(mr.abs()));
                 out[base] = ml;
                 if out_channels >= 2 {

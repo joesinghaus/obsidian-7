@@ -384,7 +384,7 @@ fn main() {
             for &s in &mono_c {
                 let (cl, cr) = ch.process(s, s, true, 0.65, 0.55, 0.42);
                 let ((tl, tr), _) = d.process(cl, cr, true, 420.0, 0.42, 0.28, 0.45);
-                let (yl, yr) = rev.process(tl, tr, true, 0.68, 4800.0, 0.24);
+                let (yl, yr) = rev.process(tl, tr, true, 0.68, 4800.0, 0.24, 0.0);
                 l.push(yl);
                 r.push(yr);
             }
@@ -428,7 +428,7 @@ fn main() {
             let mut r = Vec::with_capacity(mono_a.len());
             for &s in &mono_a {
                 let (cl, cr) = ch.process(s, s, true, 0.50, 0.35, 0.24);
-                let (yl, yr) = rev.process(cl, cr, true, 0.66, 5200.0, 0.28);
+                let (yl, yr) = rev.process(cl, cr, true, 0.66, 5200.0, 0.28, 0.0);
                 l.push(yl);
                 r.push(yr);
             }
@@ -457,7 +457,7 @@ fn main() {
         let mut r = Vec::with_capacity(mono_l.len());
         for &s in &mono_l {
             let ((tl, tr), _) = d.process(s, s, true, 380.0, 0.40, 0.32, 0.70);
-            let (yl, yr) = rev.process(tl, tr, true, 0.58, 3600.0, 0.18);
+            let (yl, yr) = rev.process(tl, tr, true, 0.58, 3600.0, 0.18, 0.0);
             l.push(yl);
             r.push(yr);
         }

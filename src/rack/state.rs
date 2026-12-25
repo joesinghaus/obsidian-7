@@ -2,114 +2,32 @@
 //! and lock-free telemetry/IR bridges between the audio thread, MIDI thread,
 //! and the embedded Android PWA WebSocket server.
 
-use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
 use crate::dsp::cab::{BuiltinCab, load_wav_ir, synthesize_builtin_ir};
-use crate::dsp::delay::DelaySubdivision;
-use crate::dsp::harmonizer::{HarmInterval, HarmScale};
+use crate::preset::ObsidianPreset;
 use crate::rack::setlist::{
     SetlistState, SongEntry, TapTempoTracker, load_setlist_disk, save_setlist_disk,
 };
 use atomic_float::AtomicF32;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::ops::{Deref, DerefMut};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::broadcast;
 
+/// Live rack parameters: flattens the single canonical `ObsidianPreset` tone/FX struct
+/// alongside rack-only FOH/IEM routing, live tempo, and performance controls.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RackParams {
-    // Channel: "acoustic" | "clean" | "rhythm" | "lead"
-    pub channel: String,
+    #[serde(flatten)]
+    pub tone: ObsidianPreset,
+
     pub auto_eq: bool,
-
-    // Input & Gate
-    pub input_db: f32,
-    pub gate_thresh_db: f32,
-    pub gate_release_ms: f32,
-
-    // Pre-Amp Pedals
-    pub drop_semitones: i32,
-    pub drop_mix: f32,
-    pub wah_enabled: bool,
-    pub wah_auto_engage: bool,
-    pub wah_pos: f32,
-    pub wah_q: f32,
-
-    // Preamp & Switchable Boost ("od808" | "grind33" | "tc_pre")
-    pub boost: bool,
-    pub boost_mode: String,
-    pub tight_hz: f32,
-    pub gain: f32,
-
-    // Parallel Dual Amp ("grind_5150" | "recto_modern" | "clean_clarity")
-    pub dual_amp_enabled: bool,
-    pub dual_amp_voice: String,
-    pub dual_amp_blend: f32,
-
-    // Tone Stack & Power Amp
-    pub bass: f32,
-    pub mid: f32,
-    pub treble: f32,
-    pub depth: f32,
-    pub presence: f32,
-    pub oversample_4x: bool,
-
-    // Mesa Mark V 5-Band Graphic EQ (-12..+12 dB)
-    pub mark_eq_enabled: bool,
-    pub mark_eq_80: f32,
-    pub mark_eq_240: f32,
-    pub mark_eq_750: f32,
-    pub mark_eq_2200: f32,
-    pub mark_eq_6600: f32,
-
-    // Cabinet IR ("obsidian_v30" | "shadow_dark" | "glass_open" | "acoustic_dread")
-    pub cab_enabled: bool,
-    pub builtin_cab: String,
-    pub active_ir_name: String,
-    pub custom_ir_path: Option<String>,
-
-    // Chug Control & Stereo FX
-    pub chug_tamer: f32,
-    pub doubler_enabled: bool,
-    pub doubler_spread_ms: f32,
-    pub chorus_enabled: bool,
-    pub chorus_rate_hz: f32,
-    pub chorus_depth: f32,
-    pub chorus_mix: f32,
-    pub delay_enabled: bool,
-    pub delay_sync: String,
     pub bpm: f32,
-    pub delay_time_ms: f32,
-    pub delay_feedback: f32,
-    pub delay_mix: f32,
-    pub delay_duck: f32,
-    pub reverb_enabled: bool,
-    pub reverb_decay: f32,
-    pub reverb_tone_hz: f32,
-    pub reverb_mix: f32,
-    pub reverb_shimmer: f32,
 
-    // Intelligent Diatonic Harmonizer, 4-Stage Analog Phaser & Optical/Chop Tremolo
-    pub harm_enabled: bool,
-    pub harm_key: i32,
-    pub harm_scale: String,
-    pub harm_interval: String,
-    pub harm_mix: f32,
-    pub phaser_enabled: bool,
-    pub phaser_rate_hz: f32,
-    pub phaser_depth: f32,
-    pub phaser_feedback: f32,
-    pub phaser_mix: f32,
-    pub trem_enabled: bool,
-    pub trem_rate_hz: f32,
-    pub trem_depth: f32,
-    #[serde(alias = "trem_shape")]
-    pub trem_stereo: f32,
-
-    // Master & 4-Output FOH / IEM Independent Routing
-    pub output_db: f32,
+    // 4-Output FOH / IEM Independent Routing & Live Performance Controls
     pub swell_pedal: f32, // 0..1 (FCB1010 Pedal B / CC 7)
     pub foh_trim_db: f32,
     pub foh_room_thump: bool, // false = tight Mix Cut (78 Hz) for FOH PA
@@ -125,74 +43,9 @@ pub struct RackParams {
 impl Default for RackParams {
     fn default() -> Self {
         Self {
-            channel: "rhythm".to_string(),
+            tone: ObsidianPreset::default(),
             auto_eq: true,
-            input_db: 0.0,
-            gate_thresh_db: -56.0,
-            gate_release_ms: 55.0,
-            drop_semitones: 0,
-            drop_mix: 1.0,
-            wah_enabled: false,
-            wah_auto_engage: true,
-            wah_pos: 0.0,
-            wah_q: 0.50,
-            boost: true,
-            boost_mode: "od808".to_string(),
-            tight_hz: 195.0,
-            gain: 0.58,
-            dual_amp_enabled: false,
-            dual_amp_voice: "grind_5150".to_string(),
-            dual_amp_blend: 0.35,
-            bass: 0.54,
-            mid: 0.56,
-            treble: 0.56,
-            depth: 0.58,
-            presence: 0.54,
-            oversample_4x: true,
-            mark_eq_enabled: false,
-            mark_eq_80: 0.0,
-            mark_eq_240: 0.0,
-            mark_eq_750: 0.0,
-            mark_eq_2200: 0.0,
-            mark_eq_6600: 0.0,
-            cab_enabled: true,
-            builtin_cab: "obsidian_v30".to_string(),
-            active_ir_name: BuiltinCab::ObsidianV30.name().to_string(),
-            custom_ir_path: None,
-            chug_tamer: 0.50,
-            doubler_enabled: false,
-            doubler_spread_ms: 15.0,
-            chorus_enabled: false,
-            chorus_rate_hz: 0.65,
-            chorus_depth: 0.55,
-            chorus_mix: 0.42,
-            delay_enabled: false,
-            delay_sync: "free".to_string(),
             bpm: 120.0,
-            delay_time_ms: 380.0,
-            delay_feedback: 0.38,
-            delay_mix: 0.30,
-            delay_duck: 0.65,
-            reverb_enabled: false,
-            reverb_decay: 0.62,
-            reverb_tone_hz: 4200.0,
-            reverb_mix: 0.24,
-            reverb_shimmer: 0.0,
-            harm_enabled: false,
-            harm_key: 4,
-            harm_scale: "nat_min".to_string(),
-            harm_interval: "third_up".to_string(),
-            harm_mix: 0.45,
-            phaser_enabled: false,
-            phaser_rate_hz: 0.45,
-            phaser_depth: 0.65,
-            phaser_feedback: 0.45,
-            phaser_mix: 0.50,
-            trem_enabled: false,
-            trem_rate_hz: 3.8,
-            trem_depth: 0.68,
-            trem_stereo: 0.50,
-            output_db: 0.0,
             swell_pedal: 1.0,
             foh_trim_db: 0.0,
             foh_room_thump: false,
@@ -205,243 +58,41 @@ impl Default for RackParams {
     }
 }
 
+impl Deref for RackParams {
+    type Target = ObsidianPreset;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.tone
+    }
+}
+
+impl DerefMut for RackParams {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.tone
+    }
+}
+
 impl RackParams {
-    pub fn amp_channel(&self) -> AmpChannel {
-        match self.channel.as_str() {
-            "acoustic" => AmpChannel::Acoustic,
-            "clean" => AmpChannel::Clean,
-            "lead" => AmpChannel::Lead,
-            _ => AmpChannel::Rhythm,
-        }
-    }
-
-    pub fn boost_mode_enum(&self) -> BoostMode {
-        match self.boost_mode.as_str() {
-            "grind33" => BoostMode::Grind33,
-            "tc_pre" => BoostMode::TcPre,
-            _ => BoostMode::Od808,
-        }
-    }
-
-    pub fn dual_voice_enum(&self) -> DualAmpVoice {
-        match self.dual_amp_voice.as_str() {
-            "recto_modern" => DualAmpVoice::RectoModern,
-            "clean_clarity" => DualAmpVoice::CleanClarity,
-            _ => DualAmpVoice::Grind5150,
-        }
-    }
-
-    pub fn builtin_cab_enum(&self) -> BuiltinCab {
-        match self.builtin_cab.as_str() {
-            "shadow_dark" => BuiltinCab::ShadowDark,
-            "glass_open" => BuiltinCab::GlassOpen,
-            "acoustic_dread" => BuiltinCab::AcousticDread,
-            _ => BuiltinCab::ObsidianV30,
-        }
-    }
-
-    pub fn harm_scale_enum(&self) -> HarmScale {
-        match self.harm_scale.as_str() {
-            "harm_min" => HarmScale::HarmonicMinor,
-            "phrygian" => HarmScale::Phrygian,
-            "phryg_dom" => HarmScale::PhrygianDom,
-            "dorian" => HarmScale::Dorian,
-            "major" => HarmScale::Major,
-            _ => HarmScale::NaturalMinor,
-        }
-    }
-
-    pub fn harm_interval_enum(&self) -> HarmInterval {
-        match self.harm_interval.as_str() {
-            "oct_down" => HarmInterval::OctDown,
-            "fifth_down" => HarmInterval::FifthDown,
-            "third_down" => HarmInterval::ThirdDown,
-            "fifth_up" => HarmInterval::FifthUp,
-            "sixth_up" => HarmInterval::SixthUp,
-            "oct_up" => HarmInterval::OctUp,
-            _ => HarmInterval::ThirdUp,
-        }
-    }
-
-    pub fn delay_subdiv_enum(&self) -> DelaySubdivision {
-        DelaySubdivision::from_str_id(&self.delay_sync)
-    }
-
     pub fn effective_delay_ms(&self) -> f32 {
-        self.delay_subdiv_enum().delay_ms(self.bpm, self.delay_time_ms)
+        self.tone
+            .delay_subdiv_enum()
+            .delay_ms(self.bpm, self.tone.delay_time_ms)
     }
 
-    /// Apply curated Nevermore-voiced channel defaults when switching channels with `auto_eq = true`.
+    /// Apply curated channel defaults when switching channels with `auto_eq = true`.
     /// Returns `Some(BuiltinCab)` if the built-in cab IR should be hot-swapped.
     pub fn apply_channel_defaults(&mut self, channel: &str) -> Option<BuiltinCab> {
-        self.channel = channel.to_string();
+        self.tone.channel = channel.to_string();
         if !self.auto_eq {
             return None;
         }
-        let target_cab = match channel {
-            "acoustic" => {
-                self.boost = false;
-                self.tight_hz = 85.0;
-                self.gain = 0.55;
-                self.bass = 0.52;
-                self.mid = 0.44;
-                self.treble = 0.58;
-                self.depth = 0.50;
-                self.presence = 0.56;
-                self.gate_thresh_db = -68.0;
-                self.chug_tamer = 0.10;
-                self.chorus_enabled = true;
-                self.chorus_rate_hz = 0.50;
-                self.chorus_depth = 0.35;
-                self.chorus_mix = 0.24;
-                self.delay_enabled = false;
-                self.reverb_enabled = true;
-                self.reverb_decay = 0.66;
-                self.reverb_tone_hz = 5200.0;
-                self.reverb_mix = 0.28;
-                self.builtin_cab = "acoustic_dread".to_string();
-                self.active_ir_name = BuiltinCab::AcousticDread.name().to_string();
-                self.custom_ir_path = None;
-                BuiltinCab::AcousticDread
-            }
-            "clean" => {
-                self.boost = false;
-                self.tight_hz = 95.0;
-                self.gain = 0.38;
-                self.bass = 0.54;
-                self.mid = 0.46;
-                self.treble = 0.62;
-                self.depth = 0.52;
-                self.presence = 0.58;
-                self.gate_thresh_db = -66.0;
-                self.chug_tamer = 0.15;
-                self.chorus_enabled = true;
-                self.chorus_rate_hz = 0.65;
-                self.chorus_depth = 0.55;
-                self.chorus_mix = 0.42;
-                self.delay_enabled = true;
-                self.delay_time_ms = 420.0;
-                self.delay_feedback = 0.42;
-                self.delay_mix = 0.28;
-                self.delay_duck = 0.45;
-                self.reverb_enabled = true;
-                self.reverb_decay = 0.68;
-                self.reverb_tone_hz = 4800.0;
-                self.reverb_mix = 0.24;
-                self.builtin_cab = "glass_open".to_string();
-                self.active_ir_name = BuiltinCab::GlassOpen.name().to_string();
-                self.custom_ir_path = None;
-                BuiltinCab::GlassOpen
-            }
-            "lead" => {
-                self.boost = true;
-                self.tight_hz = 135.0;
-                self.gain = 0.72;
-                self.bass = 0.54;
-                self.mid = 0.56;
-                self.treble = 0.58;
-                self.depth = 0.54;
-                self.presence = 0.56;
-                self.gate_thresh_db = -56.0;
-                self.chug_tamer = 0.25;
-                self.chorus_enabled = false;
-                self.delay_enabled = true;
-                self.delay_time_ms = 380.0;
-                self.delay_feedback = 0.40;
-                self.delay_mix = 0.30;
-                self.delay_duck = 0.68;
-                self.reverb_enabled = true;
-                self.reverb_decay = 0.62;
-                self.reverb_tone_hz = 4200.0;
-                self.reverb_mix = 0.20;
-                self.builtin_cab = "shadow_dark".to_string();
-                self.active_ir_name = BuiltinCab::ShadowDark.name().to_string();
-                self.custom_ir_path = None;
-                BuiltinCab::ShadowDark
-            }
-            _ => {
-                self.boost = true;
-                self.tight_hz = 195.0;
-                self.gain = 0.58;
-                self.bass = 0.54;
-                self.mid = 0.56;
-                self.treble = 0.56;
-                self.depth = 0.58;
-                self.presence = 0.54;
-                self.gate_thresh_db = -56.0;
-                self.chug_tamer = 0.50;
-                self.chorus_enabled = false;
-                self.delay_enabled = false;
-                self.reverb_enabled = false;
-                self.builtin_cab = "obsidian_v30".to_string();
-                self.active_ir_name = BuiltinCab::ObsidianV30.name().to_string();
-                self.custom_ir_path = None;
-                BuiltinCab::ObsidianV30
-            }
-        };
-        Some(target_cab)
-    }
-
-    pub fn apply_mark_eq_preset(&mut self, name: &str) {
-        self.mark_eq_enabled = true;
-        let g = match name {
-            "v_scoop" => [3.5, 1.0, -5.5, 3.0, 2.0],
-            "loomis" => [2.0, -1.5, 1.0, 3.5, 1.0],
-            "lead" => [1.5, 1.0, 1.0, 3.0, 1.5],
-            _ => [0.0, 0.0, 0.0, 0.0, 0.0],
-        };
-        self.mark_eq_80 = g[0];
-        self.mark_eq_240 = g[1];
-        self.mark_eq_750 = g[2];
-        self.mark_eq_2200 = g[3];
-        self.mark_eq_6600 = g[4];
+        Some(self.tone.apply_channel_defaults(channel))
     }
 
     pub fn clamp_all(&mut self) {
-        self.input_db = self.input_db.clamp(-18.0, 18.0);
-        self.gate_thresh_db = self.gate_thresh_db.clamp(-80.0, -20.0);
-        self.gate_release_ms = self.gate_release_ms.clamp(15.0, 250.0);
-        self.drop_semitones = self.drop_semitones.clamp(-12, 12);
-        self.drop_mix = self.drop_mix.clamp(0.0, 1.0);
-        self.wah_pos = self.wah_pos.clamp(0.0, 1.0);
-        self.wah_q = self.wah_q.clamp(0.0, 1.0);
-        self.tight_hz = self.tight_hz.clamp(60.0, 350.0);
-        self.gain = self.gain.clamp(0.0, 1.0);
-        self.dual_amp_blend = self.dual_amp_blend.clamp(0.0, 1.0);
-        self.bass = self.bass.clamp(0.0, 1.0);
-        self.mid = self.mid.clamp(0.0, 1.0);
-        self.treble = self.treble.clamp(0.0, 1.0);
-        self.depth = self.depth.clamp(0.0, 1.0);
-        self.presence = self.presence.clamp(0.0, 1.0);
-        self.mark_eq_80 = self.mark_eq_80.clamp(-12.0, 12.0);
-        self.mark_eq_240 = self.mark_eq_240.clamp(-12.0, 12.0);
-        self.mark_eq_750 = self.mark_eq_750.clamp(-12.0, 12.0);
-        self.mark_eq_2200 = self.mark_eq_2200.clamp(-12.0, 12.0);
-        self.mark_eq_6600 = self.mark_eq_6600.clamp(-12.0, 12.0);
-        self.chug_tamer = self.chug_tamer.clamp(0.0, 1.0);
-        self.doubler_spread_ms = self.doubler_spread_ms.clamp(6.0, 28.0);
-        self.chorus_rate_hz = self.chorus_rate_hz.clamp(0.15, 4.0);
-        self.chorus_depth = self.chorus_depth.clamp(0.0, 1.0);
-        self.chorus_mix = self.chorus_mix.clamp(0.0, 1.0);
+        self.tone.clamp_all();
         self.bpm = self.bpm.clamp(40.0, 260.0);
-        self.delay_time_ms = self.delay_time_ms.clamp(80.0, 900.0);
-        self.delay_feedback = self.delay_feedback.clamp(0.0, 0.75);
-        self.delay_mix = self.delay_mix.clamp(0.0, 0.65);
-        self.delay_duck = self.delay_duck.clamp(0.0, 1.0);
-        self.reverb_decay = self.reverb_decay.clamp(0.20, 0.90);
-        self.reverb_tone_hz = self.reverb_tone_hz.clamp(1500.0, 8000.0);
-        self.reverb_mix = self.reverb_mix.clamp(0.0, 0.60);
-        self.reverb_shimmer = self.reverb_shimmer.clamp(0.0, 1.0);
-        self.harm_key = self.harm_key.clamp(0, 11);
-        self.harm_mix = self.harm_mix.clamp(0.0, 1.0);
-        self.phaser_rate_hz = self.phaser_rate_hz.clamp(0.10, 5.0);
-        self.phaser_depth = self.phaser_depth.clamp(0.0, 1.0);
-        self.phaser_feedback = self.phaser_feedback.clamp(0.0, 0.85);
-        self.phaser_mix = self.phaser_mix.clamp(0.0, 1.0);
-        self.trem_rate_hz = self.trem_rate_hz.clamp(0.4, 12.0);
-        self.trem_depth = self.trem_depth.clamp(0.0, 1.0);
-        self.trem_stereo = self.trem_stereo.clamp(0.0, 1.0);
-        self.output_db = self.output_db.clamp(-24.0, 12.0);
         self.swell_pedal = self.swell_pedal.clamp(0.0, 1.0);
         self.foh_trim_db = self.foh_trim_db.clamp(-24.0, 12.0);
         self.iem_trim_db = self.iem_trim_db.clamp(-24.0, 12.0);
@@ -1123,7 +774,7 @@ fn load_last_state_disk(path: &PathBuf) -> RackParams {
     RackParams::default()
 }
 
-fn atomic_write_file(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Failed creating dir: {e}"))?;
     }

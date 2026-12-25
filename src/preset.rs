@@ -4,7 +4,10 @@
 //! so a `.json` saved from Ableton Live (VST3/CLAP) imports directly into the Raspberry Pi 5
 //! rack PWA—and a `.json` exported from the live rack loads bit-for-bit back into Ableton!
 
+use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
 use crate::dsp::cab::BuiltinCab;
+use crate::dsp::delay::DelaySubdivision;
+use crate::dsp::harmonizer::{HarmInterval, HarmScale};
 use crate::params::{
     BoostModeParam, CabPresetParam, ChannelParam, DelaySyncParam, DualVoiceParam,
     HarmIntervalParam, HarmScaleParam, ObsidianParams,
@@ -105,7 +108,6 @@ pub struct ObsidianPreset {
     pub trem_enabled: bool,
     pub trem_rate_hz: f32,
     pub trem_depth: f32,
-    #[serde(alias = "trem_shape")]
     pub trem_stereo: f32,
 
     // Master Output
@@ -377,6 +379,193 @@ impl ObsidianPreset {
         }
     }
 
+    pub fn amp_channel(&self) -> AmpChannel {
+        match self.channel.as_str() {
+            "acoustic" => AmpChannel::Acoustic,
+            "clean" => AmpChannel::Clean,
+            "lead" => AmpChannel::Lead,
+            _ => AmpChannel::Rhythm,
+        }
+    }
+
+    pub fn boost_mode_enum(&self) -> BoostMode {
+        match self.boost_mode.as_str() {
+            "grind33" => BoostMode::Grind33,
+            "tc_pre" => BoostMode::TcPre,
+            _ => BoostMode::Od808,
+        }
+    }
+
+    pub fn dual_voice_enum(&self) -> DualAmpVoice {
+        match self.dual_amp_voice.as_str() {
+            "recto_modern" => DualAmpVoice::RectoModern,
+            "clean_clarity" => DualAmpVoice::CleanClarity,
+            _ => DualAmpVoice::Grind5150,
+        }
+    }
+
+    pub fn builtin_cab_enum(&self) -> BuiltinCab {
+        match self.builtin_cab.as_str() {
+            "shadow_dark" => BuiltinCab::ShadowDark,
+            "glass_open" => BuiltinCab::GlassOpen,
+            "acoustic_dread" => BuiltinCab::AcousticDread,
+            _ => BuiltinCab::ObsidianV30,
+        }
+    }
+
+    pub fn harm_scale_enum(&self) -> HarmScale {
+        match self.harm_scale.as_str() {
+            "harm_min" => HarmScale::HarmonicMinor,
+            "phrygian" => HarmScale::Phrygian,
+            "phryg_dom" => HarmScale::PhrygianDom,
+            "dorian" => HarmScale::Dorian,
+            "major" => HarmScale::Major,
+            _ => HarmScale::NaturalMinor,
+        }
+    }
+
+    pub fn harm_interval_enum(&self) -> HarmInterval {
+        match self.harm_interval.as_str() {
+            "oct_down" => HarmInterval::OctDown,
+            "fifth_down" => HarmInterval::FifthDown,
+            "third_down" => HarmInterval::ThirdDown,
+            "fifth_up" => HarmInterval::FifthUp,
+            "sixth_up" => HarmInterval::SixthUp,
+            "oct_up" => HarmInterval::OctUp,
+            _ => HarmInterval::ThirdUp,
+        }
+    }
+
+    pub fn delay_subdiv_enum(&self) -> DelaySubdivision {
+        DelaySubdivision::from_str_id(&self.delay_sync)
+    }
+
+    pub fn mark_eq_preset_gains(name: &str) -> [f32; 5] {
+        match name {
+            "v_scoop" => [3.5, 1.0, -5.5, 3.0, 2.0],
+            "loomis" => [2.0, -1.5, 1.0, 3.5, 1.0],
+            "lead" => [1.5, 1.0, 1.0, 3.0, 1.5],
+            _ => [0.0, 0.0, 0.0, 0.0, 0.0],
+        }
+    }
+
+    pub fn apply_mark_eq_preset(&mut self, name: &str) {
+        self.mark_eq_enabled = true;
+        let g = Self::mark_eq_preset_gains(name);
+        self.mark_eq_80 = g[0];
+        self.mark_eq_240 = g[1];
+        self.mark_eq_750 = g[2];
+        self.mark_eq_2200 = g[3];
+        self.mark_eq_6600 = g[4];
+    }
+
+    /// Apply curated, volume-matched 7-string defaults for `acoustic`, `clean`, `rhythm`, or `lead`.
+    /// Returns the matching built-in cabinet preset.
+    pub fn apply_channel_defaults(&mut self, channel: &str) -> BuiltinCab {
+        self.channel = channel.to_string();
+        match channel {
+            "acoustic" => {
+                self.boost = false;
+                self.tight_hz = 85.0;
+                self.gain = 0.55;
+                self.bass = 0.52;
+                self.mid = 0.44;
+                self.treble = 0.58;
+                self.depth = 0.50;
+                self.presence = 0.56;
+                self.gate_thresh_db = -68.0;
+                self.chug_tamer = 0.10;
+                self.chorus_enabled = true;
+                self.chorus_rate_hz = 0.50;
+                self.chorus_depth = 0.35;
+                self.chorus_mix = 0.24;
+                self.delay_enabled = false;
+                self.reverb_enabled = true;
+                self.reverb_decay = 0.66;
+                self.reverb_tone_hz = 5200.0;
+                self.reverb_mix = 0.28;
+                self.builtin_cab = "acoustic_dread".to_string();
+                self.active_ir_name = BuiltinCab::AcousticDread.name().to_string();
+                self.custom_ir_path = None;
+                BuiltinCab::AcousticDread
+            }
+            "clean" => {
+                self.boost = false;
+                self.tight_hz = 95.0;
+                self.gain = 0.38;
+                self.bass = 0.54;
+                self.mid = 0.46;
+                self.treble = 0.62;
+                self.depth = 0.52;
+                self.presence = 0.58;
+                self.gate_thresh_db = -66.0;
+                self.chug_tamer = 0.15;
+                self.chorus_enabled = true;
+                self.chorus_rate_hz = 0.65;
+                self.chorus_depth = 0.55;
+                self.chorus_mix = 0.42;
+                self.delay_enabled = true;
+                self.delay_time_ms = 420.0;
+                self.delay_feedback = 0.42;
+                self.delay_mix = 0.28;
+                self.delay_duck = 0.45;
+                self.reverb_enabled = true;
+                self.reverb_decay = 0.68;
+                self.reverb_tone_hz = 4800.0;
+                self.reverb_mix = 0.24;
+                self.builtin_cab = "glass_open".to_string();
+                self.active_ir_name = BuiltinCab::GlassOpen.name().to_string();
+                self.custom_ir_path = None;
+                BuiltinCab::GlassOpen
+            }
+            "lead" => {
+                self.boost = true;
+                self.tight_hz = 135.0;
+                self.gain = 0.72;
+                self.bass = 0.54;
+                self.mid = 0.56;
+                self.treble = 0.58;
+                self.depth = 0.54;
+                self.presence = 0.56;
+                self.gate_thresh_db = -56.0;
+                self.chug_tamer = 0.25;
+                self.chorus_enabled = false;
+                self.delay_enabled = true;
+                self.delay_time_ms = 380.0;
+                self.delay_feedback = 0.40;
+                self.delay_mix = 0.30;
+                self.delay_duck = 0.68;
+                self.reverb_enabled = true;
+                self.reverb_decay = 0.62;
+                self.reverb_tone_hz = 4200.0;
+                self.reverb_mix = 0.20;
+                self.builtin_cab = "shadow_dark".to_string();
+                self.active_ir_name = BuiltinCab::ShadowDark.name().to_string();
+                self.custom_ir_path = None;
+                BuiltinCab::ShadowDark
+            }
+            _ => {
+                self.boost = true;
+                self.tight_hz = 195.0;
+                self.gain = 0.58;
+                self.bass = 0.54;
+                self.mid = 0.56;
+                self.treble = 0.56;
+                self.depth = 0.58;
+                self.presence = 0.54;
+                self.gate_thresh_db = -56.0;
+                self.chug_tamer = 0.50;
+                self.chorus_enabled = false;
+                self.delay_enabled = false;
+                self.reverb_enabled = false;
+                self.builtin_cab = "obsidian_v30".to_string();
+                self.active_ir_name = BuiltinCab::ObsidianV30.name().to_string();
+                self.custom_ir_path = None;
+                BuiltinCab::ObsidianV30
+            }
+        }
+    }
+
     pub fn channel_param(&self) -> ChannelParam {
         match self.channel.as_str() {
             "acoustic" => ChannelParam::Acoustic,
@@ -436,10 +625,10 @@ impl ObsidianPreset {
 
     pub fn delay_sync_param(&self) -> DelaySyncParam {
         match self.delay_sync.as_str() {
-            "1/4" | "quarter" => DelaySyncParam::Quarter,
-            "1/8d" | "dotted_eighth" => DelaySyncParam::DottedEighth,
-            "1/8" | "eighth" => DelaySyncParam::Eighth,
-            "1/4t" | "quarter_triplet" => DelaySyncParam::QuarterTriplet,
+            "1/4" => DelaySyncParam::Quarter,
+            "1/8d" => DelaySyncParam::DottedEighth,
+            "1/8" => DelaySyncParam::Eighth,
+            "1/4t" => DelaySyncParam::QuarterTriplet,
             _ => DelaySyncParam::Free,
         }
     }

@@ -70,7 +70,8 @@ impl ObsidianEguiApp {
         self.set_param(setter, &self.params.mark_eq_6600, gains[4]);
     }
 
-    /// Apply curated, volume-matched 7-string defaults when switching channels.
+    /// Apply curated, volume-matched 7-string defaults when switching channels
+    /// using the single canonical `ObsidianPreset::apply_channel_defaults` definition.
     fn apply_channel_defaults(&mut self, setter: &ParamSetter, ch: ChannelParam) {
         let has_custom_ir = self
             .params
@@ -80,118 +81,27 @@ impl ObsidianEguiApp {
             .and_then(|p| p.clone())
             .is_some();
 
-        match ch {
-            ChannelParam::Acoustic => {
-                self.set_param(setter, &self.params.boost, false);
-                self.set_param(setter, &self.params.tight_hz, 85.0);
-                self.set_param(setter, &self.params.gain, 0.55);
-                self.set_param(setter, &self.params.bass, 0.52);
-                self.set_param(setter, &self.params.mid, 0.44);
-                self.set_param(setter, &self.params.treble, 0.58);
-                self.set_param(setter, &self.params.depth, 0.50);
-                self.set_param(setter, &self.params.presence, 0.56);
-                self.set_param(setter, &self.params.gate_thresh_db, -68.0);
-                self.set_param(setter, &self.params.chug_tamer, 0.10);
-                self.set_param(setter, &self.params.chorus_enabled, true);
-                self.set_param(setter, &self.params.chorus_rate_hz, 0.50);
-                self.set_param(setter, &self.params.chorus_depth, 0.35);
-                self.set_param(setter, &self.params.chorus_mix, 0.24);
-                self.set_param(setter, &self.params.delay_enabled, false);
-                self.set_param(setter, &self.params.reverb_enabled, true);
-                self.set_param(setter, &self.params.reverb_decay, 0.66);
-                self.set_param(setter, &self.params.reverb_tone_hz, 5200.0);
-                self.set_param(setter, &self.params.reverb_mix, 0.28);
-                if !has_custom_ir {
-                    self.set_param(
-                        setter,
-                        &self.params.builtin_cab,
-                        CabPresetParam::AcousticDread,
-                    );
-                    self.last_cab_preset = CabPresetParam::AcousticDread;
-                    self.apply_builtin_cab(CabPresetParam::AcousticDread);
-                }
-            }
-            ChannelParam::Clean => {
-                self.set_param(setter, &self.params.boost, false);
-                self.set_param(setter, &self.params.tight_hz, 95.0);
-                self.set_param(setter, &self.params.gain, 0.38);
-                self.set_param(setter, &self.params.bass, 0.54);
-                self.set_param(setter, &self.params.mid, 0.46);
-                self.set_param(setter, &self.params.treble, 0.62);
-                self.set_param(setter, &self.params.depth, 0.52);
-                self.set_param(setter, &self.params.presence, 0.58);
-                self.set_param(setter, &self.params.gate_thresh_db, -66.0);
-                self.set_param(setter, &self.params.chug_tamer, 0.15);
-                self.set_param(setter, &self.params.chorus_enabled, true);
-                self.set_param(setter, &self.params.chorus_rate_hz, 0.65);
-                self.set_param(setter, &self.params.chorus_depth, 0.55);
-                self.set_param(setter, &self.params.chorus_mix, 0.42);
-                self.set_param(setter, &self.params.delay_enabled, true);
-                self.set_param(setter, &self.params.delay_time_ms, 420.0);
-                self.set_param(setter, &self.params.delay_feedback, 0.42);
-                self.set_param(setter, &self.params.delay_mix, 0.28);
-                self.set_param(setter, &self.params.delay_duck, 0.45);
-                self.set_param(setter, &self.params.reverb_enabled, true);
-                self.set_param(setter, &self.params.reverb_decay, 0.68);
-                self.set_param(setter, &self.params.reverb_tone_hz, 4800.0);
-                self.set_param(setter, &self.params.reverb_mix, 0.24);
-                if !has_custom_ir {
-                    self.set_param(setter, &self.params.builtin_cab, CabPresetParam::GlassOpen);
-                    self.last_cab_preset = CabPresetParam::GlassOpen;
-                    self.apply_builtin_cab(CabPresetParam::GlassOpen);
-                }
-            }
-            ChannelParam::Rhythm => {
-                self.set_param(setter, &self.params.boost, true);
-                self.set_param(setter, &self.params.tight_hz, 195.0);
-                self.set_param(setter, &self.params.gain, 0.58);
-                self.set_param(setter, &self.params.bass, 0.54);
-                self.set_param(setter, &self.params.mid, 0.56);
-                self.set_param(setter, &self.params.treble, 0.56);
-                self.set_param(setter, &self.params.depth, 0.58);
-                self.set_param(setter, &self.params.presence, 0.54);
-                self.set_param(setter, &self.params.gate_thresh_db, -56.0);
-                self.set_param(setter, &self.params.chug_tamer, 0.50);
-                self.set_param(setter, &self.params.chorus_enabled, false);
-                self.set_param(setter, &self.params.delay_enabled, false);
-                self.set_param(setter, &self.params.reverb_enabled, false);
-                if !has_custom_ir {
-                    self.set_param(
-                        setter,
-                        &self.params.builtin_cab,
-                        CabPresetParam::ObsidianV30,
-                    );
-                    self.last_cab_preset = CabPresetParam::ObsidianV30;
-                    self.apply_builtin_cab(CabPresetParam::ObsidianV30);
-                }
-            }
-            ChannelParam::Lead => {
-                self.set_param(setter, &self.params.boost, true);
-                self.set_param(setter, &self.params.tight_hz, 135.0);
-                self.set_param(setter, &self.params.gain, 0.72);
-                self.set_param(setter, &self.params.bass, 0.54);
-                self.set_param(setter, &self.params.mid, 0.56);
-                self.set_param(setter, &self.params.treble, 0.58);
-                self.set_param(setter, &self.params.depth, 0.54);
-                self.set_param(setter, &self.params.presence, 0.56);
-                self.set_param(setter, &self.params.gate_thresh_db, -56.0);
-                self.set_param(setter, &self.params.chug_tamer, 0.25);
-                self.set_param(setter, &self.params.chorus_enabled, false);
-                self.set_param(setter, &self.params.delay_enabled, true);
-                self.set_param(setter, &self.params.delay_time_ms, 380.0);
-                self.set_param(setter, &self.params.delay_feedback, 0.40);
-                self.set_param(setter, &self.params.delay_mix, 0.30);
-                self.set_param(setter, &self.params.delay_duck, 0.68);
-                self.set_param(setter, &self.params.reverb_enabled, true);
-                self.set_param(setter, &self.params.reverb_decay, 0.62);
-                self.set_param(setter, &self.params.reverb_tone_hz, 4200.0);
-                self.set_param(setter, &self.params.reverb_mix, 0.20);
-                if !has_custom_ir {
-                    self.set_param(setter, &self.params.builtin_cab, CabPresetParam::ShadowDark);
-                    self.last_cab_preset = CabPresetParam::ShadowDark;
-                    self.apply_builtin_cab(CabPresetParam::ShadowDark);
-                }
-            }
+        let ch_id = match ch {
+            ChannelParam::Acoustic => "acoustic",
+            ChannelParam::Clean => "clean",
+            ChannelParam::Rhythm => "rhythm",
+            ChannelParam::Lead => "lead",
+        };
+        let mut preset = ObsidianPreset::from_vst_params(&self.params, "", None);
+        let prev_cab = preset.builtin_cab.clone();
+        let prev_ir_name = preset.active_ir_name.clone();
+        let prev_custom = preset.custom_ir_path.clone();
+        preset.apply_channel_defaults(ch_id);
+        if has_custom_ir {
+            preset.builtin_cab = prev_cab;
+            preset.active_ir_name = prev_ir_name;
+            preset.custom_ir_path = prev_custom;
+        }
+        preset.apply_to_vst_params(&self.params, setter);
+        if !has_custom_ir {
+            let cab_param = preset.cab_preset_param();
+            self.last_cab_preset = cab_param;
+            self.apply_builtin_cab(cab_param);
         }
     }
 
@@ -844,13 +754,13 @@ impl ObsidianEguiApp {
                         self.set_geq_curve(setter, true, [0.0, 0.0, 0.0, 0.0, 0.0]);
                     }
                     if mini_pill(ui, "V-SCOOP", false, eq_col) {
-                        self.set_geq_curve(setter, true, [3.5, 1.0, -5.5, 3.0, 2.0]);
+                        self.set_geq_curve(setter, true, ObsidianPreset::mark_eq_preset_gains("v_scoop"));
                     }
                     if mini_pill(ui, "LOOMIS", false, eq_col) {
-                        self.set_geq_curve(setter, true, [2.0, -1.5, 1.0, 3.5, 1.0]);
+                        self.set_geq_curve(setter, true, ObsidianPreset::mark_eq_preset_gains("loomis"));
                     }
                     if mini_pill(ui, "LEAD", false, eq_col) {
-                        self.set_geq_curve(setter, true, [1.5, 1.0, 1.0, 3.0, 1.5]);
+                        self.set_geq_curve(setter, true, ObsidianPreset::mark_eq_preset_gains("lead"));
                     }
                 });
 

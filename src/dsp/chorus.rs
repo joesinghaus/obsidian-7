@@ -14,6 +14,7 @@ use std::f32::consts::TAU;
 const MAX_BUF_LEN: usize = 16_384; // power of two for fast bitmasking
 const BUF_MASK: usize = MAX_BUF_LEN - 1;
 
+#[derive(Debug, Clone)]
 pub struct StereoChorus {
     sr: f32,
     buf_l: Vec<f32>,
