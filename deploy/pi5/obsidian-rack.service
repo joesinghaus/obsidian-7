@@ -13,8 +13,9 @@ Environment=OBSIDIAN7_CONFIG_DIR=/var/lib/obsidian-7
 ExecStartPre=-+/usr/sbin/rfkill unblock wifi
 ExecStartPre=-+/usr/bin/nmcli radio wifi on
 ExecStartPre=-+/usr/sbin/iw dev wlan0 set txpower fixed 400
-# MOTU M4 4-out @ 48 kHz / 64 samples (~1.33 ms audio buffer, ~3.5 ms round-trip)
-ExecStart=/usr/local/bin/obsidian-rack --port 80 --audio-device M4 --buffer-size 64 --sample-rate 48000
+# MOTU M4 4-out @ 48 kHz / 64 samples (~1.33 ms audio buffer, ~3.5 ms round-trip) pinned to isolated Core 3.
+# Once Core 3 isolation is active, you can also test `--buffer-size 32` (~0.67 ms buffer / ~2.5 ms round-trip).
+ExecStart=/usr/local/bin/obsidian-rack --port 80 --audio-device M4 --buffer-size 64 --sample-rate 48000 --audio-core 3
 Restart=always
 RestartSec=1
 # Auto-restart if the process ever deadlocks (obsidian-rack pings WATCHDOG=1 every ~1.5 s)

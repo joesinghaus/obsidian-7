@@ -61,6 +61,9 @@ RuntimeWatchdogSec=10s
 RebootWatchdogSec=2min
 EOF
 
+echo "==> Isolating CPU Core 3 exclusively for real-time audio threads..."
+sudo "${DEPLOY_DIR}/setup_core_isolation.sh" enable
+
 echo "==> Installing & enabling obsidian-rack systemd service..."
 sed "s/OBSIDIAN_USER/${RUN_USER}/g" "${DEPLOY_DIR}/obsidian-rack.service" \
   | sudo tee /etc/systemd/system/obsidian-rack.service >/dev/null
@@ -71,11 +74,14 @@ echo ""
 echo "============================================================"
 echo "  Obsidian-7 Pi 5 Installation Complete!"
 echo "============================================================"
-echo "  1. Check live audio/MIDI status:"
+echo "  1. Reboot once so Core 3 audio isolation takes effect:"
+echo "       sudo reboot"
+echo "  2. Check live audio/MIDI status & Core 3 isolation:"
 echo "       journalctl -u obsidian-rack -f"
-echo "  2. Enable the RF-safe 5 GHz Ch 36 soundcheck hotspot:"
-echo "       sudo ${DEPLOY_DIR}/setup_hotspot.sh"
-echo "  3. Open on Android Chrome:"
+echo "       ${DEPLOY_DIR}/setup_core_isolation.sh status"
+echo "  3. Enable the RF-safe 5 GHz Ch 36 soundcheck hotspot (choose a strong 8-63 char passphrase):"
+echo "       sudo OBSIDIAN_PASS='<your-strong-passphrase>' ${DEPLOY_DIR}/setup_hotspot.sh"
+echo "  4. Open on Android Chrome:"
 echo "       http://obsidian-rack.local  (or http://10.77.0.1)"
 echo "       -> Menu -> 'Add to Home screen'"
 echo "============================================================"

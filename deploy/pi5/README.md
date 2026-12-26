@@ -40,7 +40,8 @@ What `install.sh` configures automatically:
 - Compiles `obsidian-rack` with Cortex-A76 native SIMD optimizations (`-C target-cpu=native`)
 - Installs `/etc/security/limits.d/99-obsidian-rt.conf` (`rtprio 95`, `memlock unlimited`)
 - Locks all 4 Pi 5 cores to the `performance` governor (eliminates frequency-scaling audio dropouts)
-- Installs and enables `obsidian-rack.service` (`SCHED_FIFO` prio 80, `--audio-device M4 --buffer-size 64 --sample-rate 48000`, serving the PWA on port `80`)
+- Isolates **CPU Core 3** (`isolcpus=3 nohz_full=3 rcu_nocbs=3 irqaffinity=0-2`) exclusively for `obsidian-rack`'s `SCHED_FIFO` audio threads while keeping Linux, Wi-Fi, MIDI, and the PWA server on Cores 0–2
+- Installs and enables `obsidian-rack.service` (`--audio-device M4 --buffer-size 64 --sample-rate 48000 --audio-core 3`, serving the PWA on port `80`)
 - Installs least-privilege `/etc/sudoers.d/obsidian-rfkill` so the PWA's **Show Mode / Radio Silence** button kills Wi-Fi cleanly
 - Persists presets, custom `.wav` IRs, setlists, and last state atomically under `/var/lib/obsidian-7`
 
@@ -95,4 +96,11 @@ aplay -l && amidi -l
 
 # Confirm Wi-Fi is locked to 5.18 GHz Ch 36 @ 4 dBm
 iw dev wlan0 info
+
+# Confirm CPU Core 3 is isolated for audio threads (reboot after first install)
+~/obsidian-7/deploy/pi5/setup_core_isolation.sh status
+
+# Optional: test ultra-low 32-sample (~0.67 ms) buffer once Core 3 isolation is active
+# Edit /etc/systemd/system/obsidian-rack.service -> change `--buffer-size 64` to `--buffer-size 32`,
+# then run `sudo systemctl daemon-reload && sudo systemctl restart obsidian-rack` and watch `xrun_count` in the PWA.
 ```

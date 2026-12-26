@@ -73,6 +73,9 @@ pub struct AudioOptions {
     pub sample_rate: u32,
     pub headless: bool,
     pub no_input: bool,
+    /// Optional Linux CPU core index (e.g. `Some(3)` on Raspberry Pi 5 with `isolcpus=3`)
+    /// to pin ONLY the real-time audio I/O threads via `sched_setaffinity`.
+    pub audio_core: Option<usize>,
 }
 
 impl Default for AudioOptions {
@@ -83,6 +86,7 @@ impl Default for AudioOptions {
             sample_rate: 48_000,
             headless: false,
             no_input: false,
+            audio_core: None,
         }
     }
 }
@@ -1137,6 +1141,7 @@ fn open_audio_session(
 
     let broken_in = broken.clone();
     let shared_in = shared.clone();
+    let audio_core = opts.audio_core;
     let in_stream = in_dev.and_then(|in_dev| {
         let in_default = in_dev.default_input_config().ok()?;
         let in_ranges: Vec<_> = in_dev
@@ -1153,7 +1158,7 @@ fn open_audio_session(
                 move |data: &[f32], _| {
                     if !rt_promoted {
                         rt_promoted = true;
-                        promote_current_thread_realtime(80);
+                        promote_current_thread_realtime(80, audio_core);
                     }
                     // Channel 1 = Hi-Z guitar input on MOTU M4 / interface
                     let mut dropped = false;
@@ -1193,7 +1198,7 @@ fn open_audio_session(
             move |data: &mut [f32], _| {
                 if !out_rt_promoted {
                     out_rt_promoted = true;
-                    promote_current_thread_realtime(80);
+                    promote_current_thread_realtime(80, audio_core);
                 }
                 cb_out.fetch_add(1, Ordering::Relaxed);
                 // Check lock-free IR hot-swap queue (Cab A & Cab B)
@@ -1489,17 +1494,29 @@ pub fn pin_process_memory() {
 }
 
 /// Promote ONLY the calling real-time audio I/O thread to `SCHED_FIFO` priority on Linux,
-/// leaving HTTP/WebSocket/PWA/Watchdog threads at normal `SCHED_OTHER` priority.
-fn promote_current_thread_realtime(priority: i32) {
+/// and optionally pin it to an isolated CPU core (e.g. Core 3 on Raspberry Pi 5),
+/// leaving HTTP/WebSocket/PWA/Watchdog threads on the remaining general-purpose cores.
+fn promote_current_thread_realtime(priority: i32, audio_core: Option<usize>) {
     #[cfg(target_os = "linux")]
     unsafe {
+        if let Some(core) = audio_core {
+            if core < libc::CPU_SETSIZE as usize {
+                let mut set: libc::cpu_set_t = std::mem::zeroed();
+                libc::CPU_ZERO(&mut set);
+                libc::CPU_SET(core, &mut set);
+                let rc = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+                if rc != 0 {
+                    eprintln!("Note: could not pin audio thread to CPU core {core} (rc={rc})");
+                }
+            }
+        }
         let param = libc::sched_param {
             sched_priority: priority,
         };
         let _ = libc::pthread_setschedparam(libc::pthread_self(), libc::SCHED_FIFO, &param);
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = priority;
+    let _ = (priority, audio_core);
 }
 
 /// Zero-dependency systemd notification (`READY=1`, `WATCHDOG=1`) via `$NOTIFY_SOCKET`.

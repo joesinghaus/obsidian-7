@@ -5,7 +5,7 @@
 //!
 //! Usage:
 //!   obsidian-rack --port 8080 --buffer-size 128 --sample-rate 48000
-//!   obsidian-rack --port 8080 --audio-device "M4" --buffer-size 64
+//!   obsidian-rack --port 8080 --audio-device "M4" --buffer-size 64 --audio-core 3
 //!   obsidian-rack --port 8080 --bind 0.0.0.0       # expose to Android over LAN Wi-Fi
 //!   obsidian-rack --port 8080 --no-input          # output-only (Mac/PWA testing)
 
@@ -45,11 +45,15 @@ async fn main() {
                 i += 2;
             }
             "--buffer-size" if i + 1 < args.len() => {
-                audio_opts.buffer_size = args[i + 1].parse().unwrap_or(128).clamp(32, 1024);
+                audio_opts.buffer_size = args[i + 1].parse().unwrap_or(128).clamp(16, 1024);
                 i += 2;
             }
             "--sample-rate" if i + 1 < args.len() => {
                 audio_opts.sample_rate = args[i + 1].parse().unwrap_or(48_000).clamp(44_100, 96_000);
+                i += 2;
+            }
+            "--audio-core" if i + 1 < args.len() => {
+                audio_opts.audio_core = args[i + 1].parse().ok();
                 i += 2;
             }
             "--headless-audio" => {
@@ -64,6 +68,7 @@ async fn main() {
         }
     }
 
+    let pinned_core = audio_opts.audio_core;
     pin_process_memory();
     let (shared, ir_rx, ir_recycle_tx) = RackShared::new();
     let _hw = start_hardware(shared.clone(), ir_rx, ir_recycle_tx, audio_opts);
@@ -104,6 +109,9 @@ async fn main() {
         println!("  Android Wi-Fi URL: http://{lan_ip}:{port}");
     }
     println!("  Audio I/O:  {audio_dev}");
+    if let Some(core) = pinned_core {
+        println!("  Audio Core: CPU Core {core} (SCHED_FIFO 80 on Linux)");
+    }
     println!("  MIDI I/O:   {midi_dev}");
     println!("  Active IR:  {active_ir}");
     println!("  Config Dir: {}", shared.config_dir.display());
