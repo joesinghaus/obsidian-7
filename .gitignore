@@ -2,6 +2,7 @@
 /renders
 /test_samples
 /eval/golden_dis/*.wav
+/eval/runs
 .DS_Store
 *.swp
 *.swo

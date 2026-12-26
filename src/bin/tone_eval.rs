@@ -1,0 +1,871 @@
+//! Obsidian-7 Golden DI Tone Evaluation & Hillclimbing Scorecard CLI.
+//!
+//! Runs the exact `RackDspProcessor` offline across the 5 recorded Golden Scarlett DIs
+//! plus a 3713 Hz high-gain aliasing test, computes guitar-specific perceptual/DSP metrics
+//! (attack vs decay-tail fizz, chug low-end T20 tightness, sustain hold, dynamics cleanup,
+//! 2.5–6 kHz harshness spikiness, 8-band balance, limiter GR, clipping/glitches), exports
+//! loudness-matched (`-14 dBFS` active RMS) stereo WAVs for fair blind A/B listening, and
+//! prints side-by-side `--compare` diffs against any saved baseline `scorecard.json`.
+//!
+//! Usage:
+//!   tone-eval --name baseline_main
+//!   tone-eval --name exp_01 --compare eval/runs/baseline_main/scorecard.json
+//!   tone-eval --name exp_rhythm --preset nevermore_rhythm --patch '{"treble":0.52,"gain":0.76}'
+
+use obsidian_7::dsp::cab::{load_wav_ir, synthesize_builtin_ir};
+use obsidian_7::preset::ObsidianPreset;
+use obsidian_7::rack::diagnostics::{
+    SpectralProfile, StageMetrics, analyze_spectrum, analyze_stage_mono, analyze_stage_stereo,
+    lin_to_dbfs,
+};
+use obsidian_7::rack::engine::RackDspProcessor;
+use obsidian_7::rack::state::{RackParams, RackShared};
+use serde::{Deserialize, Serialize};
+use std::f32::consts::PI;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CaseEval {
+    case_id: String,
+    di_file: String,
+    role: String,
+    channel: String,
+    cab: String,
+    duration_s: f32,
+    raw_peak_dbfs: f32,
+    active_rms_dbfs: f32,
+    lufs_gain_applied_db: f32,
+    peak_lim_gr_db: f32,
+    peak_chug_gr_db: f32,
+    clips: usize,
+    glitches: usize,
+    // Guitar-specific perceptual & dynamic metrics
+    centroid_hz: f32,
+    fizz_ratio_db: f32,
+    attack_fizz_ratio_db: f32,
+    decay_fizz_ratio_db: f32,
+    tail_fizz_delta_db: f32,
+    mud_ratio_db: f32,
+    chug_t20_ms: f32,
+    sustain_hold_s: f32,
+    dynamics_range_db: f32,
+    harsh_spike_db: f32,
+    spectrum: SpectralProfile,
+    stage_out: StageMetrics,
+    rendered_wav: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AliasingEval {
+    test_freq_hz: f32,
+    pre_cab_alias_floor_db: f32,
+    post_cab_alias_floor_db: f32,
+    pass: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Scorecard {
+    run_name: String,
+    input_db: f32,
+    room_thump: bool,
+    patch_note: Option<String>,
+    aliasing: AliasingEval,
+    cases: Vec<CaseEval>,
+    gates_passed: bool,
+    gate_failures: Vec<String>,
+}
+
+#[inline]
+fn r1(v: f32) -> f32 {
+    (v * 10.0).round() / 10.0
+}
+
+fn load_mono_wav(path: &Path) -> Result<(Vec<f32>, u32), String> {
+    let mut reader = hound::WavReader::open(path)
+        .map_err(|e| format!("Failed opening '{}': {e}", path.display()))?;
+    let spec = reader.spec();
+    let ch = spec.channels.max(1) as usize;
+    let raw: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
+        hound::SampleFormat::Int => {
+            let max = (1_i64 << (spec.bits_per_sample.saturating_sub(1))) as f32;
+            reader
+                .samples::<i32>()
+                .filter_map(Result::ok)
+                .map(|s| s as f32 / max)
+                .collect()
+        }
+    };
+    let frames = raw.len() / ch;
+    Ok(((0..frames).map(|i| raw[i * ch]).collect(), spec.sample_rate))
+}
+
+fn write_stereo_wav_24(path: &Path, l: &[f32], r: &[f32], sr: u32) -> Result<(), String> {
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: sr,
+        bits_per_sample: 24,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w =
+        hound::WavWriter::create(path, spec).map_err(|e| format!("{}: {e}", path.display()))?;
+    let scale = 8_388_607.0_f32;
+    for i in 0..l.len().min(r.len()) {
+        w.write_sample((l[i].clamp(-1.0, 1.0) * scale).round() as i32)
+            .map_err(|e| e.to_string())?;
+        w.write_sample((r[i].clamp(-1.0, 1.0) * scale).round() as i32)
+            .map_err(|e| e.to_string())?;
+    }
+    w.finalize().map_err(|e| e.to_string())
+}
+
+fn run_dsp(
+    di: &[f32],
+    sr: u32,
+    params: &RackParams,
+) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, f32, f32) {
+    let ir = if let Some(ref p) = params.custom_ir_path {
+        load_wav_ir(Path::new(p), sr as f64)
+            .map(|l| l.samples)
+            .unwrap_or_else(|_| synthesize_builtin_ir(params.builtin_cab_enum(), sr as f64))
+    } else {
+        synthesize_builtin_ir(params.builtin_cab_enum(), sr as f64)
+    };
+
+    let scratch = std::env::temp_dir().join("obsidian7_tone_eval_scratch");
+    let (shared, _rx, _rec) = RackShared::new_in_dir(scratch);
+    let mut dsp = RackDspProcessor::new(sr as f32, &ir);
+
+    let total = di.len();
+    if let Ok(mut b) = shared.capture_buf.lock() {
+        b.clear();
+        b.reserve_exact(total);
+    }
+    shared.capture_remaining.store(total, Ordering::Release);
+
+    let block = 256usize;
+    let mut out_blk = vec![0.0_f32; block * 4];
+    let mut peak_lim = 0.0_f32;
+    let mut peak_chug = 0.0_f32;
+
+    let mut pos = 0usize;
+    while pos < total {
+        let end = (pos + block).min(total);
+        let len = end - pos;
+        dsp.process_block(
+            &di[pos..end],
+            &mut out_blk[..len * 4],
+            4,
+            params,
+            &shared,
+        );
+        peak_lim = peak_lim.max(shared.telemetry.limiter_gr_db.load(Ordering::Relaxed));
+        peak_chug = peak_chug.max(shared.telemetry.chug_gr_db.load(Ordering::Relaxed));
+        pos = end;
+    }
+
+    let frames: Vec<[f32; 5]> = shared
+        .capture_buf
+        .lock()
+        .map(|mut b| std::mem::take(&mut *b))
+        .unwrap_or_default();
+
+    let mut pre = Vec::with_capacity(frames.len());
+    let mut post = Vec::with_capacity(frames.len());
+    let mut ol = Vec::with_capacity(frames.len());
+    let mut or_ = Vec::with_capacity(frames.len());
+    for &[_, p, po, l, r] in &frames {
+        pre.push(p);
+        post.push(po);
+        ol.push(l);
+        or_.push(r);
+    }
+    (pre, post, ol, or_, peak_lim, peak_chug)
+}
+
+/// Active RMS (over 40 ms frames above -45 dBFS) so silence doesn't skew loudness matching.
+fn active_rms(samples: &[f32], sr: u32) -> f32 {
+    let win = ((sr as f32 * 0.040) as usize).max(64);
+    let mut sum_sq = 0.0_f64;
+    let mut count = 0usize;
+    for chunk in samples.chunks(win) {
+        let mut sq = 0.0_f64;
+        for &s in chunk {
+            sq += (s as f64) * (s as f64);
+        }
+        let rms = (sq / chunk.len() as f64).sqrt();
+        if rms > 0.0056 {
+            sum_sq += sq;
+            count += chunk.len();
+        }
+    }
+    if count == 0 {
+        return 1e-6;
+    }
+    (sum_sq / count as f64).sqrt() as f32
+}
+
+/// Separate note attacks (onset windows `[0..80 ms]`) from decay tails (`[200..750 ms]`)
+/// using the dry DI envelope, then measure `fizz_ratio_db` on each!
+fn measure_attack_vs_decay_fizz(di: &[f32], out_mono: &[f32], sr: u32) -> (f32, f32, f32) {
+    let hop = ((sr as f32 * 0.020) as usize).max(64); // 20 ms hop
+    let n_hops = di.len().min(out_mono.len()) / hop;
+    if n_hops < 20 {
+        return (-40.0, -40.0, 0.0);
+    }
+
+    let mut env = vec![0.0_f32; n_hops];
+    for h in 0..n_hops {
+        let mut sq = 0.0_f32;
+        for i in 0..hop {
+            let s = di[h * hop + i];
+            sq += s * s;
+        }
+        env[h] = (sq / hop as f32).sqrt();
+    }
+    let max_e = env.iter().copied().fold(0.0_f32, f32::max).max(1e-6);
+
+    // Detect onsets: sudden rise > 2.2x over previous hop and above -28 dB of max DI
+    let mut onsets = Vec::new();
+    let mut last_onset = 0usize;
+    for h in 1..n_hops {
+        let prev = env[h - 1].max(1e-5);
+        if env[h] > max_e * 0.04 && env[h] > prev * 2.2 && (onsets.is_empty() || h >= last_onset + 6)
+        {
+            onsets.push(h);
+            last_onset = h;
+        }
+    }
+
+    let mut atk_samples = Vec::new();
+    let mut dec_samples = Vec::new();
+    let atk_hops = 4usize; // 80 ms
+    let dec_start = 10usize; // 200 ms
+    let dec_end = 36usize; // 720 ms
+
+    for (idx, &oh) in onsets.iter().enumerate() {
+        let next_oh = onsets.get(idx + 1).copied().unwrap_or(n_hops);
+        let a_end = (oh + atk_hops).min(next_oh).min(n_hops);
+        for h in oh..a_end {
+            atk_samples.extend_from_slice(&out_mono[h * hop..(h + 1) * hop]);
+        }
+        let d0 = (oh + dec_start).min(next_oh).min(n_hops);
+        let d1 = (oh + dec_end).min(next_oh).min(n_hops);
+        for h in d0..d1 {
+            // Only count active decaying audio (not dead silence after a palm-mute stop)
+            if env[h] > max_e * 0.015 {
+                dec_samples.extend_from_slice(&out_mono[h * hop..(h + 1) * hop]);
+            }
+        }
+    }
+
+    let atk_sp = analyze_spectrum(&atk_samples, sr);
+    let dec_sp = analyze_spectrum(&dec_samples, sr);
+    let atk_f = if atk_sp.active_frames > 0 {
+        atk_sp.fizz_ratio_db
+    } else {
+        -40.0
+    };
+    let dec_f = if dec_sp.active_frames > 0 {
+        dec_sp.fizz_ratio_db
+    } else {
+        atk_f
+    };
+    (r1(atk_f), r1(dec_f), r1(dec_f - atk_f))
+}
+
+/// Measure low-end (`60–220 Hz`) palm-mute recovery time `T_20` in ms:
+/// how quickly the 60–220 Hz band drops by 20 dB after a chug hit stops.
+fn measure_chug_t20_ms(out_mono: &[f32], sr: u32) -> f32 {
+    let srf = sr as f32;
+    // Simple 2-pole HP@60 Hz + 2-pole LP@220 Hz biquad cascade
+    let bp = bandpass_low_chug(out_mono, srf);
+    let hop = ((srf * 0.005) as usize).max(16); // 5 ms hops
+    let n_hops = bp.len() / hop;
+    if n_hops < 40 {
+        return 0.0;
+    }
+
+    let mut env = vec![0.0_f32; n_hops];
+    for h in 0..n_hops {
+        let mut sq = 0.0_f32;
+        for i in 0..hop {
+            let s = bp[h * hop + i];
+            sq += s * s;
+        }
+        env[h] = (sq / hop as f32).sqrt();
+    }
+    let pk_all = env.iter().copied().fold(0.0_f32, f32::max).max(1e-6);
+
+    // Find local peaks above -12 dB of overall max, then measure ms until env drops by -20 dB (0.1x)
+    let mut t20_list = Vec::new();
+    let mut h = 3usize;
+    while h + 3 < n_hops {
+        if env[h] > pk_all * 0.25
+            && env[h] >= env[h - 1]
+            && env[h] >= env[h - 2]
+            && env[h] >= env[h + 1]
+            && env[h] >= env[h + 2]
+        {
+            let target = env[h] * 0.1; // -20 dB
+            let max_look = (h + 100).min(n_hops); // up to 500 ms
+            for k in (h + 1)..max_look {
+                // Abort if another hit begins before decay finishes
+                if env[k] > env[h] * 0.65 && k > h + 6 {
+                    break;
+                }
+                if env[k] <= target {
+                    t20_list.push((k - h) as f32 * 5.0);
+                    h = k;
+                    break;
+                }
+            }
+        }
+        h += 1;
+    }
+
+    if t20_list.is_empty() {
+        return 0.0;
+    }
+    t20_list.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    r1(t20_list[t20_list.len() / 2])
+}
+
+fn bandpass_low_chug(x: &[f32], sr: f32) -> Vec<f32> {
+    // 1st-order HP@60Hz + 2nd-order Butterworth LP@220Hz
+    let rc_hp = 1.0 / (2.0 * PI * 60.0);
+    let dt = 1.0 / sr;
+    let a_hp = rc_hp / (rc_hp + dt);
+
+    let w0 = 2.0 * PI * 220.0 / sr;
+    let cosw = w0.cos();
+    let alpha = w0.sin() / (2.0 * 0.7071);
+    let b0 = (1.0 - cosw) * 0.5;
+    let b1 = 1.0 - cosw;
+    let b2 = b0;
+    let a0 = 1.0 + alpha;
+    let a1 = -2.0 * cosw;
+    let a2 = 1.0 - alpha;
+    let (b0, b1, b2, a1, a2) = (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
+
+    let mut y = Vec::with_capacity(x.len());
+    let mut prev_x = 0.0_f32;
+    let mut hp_y = 0.0_f32;
+    let (mut z1, mut z2) = (0.0_f32, 0.0_f32);
+    for &s in x {
+        hp_y = a_hp * (hp_y + s - prev_x);
+        prev_x = s;
+        let out = b0 * hp_y + z1;
+        z1 = b1 * hp_y - a1 * out + z2;
+        z2 = b2 * hp_y - a2 * out;
+        y.push(out);
+    }
+    y
+}
+
+/// Longest contiguous sustain segment where 40 ms RMS stays within -14 dB of the file's peak RMS.
+fn measure_sustain_hold_s(out_mono: &[f32], sr: u32) -> f32 {
+    let hop = ((sr as f32 * 0.040) as usize).max(64);
+    let mut envs = Vec::new();
+    for ch in out_mono.chunks(hop) {
+        let mut sq = 0.0_f32;
+        for &s in ch {
+            sq += s * s;
+        }
+        envs.push((sq / ch.len() as f32).sqrt());
+    }
+    let pk = envs.iter().copied().fold(0.0_f32, f32::max).max(1e-6);
+    let thresh = pk * 0.20; // -14 dB
+    let mut best = 0usize;
+    let mut cur = 0usize;
+    for e in envs {
+        if e >= thresh {
+            cur += 1;
+            best = best.max(cur);
+        } else {
+            cur = 0;
+        }
+    }
+    r1(best as f32 * 0.040)
+}
+
+/// Dynamic range between loud active frames (90th percentile) and quiet active frames (15th percentile).
+fn measure_dynamics_range_db(out_mono: &[f32], sr: u32) -> f32 {
+    let hop = ((sr as f32 * 0.050) as usize).max(64);
+    let mut active_dbs = Vec::new();
+    for ch in out_mono.chunks(hop) {
+        let mut sq = 0.0_f32;
+        for &s in ch {
+            sq += s * s;
+        }
+        let rms = (sq / ch.len() as f32).sqrt();
+        if rms > 0.0025 {
+            active_dbs.push(lin_to_dbfs(rms));
+        }
+    }
+    if active_dbs.len() < 8 {
+        return 0.0;
+    }
+    active_dbs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let p15 = active_dbs[(active_dbs.len() * 15) / 100];
+    let p90 = active_dbs[(active_dbs.len() * 90) / 100];
+    r1((p90 - p15).max(0.0))
+}
+
+/// Measure peak-to-mean harshness spikiness (dB) across narrow bins in the 2.5–6.0 kHz ice-pick zone.
+fn measure_harsh_spikiness_db(samples: &[f32], sr: u32) -> f32 {
+    const N: usize = 2048;
+    const HOP: usize = 1024;
+    if samples.len() < N {
+        return 0.0;
+    }
+    let win: Vec<f32> = (0..N)
+        .map(|i| 0.5 * (1.0 - (2.0 * PI * i as f32 / N as f32).cos()))
+        .collect();
+    let mut psd = vec![0.0_f64; N / 2 + 1];
+    let mut re = vec![0.0_f32; N];
+    let mut im = vec![0.0_f32; N];
+    let mut frames = 0usize;
+    let mut pos = 0usize;
+    while pos + N <= samples.len() {
+        let fr = &samples[pos..pos + N];
+        let sq: f64 = fr.iter().map(|&s| (s as f64) * (s as f64)).sum();
+        if (sq / N as f64).sqrt() > 0.003 {
+            for i in 0..N {
+                re[i] = fr[i] * win[i];
+                im[i] = 0.0;
+            }
+            fft_radix2(&mut re, &mut im);
+            for k in 0..=N / 2 {
+                psd[k] += (re[k] as f64) * (re[k] as f64) + (im[k] as f64) * (im[k] as f64);
+            }
+            frames += 1;
+        }
+        pos += HOP;
+    }
+    if frames == 0 {
+        return 0.0;
+    }
+    let bin_hz = sr as f32 / N as f32;
+    let b0 = ((2500.0 / bin_hz).floor() as usize).clamp(1, N / 2);
+    let b1 = ((6000.0 / bin_hz).ceil() as usize).clamp(b0 + 1, N / 2);
+    let mut max_p = 0.0_f64;
+    let mut sum_p = 0.0_f64;
+    for k in b0..=b1 {
+        if psd[k] > max_p {
+            max_p = psd[k];
+        }
+        sum_p += psd[k];
+    }
+    let mean_p = (sum_p / (b1 - b0 + 1) as f64).max(1e-20);
+    r1(10.0 * (max_p / mean_p).max(1.0).log10() as f32)
+}
+
+/// Pure 3713 Hz sine high-gain aliasing test: measures total non-harmonic aliased energy
+/// relative to fundamental+harmonics on both pre-cab and post-cab outputs.
+fn run_aliasing_test(sr: u32, input_db: f32) -> AliasingEval {
+    let f0 = 3713.0_f32;
+    let len = (sr as usize * 3) / 2; // 1.5s
+    let di: Vec<f32> = (0..len)
+        .map(|i| 0.3548 * (2.0 * PI * f0 * i as f32 / sr as f32).sin())
+        .collect();
+    let mut p = RackParams::default();
+    p.input_db = input_db;
+    p.gate_thresh_db = -80.0;
+    p.gain = 0.80;
+    p.boost = true;
+    p.oversample_4x = true;
+    let (pre, _post, ol, or_, _, _) = run_dsp(&di, sr, &p);
+    let out_mono: Vec<f32> = ol.iter().zip(&or_).map(|(l, r)| 0.5 * (l + r)).collect();
+
+    // Skip first 0.25s transient settle
+    let skip = (sr as usize) / 4;
+    let pre_floor = measure_alias_floor_db(&pre[skip..], sr, f0);
+    let post_floor = measure_alias_floor_db(&out_mono[skip..], sr, f0);
+    AliasingEval {
+        test_freq_hz: f0,
+        pre_cab_alias_floor_db: r1(pre_floor),
+        post_cab_alias_floor_db: r1(post_floor),
+        pass: post_floor <= -55.0,
+    }
+}
+
+fn measure_alias_floor_db(samples: &[f32], sr: u32, f0: f32) -> f32 {
+    const N: usize = 8192;
+    if samples.len() < N {
+        return -90.0;
+    }
+    let mut re = vec![0.0_f32; N];
+    let mut im = vec![0.0_f32; N];
+    // Blackman-Harris window for >90 dB sidelobe suppression
+    for i in 0..N {
+        let ph = 2.0 * PI * i as f32 / N as f32;
+        let w = 0.35875 - 0.48829 * ph.cos() + 0.14128 * (2.0 * ph).cos() - 0.01168 * (3.0 * ph).cos();
+        re[i] = samples[i] * w;
+    }
+    fft_radix2(&mut re, &mut im);
+    let bin_hz = sr as f32 / N as f32;
+    let mut harm_e = 0.0_f64;
+    let mut alias_e = 0.0_f64;
+    let nyq = sr as f32 * 0.5;
+    for k in 4..=(N / 2 - 4) {
+        let freq = k as f32 * bin_hz;
+        if freq < 80.0 || freq > nyq - 200.0 {
+            continue;
+        }
+        let p = (re[k] as f64) * (re[k] as f64) + (im[k] as f64) * (im[k] as f64);
+        // Check if within ±55 Hz of any true harmonic k*f0 (without folding)
+        let nearest = (freq / f0).round().max(1.0) * f0;
+        if (freq - nearest).abs() <= 55.0 {
+            harm_e += p;
+        } else {
+            alias_e += p;
+        }
+    }
+    if harm_e <= 1e-20 || alias_e <= 1e-24 {
+        -100.0
+    } else {
+        (10.0 * (alias_e / harm_e).log10() as f32).max(-100.0)
+    }
+}
+
+fn fft_radix2(re: &mut [f32], im: &mut [f32]) {
+    let n = re.len();
+    let mut j = 0usize;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut len = 2usize;
+    while len <= n {
+        let half = len >> 1;
+        let ang = -2.0 * PI / len as f32;
+        let (wlen_re, wlen_im) = (ang.cos(), ang.sin());
+        let mut i = 0usize;
+        while i < n {
+            let (mut w_re, mut w_im) = (1.0_f32, 0.0_f32);
+            for k in 0..half {
+                let (u_re, u_im) = (re[i + k], im[i + k]);
+                let v_re = re[i + k + half] * w_re - im[i + k + half] * w_im;
+                let v_im = re[i + k + half] * w_im + im[i + k + half] * w_re;
+                re[i + k] = u_re + v_re;
+                im[i + k] = u_im + v_im;
+                re[i + k + half] = u_re - v_re;
+                im[i + k + half] = u_im - v_im;
+                let nr = w_re * wlen_re - w_im * wlen_im;
+                let ni = w_re * wlen_im + w_im * wlen_re;
+                w_re = nr;
+                w_im = ni;
+            }
+            i += len;
+        }
+        len <<= 1;
+    }
+}
+
+fn build_params(
+    preset_id: Option<&str>,
+    channel: Option<&str>,
+    input_db: f32,
+    room_thump: bool,
+    patch: Option<&serde_json::Value>,
+) -> Result<RackParams, String> {
+    let mut p = RackParams::default();
+    if let Some(pid) = preset_id {
+        p.tone = ObsidianPreset::factory_preset(pid)
+            .ok_or_else(|| format!("Unknown factory preset '{pid}'"))?;
+    } else if let Some(ch) = channel {
+        p.apply_channel_defaults(ch);
+    }
+    p.input_db = input_db;
+    p.foh_room_thump = room_thump;
+    p.iem_room_thump = room_thump;
+
+    if let Some(patch_val) = patch {
+        let mut cur = serde_json::to_value(&p).map_err(|e| e.to_string())?;
+        if let (Some(dst), Some(src)) = (cur.as_object_mut(), patch_val.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        p = serde_json::from_value(cur).map_err(|e| format!("Invalid --patch JSON: {e}"))?;
+    }
+    p.demo_loop = false;
+    p.reamp_captured_di = false;
+    p.tuner_enabled = false;
+    p.clamp_all();
+    Ok(p)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut run_name = "baseline".to_string();
+    let mut di_dir = PathBuf::from("eval/golden_dis");
+    let mut out_root = PathBuf::from("eval/runs");
+    let mut input_db = -3.0_f32;
+    let mut room_thump = true;
+    let mut only_preset: Option<String> = None;
+    let mut only_channel: Option<String> = None;
+    let mut patch_str: Option<String> = None;
+    let mut compare_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--name" if i + 1 < args.len() => {
+                run_name = args[i + 1].clone();
+                i += 2;
+            }
+            "--di-dir" if i + 1 < args.len() => {
+                di_dir = PathBuf::from(&args[i + 1]);
+                i += 2;
+            }
+            "--out-dir" if i + 1 < args.len() => {
+                out_root = PathBuf::from(&args[i + 1]);
+                i += 2;
+            }
+            "--input-db" if i + 1 < args.len() => {
+                input_db = args[i + 1].parse().unwrap_or(-3.0);
+                i += 2;
+            }
+            "--mix-cut" => {
+                room_thump = false;
+                i += 1;
+            }
+            "--preset" if i + 1 < args.len() => {
+                only_preset = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--channel" if i + 1 < args.len() => {
+                only_channel = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--patch" if i + 1 < args.len() => {
+                patch_str = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--compare" if i + 1 < args.len() => {
+                compare_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+
+    let patch_json: Option<serde_json::Value> = patch_str.as_ref().map(|s| {
+        serde_json::from_str(s).expect("--patch must be valid JSON object")
+    });
+
+    let run_dir = out_root.join(&run_name);
+    std::fs::create_dir_all(&run_dir).expect("failed creating run_dir");
+
+    // Canonical evaluation matrix across all 5 real Scarlett Golden DIs
+    let matrix: Vec<(&str, &str, Option<&str>, Option<&str>)> =
+        if only_preset.is_some() || only_channel.is_some() {
+            vec![
+                ("01_chug", "01_chug_low_b.wav", only_preset.as_deref(), only_channel.as_deref()),
+                ("02_fast_riff", "02_fast_riff_single_note.wav", only_preset.as_deref(), only_channel.as_deref()),
+                ("03_dense_chords", "03_dense_chords.wav", only_preset.as_deref(), only_channel.as_deref()),
+                ("04_lead_sustain", "04_lead_sustain_bends.wav", only_preset.as_deref(), only_channel.as_deref()),
+                ("05_dynamics", "05_dynamics_rolloff.wav", only_preset.as_deref(), only_channel.as_deref()),
+            ]
+        } else {
+            vec![
+                ("rhythm_chug", "01_chug_low_b.wav", None, Some("rhythm")),
+                ("rhythm_riff", "02_fast_riff_single_note.wav", None, Some("rhythm")),
+                ("rhythm_chords", "03_dense_chords.wav", None, Some("rhythm")),
+                ("wittr_chords", "03_dense_chords.wav", Some("wittr_black"), None),
+                ("death_riff", "02_fast_riff_single_note.wav", Some("death_8100"), None),
+                ("lead_sustain", "04_lead_sustain_bends.wav", None, Some("lead")),
+                ("crunch_dyn", "05_dynamics_rolloff.wav", Some("opeth_crunch"), None),
+            ]
+        };
+
+    let aliasing = run_aliasing_test(48_000, input_db);
+    let mut cases = Vec::new();
+    let mut gate_failures = Vec::new();
+    if !aliasing.pass {
+        gate_failures.push(format!(
+            "Aliasing floor too high: post-cab {:.1} dB (> -55 dB)",
+            aliasing.post_cab_alias_floor_db
+        ));
+    }
+
+    for (case_id, di_name, preset_id, ch) in matrix {
+        let di_path = di_dir.join(di_name);
+        let (di, sr) = load_mono_wav(&di_path).expect("failed loading Golden DI");
+        let params = build_params(preset_id, ch, input_db, room_thump, patch_json.as_ref())
+            .expect("failed building params");
+
+        let (_pre, _post, ol, or_, peak_lim, peak_chug) = run_dsp(&di, sr, &params);
+        let out_mono: Vec<f32> = ol.iter().zip(&or_).map(|(l, r)| 0.5 * (l + r)).collect();
+
+        let stage_out = analyze_stage_stereo(&ol, &or_);
+        let _stage_di = analyze_stage_mono(&di);
+        let sp = analyze_spectrum(&out_mono, sr);
+        let (atk_fizz, dec_fizz, tail_delta) = measure_attack_vs_decay_fizz(&di, &out_mono, sr);
+        let chug_t20 = measure_chug_t20_ms(&out_mono, sr);
+        let sustain_s = measure_sustain_hold_s(&out_mono, sr);
+        let dyn_db = measure_dynamics_range_db(&out_mono, sr);
+        let harsh_db = measure_harsh_spikiness_db(&out_mono, sr);
+
+        // Loudness-match stereo output WAV to exact -14.0 dBFS active RMS (clamped below -1.0 dBFS peak)
+        let act_rms = active_rms(&out_mono, sr);
+        let act_rms_db = lin_to_dbfs(act_rms);
+        let raw_pk = ol
+            .iter()
+            .chain(&or_)
+            .map(|s| s.abs())
+            .fold(0.0_f32, f32::max)
+            .max(1e-6);
+        let target_rms = 10.0_f32.powf(-14.0 / 20.0);
+        let max_safe_gain = 0.891 / raw_pk; // keep matched WAV <= -1.0 dBFS
+        let match_gain = (target_rms / act_rms).min(max_safe_gain);
+        let match_db = 20.0 * match_gain.log10();
+
+        let matched_l: Vec<f32> = ol.iter().map(|s| s * match_gain).collect();
+        let matched_r: Vec<f32> = or_.iter().map(|s| s * match_gain).collect();
+        let wav_path = run_dir.join(format!("{case_id}_matched.wav"));
+        write_stereo_wav_24(&wav_path, &matched_l, &matched_r, sr)
+            .expect("failed writing matched WAV");
+
+        if stage_out.clipped_samples > 0 {
+            gate_failures.push(format!("{case_id}: {} clipped samples", stage_out.clipped_samples));
+        }
+        if stage_out.active_zero_glitches > 0 {
+            gate_failures.push(format!(
+                "{case_id}: {} zero-gap glitches",
+                stage_out.active_zero_glitches
+            ));
+        }
+        if peak_lim > 1.5 {
+            gate_failures.push(format!("{case_id}: limiter GR -{:.1} dB (> 1.5 dB)", peak_lim));
+        }
+
+        cases.push(CaseEval {
+            case_id: case_id.to_string(),
+            di_file: di_name.to_string(),
+            role: preset_id.or(ch).unwrap_or("default").to_string(),
+            channel: params.channel.clone(),
+            cab: params.builtin_cab.clone(),
+            duration_s: r1(di.len() as f32 / sr as f32),
+            raw_peak_dbfs: stage_out.peak_dbfs,
+            active_rms_dbfs: r1(act_rms_db),
+            lufs_gain_applied_db: r1(match_db),
+            peak_lim_gr_db: r1(peak_lim),
+            peak_chug_gr_db: r1(peak_chug),
+            clips: stage_out.clipped_samples,
+            glitches: stage_out.active_zero_glitches,
+            centroid_hz: sp.spectral_centroid_hz,
+            fizz_ratio_db: sp.fizz_ratio_db,
+            attack_fizz_ratio_db: atk_fizz,
+            decay_fizz_ratio_db: dec_fizz,
+            tail_fizz_delta_db: tail_delta,
+            mud_ratio_db: sp.mud_ratio_db,
+            chug_t20_ms: chug_t20,
+            sustain_hold_s: sustain_s,
+            dynamics_range_db: dyn_db,
+            harsh_spike_db: harsh_db,
+            spectrum: sp,
+            stage_out,
+            rendered_wav: wav_path.to_string_lossy().to_string(),
+        });
+    }
+
+    let card = Scorecard {
+        run_name: run_name.clone(),
+        input_db,
+        room_thump,
+        patch_note: patch_str,
+        aliasing: aliasing.clone(),
+        cases: cases.clone(),
+        gates_passed: gate_failures.is_empty(),
+        gate_failures: gate_failures.clone(),
+    };
+
+    let card_path = run_dir.join("scorecard.json");
+    std::fs::write(&card_path, serde_json::to_string_pretty(&card).unwrap())
+        .expect("failed writing scorecard.json");
+
+    println!("==============================================================================================================");
+    println!(
+        "  OBSIDIAN-7 TONE EVAL: {}  (in_db={:+.1}, thump={}, gates={})",
+        run_name,
+        input_db,
+        room_thump,
+        if card.gates_passed { "PASS" } else { "WARN" }
+    );
+    println!(
+        "  Aliasing (3713 Hz @ Rhythm gain=0.80): pre-cab {:+.1} dB | post-cab {:+.1} dB [{}]",
+        aliasing.pre_cab_alias_floor_db,
+        aliasing.post_cab_alias_floor_db,
+        if aliasing.pass { "PASS" } else { "FAIL" }
+    );
+    println!("==============================================================================================================");
+    println!(
+        "{:<15} {:<8} {:>6} {:>5} {:>6} {:>7} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}",
+        "CASE", "CH", "PEAK", "LIM", "CENTR", "FIZZ", "TAILΔ", "MUD", "T20ms", "SUSTs", "DYNdB", "SPIKE"
+    );
+    println!("{}", "-".repeat(110));
+    for c in &cases {
+        println!(
+            "{:<15} {:<8} {:>6.1} {:>5.1} {:>6.0} {:>+7.1} {:>+6.1} {:>+6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1}",
+            c.case_id,
+            c.channel,
+            c.raw_peak_dbfs,
+            c.peak_lim_gr_db,
+            c.centroid_hz,
+            c.fizz_ratio_db,
+            c.tail_fizz_delta_db,
+            c.mud_ratio_db,
+            c.chug_t20_ms,
+            c.sustain_hold_s,
+            c.dynamics_range_db,
+            c.harsh_spike_db,
+        );
+    }
+    if !gate_failures.is_empty() {
+        println!("\nGATE WARNINGS:");
+        for g in &gate_failures {
+            println!("  - {g}");
+        }
+    }
+
+    if let Some(cmp_path) = compare_path {
+        if let Ok(txt) = std::fs::read_to_string(&cmp_path) {
+            if let Ok(base) = serde_json::from_str::<Scorecard>(&txt) {
+                println!("\n=== DIFF vs {} ===", base.run_name);
+                println!(
+                    "{:<15} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7}",
+                    "CASE", "ΔCENTR", "ΔFIZZ", "ΔTAILΔ", "ΔMUD", "ΔT20ms", "ΔSUSTs", "ΔSPIKE"
+                );
+                for c in &cases {
+                    if let Some(b) = base.cases.iter().find(|x| x.case_id == c.case_id) {
+                        println!(
+                            "{:<15} {:>+7.0} {:>+7.1} {:>+7.1} {:>+7.1} {:>+7.1} {:>+7.1} {:>+7.1}",
+                            c.case_id,
+                            c.centroid_hz - b.centroid_hz,
+                            c.fizz_ratio_db - b.fizz_ratio_db,
+                            c.tail_fizz_delta_db - b.tail_fizz_delta_db,
+                            c.mud_ratio_db - b.mud_ratio_db,
+                            c.chug_t20_ms - b.chug_t20_ms,
+                            c.sustain_hold_s - b.sustain_hold_s,
+                            c.harsh_spike_db - b.harsh_spike_db,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    println!("\nSaved scorecard + LUFS-matched WAVs -> {}", run_dir.display());
+}
