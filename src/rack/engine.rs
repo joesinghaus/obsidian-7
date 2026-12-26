@@ -38,9 +38,13 @@ pub struct RackDspProcessor {
     iem_fx: StereoFxChain,
     swell_smooth: f32,
     block_buf: Vec<f32>,
-    // Optional built-in demo riff buffer for testing without a guitar plugged in
+    raw_in_buf: Vec<f32>,
+    pre_cab_buf: Vec<f32>,
+    post_cab_buf: Vec<f32>,
+    // Optional built-in demo riff & captured-DI hands-free re-amp looper
     demo_buf: Vec<f32>,
     demo_pos: usize,
+    reamp_pos: usize,
     in_hold_samples: u32,
     // 6 ms click-free micro-fade on channel or IR switches
     last_channel: Option<AmpChannel>,
@@ -97,8 +101,12 @@ impl RackDspProcessor {
             iem_fx: StereoFxChain::new(sr),
             swell_smooth: 1.0,
             block_buf: vec![0.0; 2048],
+            raw_in_buf: vec![0.0; 2048],
+            pre_cab_buf: vec![0.0; 2048],
+            post_cab_buf: vec![0.0; 2048],
             demo_buf,
             demo_pos: 0,
+            reamp_pos: 0,
             in_hold_samples: 0,
             last_channel: None,
             switch_fade_pos: (sr * 0.006).round().max(1.0) as u32,
@@ -150,6 +158,9 @@ impl RackDspProcessor {
 
         if self.block_buf.len() < frames {
             self.block_buf.resize(frames, 0.0);
+            self.raw_in_buf.resize(frames, 0.0);
+            self.pre_cab_buf.resize(frames, 0.0);
+            self.post_cab_buf.resize(frames, 0.0);
         }
 
         let in_gain = db_to_gain(p.input_db);
@@ -199,11 +210,14 @@ impl RackDspProcessor {
         ];
 
         let mut in_pk = 0.0_f32;
+        let mut pre_cab_pk = 0.0_f32;
+        let mut post_cab_pk = 0.0_f32;
         let mut foh_pk = 0.0_f32;
         let mut iem_pk = 0.0_f32;
         let mut last_gate = 1.0_f32;
         let mut max_chug = 0.0_f32;
         let mut max_duck = 0.0_f32;
+        let mut max_lim_gr = 0.0_f32;
         let mut any_wah = false;
         let mut last_harm_midi = -1_i32;
         let mut last_harm_st = 0.0_f32;
@@ -241,8 +255,29 @@ impl RackDspProcessor {
         };
 
         // Stage A: Gate -> Drop-Tune -> Auto-Engage Wah -> 4x Amp (+ Dual Amp) -> Mark V 5-Band EQ
+        // Non-blocking read of captured DI for hands-free live re-amping (zero RT allocations/locks)
+        let reamp_guard = if p.reamp_captured_di {
+            shared.captured_di.try_read().ok()
+        } else {
+            None
+        };
+        let reamp_slice: &[f32] = reamp_guard
+            .as_deref()
+            .map(|arc| arc.as_slice())
+            .unwrap_or(&[]);
+
         for i in 0..frames {
-            let src = if p.demo_loop && !self.demo_buf.is_empty() {
+            let src = if p.reamp_captured_di && !reamp_slice.is_empty() {
+                if self.reamp_pos >= reamp_slice.len() {
+                    self.reamp_pos = 0;
+                }
+                let s = reamp_slice[self.reamp_pos];
+                self.reamp_pos += 1;
+                if self.reamp_pos >= reamp_slice.len() {
+                    self.reamp_pos = 0;
+                }
+                s
+            } else if p.demo_loop && !self.demo_buf.is_empty() {
                 let s = self.demo_buf[self.demo_pos];
                 self.demo_pos += 1;
                 if self.demo_pos >= self.demo_buf.len() {
@@ -252,6 +287,7 @@ impl RackDspProcessor {
             } else {
                 mono_in[i]
             };
+            self.raw_in_buf[i] = src;
 
             let dry_raw = src * in_gain;
             let dry = if dry_raw.is_finite() { dry_raw } else { 0.0 };
@@ -280,8 +316,12 @@ impl RackDspProcessor {
             any_wah |= w_act;
 
             let amped = self.amp.process(wahed, &ctrl);
-            self.block_buf[i] = self.mark_eq.process(amped, p.mark_eq_enabled, geq);
+            let pre_cab = self.mark_eq.process(amped, p.mark_eq_enabled, geq);
+            self.block_buf[i] = pre_cab;
+            self.pre_cab_buf[i] = pre_cab;
+            pre_cab_pk = pre_cab_pk.max(pre_cab.abs());
         }
+        drop(reamp_guard);
 
         // Stage B: Partitioned FFT Cab Convolver
         if p.cab_enabled {
@@ -332,6 +372,8 @@ impl RackDspProcessor {
                 self.foh_polish
                     .process(cab_s, p.chug_tamer, p.cab_enabled, primary_room);
             max_chug = max_chug.max(gr_f);
+            self.post_cab_buf[i] = pol_f;
+            post_cab_pk = post_cab_pk.max(pol_f.abs());
             let pf = pol_f * swell * switch_env;
 
             let foh_out = self.foh_fx.process(pf, pf, &fx_params);
@@ -339,13 +381,14 @@ impl RackDspProcessor {
             last_harm_st = foh_out.harm_shift_st;
             max_duck = max_duck.max(foh_out.delay_duck_db);
 
-            let (out_f_l, out_f_r, nf) = envelope_safety_limit_stereo(
+            let (out_f_l, out_f_r, lim_gr_f, nf) = envelope_safety_limit_stereo(
                 foh_out.left * foh_gain * mute_g,
                 foh_out.right * foh_gain * mute_g,
                 &mut self.foh_lim_env,
                 lim_rel,
             );
             nan_detected |= nf;
+            max_lim_gr = max_lim_gr.max(lim_gr_f);
             foh_pk = foh_pk.max(out_f_l.abs().max(out_f_r.abs()));
 
             let base = i * out_channels;
@@ -359,13 +402,14 @@ impl RackDspProcessor {
                 );
                 let pi = pol_i * swell * switch_env;
                 let iem_out = self.iem_fx.process(pi, pi, &fx_params);
-                let (out_i_l, out_i_r, ni) = envelope_safety_limit_stereo(
+                let (out_i_l, out_i_r, lim_gr_i, ni) = envelope_safety_limit_stereo(
                     iem_out.left * iem_gain * mute_g,
                     iem_out.right * iem_gain * mute_g,
                     &mut self.iem_lim_env,
                     lim_rel,
                 );
                 nan_detected |= ni;
+                max_lim_gr = max_lim_gr.max(lim_gr_i);
                 iem_pk = iem_pk.max(out_i_l.abs().max(out_i_r.abs()));
 
                 out[base] = out_f_l;
@@ -382,13 +426,14 @@ impl RackDspProcessor {
                 } else {
                     out_gain * db_to_gain(p.iem_trim_db)
                 };
-                let (ml, mr, nm) = envelope_safety_limit_stereo(
+                let (ml, mr, lim_gr_m, nm) = envelope_safety_limit_stereo(
                     foh_out.left * mon_gain * mute_g,
                     foh_out.right * mon_gain * mute_g,
                     &mut self.iem_lim_env,
                     lim_rel,
                 );
                 nan_detected |= nm;
+                max_lim_gr = max_lim_gr.max(lim_gr_m);
                 iem_pk = iem_pk.max(ml.abs().max(mr.abs()));
                 out[base] = ml;
                 if out_channels >= 2 {
@@ -405,8 +450,8 @@ impl RackDspProcessor {
                 .fetch_add(1, Ordering::Relaxed);
         }
 
-        // Optional zero-alloc live capture (`POST /api/capture`) for tone debugging:
-        // records aligned `[raw_di, out_l, out_r]` frames into pre-allocated capacity.
+        // Optional zero-alloc 4-tap live capture (`POST /api/capture`) for tone debugging:
+        // records aligned `[raw_di, pre_cab, post_cab, out_l, out_r]` frames into pre-allocated capacity.
         let rem = shared.capture_remaining.load(Ordering::Acquire);
         if rem > 0 {
             if let Ok(mut buf) = shared.capture_buf.try_lock() {
@@ -416,7 +461,13 @@ impl RackDspProcessor {
                     let ol = out[base];
                     let or_ = if out_channels >= 2 { out[base + 1] } else { ol };
                     if buf.len() < buf.capacity() {
-                        buf.push([mono_in[i], ol, or_]);
+                        buf.push([
+                            self.raw_in_buf[i],
+                            self.pre_cab_buf[i],
+                            self.post_cab_buf[i],
+                            ol,
+                            or_,
+                        ]);
                     }
                 }
                 shared.capture_remaining.store(rem - take, Ordering::Release);
@@ -447,6 +498,20 @@ impl RackDspProcessor {
             .store(foh_pk.max(t.foh_peak.load(Ordering::Relaxed) * 0.85), Ordering::Relaxed);
         t.iem_peak
             .store(iem_pk.max(t.iem_peak.load(Ordering::Relaxed) * 0.85), Ordering::Relaxed);
+        t.pre_cab_peak.store(
+            pre_cab_pk.max(t.pre_cab_peak.load(Ordering::Relaxed) * 0.85),
+            Ordering::Relaxed,
+        );
+        t.post_cab_peak.store(
+            post_cab_pk.max(t.post_cab_peak.load(Ordering::Relaxed) * 0.85),
+            Ordering::Relaxed,
+        );
+        let prev_lim = t.limiter_gr_db.load(Ordering::Relaxed);
+        let next_lim = max_lim_gr.max(prev_lim * 0.90);
+        t.limiter_gr_db.store(
+            if next_lim < 0.02 { 0.0 } else { next_lim },
+            Ordering::Relaxed,
+        );
         t.gate_gain.store(last_gate, Ordering::Relaxed);
         t.chug_gr_db.store(max_chug, Ordering::Relaxed);
         t.delay_duck_db.store(max_duck, Ordering::Relaxed);
@@ -1293,10 +1358,10 @@ fn envelope_safety_limit_stereo(
     r: f32,
     env: &mut f32,
     rel_coeff: f32,
-) -> (f32, f32, bool) {
+) -> (f32, f32, f32, bool) {
     if !l.is_finite() || !r.is_finite() {
         *env = 0.0;
-        return (0.0, 0.0, true);
+        return (0.0, 0.0, 0.0, true);
     }
     let pk = l.abs().max(r.abs());
     if pk > *env {
@@ -1307,9 +1372,10 @@ fn envelope_safety_limit_stereo(
     const CEILING: f32 = 0.944; // -0.5 dBFS
     if *env > CEILING {
         let g = CEILING / *env;
-        (l * g, r * g, false)
+        let gr_db = 20.0 * (*env / CEILING).log10();
+        (l * g, r * g, gr_db, false)
     } else {
-        (l, r, false)
+        (l, r, 0.0, false)
     }
 }
 
@@ -1417,7 +1483,7 @@ fn db_to_gain(db: f32) -> f32 {
 
 /// Load a real local guitar DI if available, or synthesize a 2-second 7-string test riff loop,
 /// peak-normalized cleanly to -9.0 dBFS (dead-center in the -12..-6 dBFS calibration sweet spot).
-fn build_demo_riff(sr: f32) -> Vec<f32> {
+pub(crate) fn build_demo_riff(sr: f32) -> Vec<f32> {
     let mut buf: Option<Vec<f32>> = None;
     let candidate = Path::new("/Users/jakobo/guit sample/131 Record-1.wav");
     if candidate.exists() {
@@ -1591,5 +1657,48 @@ mod tests {
         // Output bus is dead silent after 10 ms mute ramp
         let max_out = out.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
         assert!(max_out < 1e-4, "expected silent output while tuning, got {max_out}");
+    }
+
+    #[test]
+    fn four_tap_capture_and_reamp_loop_and_limiter_gr_work() {
+        let (shared, _rx, _rec) = RackShared::new();
+        let sr = 48_000.0_f32;
+        let ir = shared.build_initial_ir(sr as f64);
+        let mut dsp = RackDspProcessor::new(sr, &ir);
+        let mut params = RackParams::default();
+        params.gate_thresh_db = -80.0;
+        params.output_db = 9.0; // Push into -0.5 dBFS limiter to verify limiter_gr_db telemetry
+
+        let di: Vec<f32> = (0..1024)
+            .map(|i| 0.35 * (2.0 * PI * 110.0 * i as f32 / sr).sin())
+            .collect();
+        if let Ok(mut b) = shared.capture_buf.lock() {
+            b.clear();
+            b.reserve_exact(1024);
+        }
+        shared.capture_remaining.store(1024, Ordering::Release);
+
+        let mut out = vec![0.0_f32; 1024 * 4];
+        dsp.process_block(&di, &mut out, 4, &params, &shared);
+
+        let captured = shared.capture_buf.lock().unwrap().clone();
+        assert_eq!(captured.len(), 1024);
+        // Every tap (raw DI, pre-cab, post-cab, stereo out) must contain non-zero finite audio
+        for tap in 0..5 {
+            let pk = captured.iter().map(|f| f[tap].abs()).fold(0.0_f32, f32::max);
+            assert!(pk > 1e-3 && pk.is_finite(), "tap {tap} peak invalid: {pk}");
+        }
+        assert!(shared.telemetry.limiter_gr_db.load(Ordering::Relaxed) > 0.1);
+
+        // Now load captured DI into `shared.captured_di` and verify `reamp_captured_di` loops it
+        // even when hardware input `mono_in` is complete silence!
+        *shared.captured_di.write().unwrap() = Arc::new(di);
+        params.reamp_captured_di = true;
+        params.output_db = 0.0;
+        let silence = vec![0.0_f32; 512];
+        let mut out_reamp = vec![0.0_f32; 512 * 4];
+        dsp.process_block(&silence, &mut out_reamp, 4, &params, &shared);
+        let pk_reamp = out_reamp.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(pk_reamp > 0.05, "reamp_captured_di should drive amp from captured_di, got {pk_reamp}");
     }
 }

@@ -40,8 +40,9 @@ pub struct RackParams {
     pub tuner_enabled: bool,
     pub tuner_mute: bool,
 
-    // Built-in test riff generator for phone testing without a guitar plugged in
+    // Built-in test riff generator / captured-DI hands-free re-amp looper
     pub demo_loop: bool,
+    pub reamp_captured_di: bool,
 }
 
 impl Default for RackParams {
@@ -60,6 +61,7 @@ impl Default for RackParams {
             tuner_enabled: false,
             tuner_mute: true,
             demo_loop: false,
+            reamp_captured_di: false,
         }
     }
 }
@@ -130,6 +132,10 @@ pub struct RackTelemetry {
     pub tuner_freq_hz: AtomicF32,
     pub tuner_midi: AtomicI32,
     pub tuner_cents: AtomicF32,
+    // Output safety limiter gain reduction (dB, >= 0) & pre/post-cab peak diagnostics
+    pub limiter_gr_db: AtomicF32,
+    pub pre_cab_peak: AtomicF32,
+    pub post_cab_peak: AtomicF32,
 }
 
 impl Default for RackTelemetry {
@@ -156,6 +162,9 @@ impl Default for RackTelemetry {
             tuner_freq_hz: AtomicF32::new(0.0),
             tuner_midi: AtomicI32::new(-1),
             tuner_cents: AtomicF32::new(0.0),
+            limiter_gr_db: AtomicF32::new(0.0),
+            pre_cab_peak: AtomicF32::new(0.0),
+            post_cab_peak: AtomicF32::new(0.0),
         }
     }
 }
@@ -185,6 +194,10 @@ pub struct TelemetrySnapshot {
     pub tuner_freq_hz: f32,
     pub tuner_midi: i32,
     pub tuner_cents: f32,
+    pub limiter_gr_db: f32,
+    pub pre_cab_peak: f32,
+    pub post_cab_peak: f32,
+    pub has_captured_di: bool,
 }
 
 /// Broadcast messages pushed to all connected Android PWA clients over WebSocket.
@@ -218,9 +231,12 @@ pub struct RackShared {
     pub last_state_path: PathBuf,
     pub ir_tx: Mutex<rtrb::Producer<Vec<f32>>>,
     pub ir_recycle_rx: Mutex<rtrb::Consumer<Vec<f32>>>,
-    // Lock-free triggered live capture buffer `[raw_di, out_l, out_r]` for tone debugging
+    // Lock-free 4-tap live capture buffer `[raw_di, pre_cab, post_cab, out_l, out_r]`
     pub capture_remaining: AtomicUsize,
-    pub capture_buf: Mutex<Vec<[f32; 3]>>,
+    pub capture_buf: Mutex<Vec<[f32; 5]>>,
+    // Last captured raw DI buffer for hands-free live re-amp looping (`Arc` swap, non-blocking read)
+    pub captured_di: RwLock<Arc<Vec<f32>>>,
+    pub last_capture_report: RwLock<Option<serde_json::Value>>,
     pub ws_tx: broadcast::Sender<String>,
 }
 
@@ -251,6 +267,7 @@ impl RackShared {
         let setlist = load_setlist_disk(&setlist_path);
         let mut initial_params = load_last_state_disk(&last_state_path);
         initial_params.demo_loop = false; // Never auto-blare demo loop on boot
+        initial_params.reamp_captured_di = false;
         initial_params.tuner_enabled = false; // Never boot muted in tuner mode
 
         let shared = Arc::new(Self {
@@ -269,6 +286,8 @@ impl RackShared {
             ir_recycle_rx: Mutex::new(ir_recycle_rx),
             capture_remaining: AtomicUsize::new(0),
             capture_buf: Mutex::new(Vec::new()),
+            captured_di: RwLock::new(Arc::new(Vec::new())),
+            last_capture_report: RwLock::new(None),
             ws_tx,
         });
         (shared, ir_rx, ir_recycle_tx)
@@ -430,6 +449,14 @@ impl RackShared {
             tuner_freq_hz: self.telemetry.tuner_freq_hz.load(Ordering::Relaxed),
             tuner_midi: self.telemetry.tuner_midi.load(Ordering::Relaxed),
             tuner_cents: self.telemetry.tuner_cents.load(Ordering::Relaxed),
+            limiter_gr_db: self.telemetry.limiter_gr_db.load(Ordering::Relaxed),
+            pre_cab_peak: self.telemetry.pre_cab_peak.load(Ordering::Relaxed),
+            post_cab_peak: self.telemetry.post_cab_peak.load(Ordering::Relaxed),
+            has_captured_di: self
+                .captured_di
+                .read()
+                .map(|b| !b.is_empty())
+                .unwrap_or(false),
         }
     }
 
@@ -549,6 +576,7 @@ impl RackShared {
             target.tuner_enabled = false;
             target.tuner_mute = p.tuner_mute;
             target.demo_loop = p.demo_loop;
+            target.reamp_captured_di = p.reamp_captured_di;
 
             // Lock song-wide globals (keeping tapped live BPM when staying in the same song)
             target.bpm = if keep_live_bpm { live_bpm } else { song_bpm };

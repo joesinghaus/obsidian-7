@@ -821,6 +821,30 @@
 
       <div class="card">
         <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:#38bdf8"></span>Tone Lab &amp; Diagnostics (4-Tap)</div>
+          <div class="pill-row">
+            <button class="pill fx-on" id="btn-capture" onclick="run4TapCapture(10)">CAPTURE 10s</button>
+            <button class="pill" id="btn-reamp" onclick="toggleReampDi()">LOOP MY DI</button>
+          </div>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;font-family:ui-monospace,monospace;font-size:11.5px;color:var(--muted);margin-bottom:6px;">
+          <span>LIM GR: <strong id="diag-lim-gr" style="color:var(--ok);">0.0 dB</strong></span>
+          <span>Pre-Cab: <strong id="diag-pre-cab" style="color:var(--text);">-- dB</strong></span>
+          <span>Post-Cab: <strong id="diag-post-cab" style="color:var(--text);">-- dB</strong></span>
+        </div>
+        <div id="tone-lab-report" style="display:none;background:#0b0d12;border:1px solid #262c3a;border-radius:10px;padding:10px;font-family:ui-monospace,monospace;font-size:11px;line-height:1.55;color:#cbd5e1;">
+          <div id="tl-stages"></div>
+          <div id="tl-bands" style="display:grid;grid-template-columns:repeat(8,1fr);gap:4px;margin:8px 0 4px;align-items:end;height:48px;"></div>
+          <div id="tl-band-lbls" style="display:grid;grid-template-columns:repeat(8,1fr);gap:4px;font-size:9px;color:#64748b;text-align:center;">
+            <span>60</span><span>120</span><span>250</span><span>500</span><span>1.2k</span><span>2.8k</span><span>6k</span><span>12k</span>
+          </div>
+          <div id="tl-hints" style="margin-top:6px;color:#fbbf24;"></div>
+          <div id="tl-path" style="margin-top:4px;color:#64748b;font-size:10px;word-break:break-all;"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
           <div class="card-title"><span class="card-pip" style="background:var(--fx)"></span>Hardware &amp; Test Riff</div>
           <button class="pill" id="btn-demo" onclick="toggleBool('demo_loop')">DEMO RIFF</button>
         </div>
@@ -1064,6 +1088,12 @@
       btnDemo.textContent = p.demo_loop ? 'DEMO ON' : 'DEMO RIFF';
       btnDemo.className = 'pill ' + (p.demo_loop ? 'ok-on' : '');
 
+      const btnReamp = document.getElementById('btn-reamp');
+      if (btnReamp) {
+        btnReamp.textContent = p.reamp_captured_di ? 'LOOPING DI' : 'LOOP MY DI';
+        btnReamp.className = 'pill ' + (p.reamp_captured_di ? 'ok-on' : '');
+      }
+
       // Chromatic Tuner drawer & buttons
       const tOn = !!p.tuner_enabled;
       const tMute = p.tuner_mute !== false;
@@ -1173,6 +1203,23 @@
       document.getElementById('chug-gr-bar').style.width = Math.min(100, (t.chug_gr_db / 8.5) * 100) + '%';
       document.getElementById('hw-audio').textContent = t.audio_device || '--';
       document.getElementById('hw-midi').textContent = t.midi_device || '--';
+
+      // Live Tone Lab limiter GR & pre/post-cab stage meters
+      const limEl = document.getElementById('diag-lim-gr');
+      if (limEl) {
+        const lgr = t.limiter_gr_db || 0;
+        limEl.textContent = lgr > 0.05 ? `-${lgr.toFixed(1)} dB` : '0.0 dB';
+        limEl.style.color = lgr > 3.0 ? '#ef4444' : (lgr > 0.5 ? '#fbbf24' : '#4cd982');
+      }
+      const fmtPk = (lin) => lin > 1e-4 ? `${(20 * Math.log10(lin)).toFixed(1)} dB` : '-- dB';
+      const preEl = document.getElementById('diag-pre-cab');
+      if (preEl) preEl.textContent = fmtPk(t.pre_cab_peak || 0);
+      const postEl = document.getElementById('diag-post-cab');
+      if (postEl) postEl.textContent = fmtPk(t.post_cab_peak || 0);
+      const btnReamp = document.getElementById('btn-reamp');
+      if (btnReamp) {
+        btnReamp.style.opacity = t.has_captured_di ? '1' : '0.45';
+      }
 
       // Pi 5 / Linux stage health badges (temp, undervolt/throttle, xruns, Read-Only SD)
       const roBadge = document.getElementById('badge-ro');
@@ -1608,6 +1655,76 @@
       input.value = '';
     }
 
+    let captureBusy = false;
+    async function run4TapCapture(secs) {
+      if (captureBusy) return;
+      captureBusy = true;
+      const btn = document.getElementById('btn-capture');
+      let rem = secs;
+      if (btn) { btn.disabled = true; btn.textContent = `REC ${rem}s...`; }
+      const cd = setInterval(() => {
+        rem = Math.max(0, rem - 1);
+        if (btn) btn.textContent = rem > 0 ? `REC ${rem}s...` : 'ANALYZING...';
+      }, 1000);
+      try {
+        const res = await fetch(`/api/capture?secs=${secs}`, { method: 'POST' });
+        const rep = await res.json();
+        if (rep.ok) {
+          renderToneLabReport(rep);
+        } else {
+          showToast('Capture error: ' + (rep.error || 'unknown'));
+        }
+      } catch (e) {
+        showToast('Capture request failed');
+      } finally {
+        clearInterval(cd);
+        captureBusy = false;
+        if (btn) { btn.disabled = false; btn.textContent = `CAPTURE ${secs}s`; }
+      }
+    }
+
+    async function toggleReampDi() {
+      try {
+        const res = await fetch('/api/reamp', { method: 'POST' });
+        const data = await res.json();
+        if (!data.ok) showToast(data.error || 'Capture a DI first');
+      } catch (e) {
+        showToast('Re-amp toggle failed');
+      }
+    }
+
+    function renderToneLabReport(rep) {
+      if (!rep || !rep.stages || !rep.spectra) return;
+      const box = document.getElementById('tone-lab-report');
+      if (!box) return;
+      box.style.display = 'block';
+      const s = rep.stages;
+      const sp = rep.spectra.final_out;
+      document.getElementById('tl-stages').innerHTML =
+        `<strong>${rep.duration_s}s @ ${rep.sample_rate}Hz</strong> • ` +
+        `DI <strong>${s.raw_di.peak_dbfs}</strong> • Pre <strong>${s.pre_cab.peak_dbfs}</strong> • ` +
+        `Post <strong>${s.post_cab.peak_dbfs}</strong> • Out <strong>${s.final_out.peak_dbfs} dBFS</strong> • ` +
+        `Lim <strong>-${rep.peak_limiter_gr_db} dB</strong> • ` +
+        `Glitches <strong style="color:${s.final_out.active_zero_glitches ? '#ef4444' : '#4cd982'}">${s.final_out.active_zero_glitches}</strong>` +
+        `<div style="color:#94a3b8;margin-top:2px;">Centroid ${sp.spectral_centroid_hz} Hz • Fizz ${sp.fizz_ratio_db >= 0 ? '+' : ''}${sp.fizz_ratio_db} dB • Mud ${sp.mud_ratio_db >= 0 ? '+' : ''}${sp.mud_ratio_db} dB</div>`;
+
+      const vals = [
+        sp.sub_60_120_db, sp.chug_120_250_db, sp.low_mid_250_500_db, sp.mid_500_1200_db,
+        sp.upper_mid_1200_2800_db, sp.pres_2800_6000_db, sp.fizz_6000_12000_db, sp.air_12000_20000_db
+      ];
+      const bandsEl = document.getElementById('tl-bands');
+      bandsEl.innerHTML = vals.map((db, idx) => {
+        const pct = Math.max(6, Math.min(100, ((db + 42) / 42) * 100));
+        const col = idx === 6 && sp.fizz_ratio_db > -13 ? '#f59e0b'
+                  : idx === 1 && sp.mud_ratio_db > 9 ? '#fb7185'
+                  : idx >= 6 ? '#60a5fa' : '#4cd982';
+        return `<div title="${db} dB" style="height:${pct}%;background:${col};border-radius:3px 3px 0 0;opacity:0.9;"></div>`;
+      }).join('');
+
+      document.getElementById('tl-hints').textContent = (rep.hints || []).join(' • ');
+      document.getElementById('tl-path').textContent = rep.files ? `Latest: ${rep.files.latest_dir}` : '';
+    }
+
     let toastTimer = null;
     function showToast(msg) {
       const t = document.getElementById('toast');
@@ -1618,6 +1735,10 @@
     }
 
     connectWs();
+    // Restore latest Tone Lab capture summary if one already exists in memory
+    fetch('/api/diagnostics').then(r => r.json()).then(d => {
+      if (d && d.last_capture) renderToneLabReport(d.last_capture);
+    }).catch(() => {});
   </script>
 </body>
 </html>

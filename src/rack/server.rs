@@ -2,17 +2,21 @@
 //! and handling real-time parameter updates, presets, and `.wav` cab IR uploads.
 
 use crate::dsp::cab::BuiltinCab;
+use crate::rack::diagnostics::{
+    OfflineRenderRequest, lin_to_dbfs, render_offline_reamp, write_and_analyze_4tap,
+};
 use crate::rack::setlist::SetlistState;
 use crate::rack::state::{RackParams, RackShared, ServerEvent};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Multipart, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use serde::Deserialize;
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const INDEX_HTML: &str = include_str!("pwa/index.html");
 
@@ -110,6 +114,10 @@ pub fn build_router(shared: Arc<RackShared>) -> Router {
         .route("/sw.js", get(serve_sw))
         .route("/icon.svg", get(serve_icon))
         .route("/api/state", get(api_get_state))
+        .route("/api/diagnostics", get(api_diagnostics))
+        .route("/api/patch", post(api_patch_params))
+        .route("/api/reamp", post(api_toggle_reamp))
+        .route("/api/render", post(api_offline_render))
         .route("/api/preset/export", get(api_export_preset))
         .route("/api/preset/import", post(api_import_preset))
         .route("/api/setlist/export", get(api_export_setlist))
@@ -390,15 +398,188 @@ async fn api_upload_ir(
     )
 }
 
-async fn api_capture_audio(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
+#[derive(Debug, Deserialize, Default)]
+struct CaptureQuery {
+    secs: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ReampToggleReq {
+    enabled: Option<bool>,
+}
+
+/// Live diagnostics snapshot designed for both the PWA UI and AI/script tone-debugging sessions.
+async fn api_diagnostics(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
+    let snap = shared.telemetry_snapshot();
+    let params = shared.params.read().map(|p| p.clone()).unwrap_or_default();
+    let di_frames = shared.captured_di.read().map(|b| b.len()).unwrap_or(0);
+    let di_secs = (di_frames as f32 / snap.sample_rate.max(1) as f32 * 10.0).round() / 10.0;
+    let last_capture = shared
+        .last_capture_report
+        .read()
+        .ok()
+        .and_then(|g| g.clone());
+
+    let r1 = |v: f32| (v * 10.0).round() / 10.0;
+
+    Json(serde_json::json!({
+        "ok": true,
+        "audio_device": snap.audio_device,
+        "midi_device": snap.midi_device,
+        "sample_rate": snap.sample_rate,
+        "output_channels": snap.output_channels,
+        "health": {
+            "cpu_pct": r1(snap.cpu_pct),
+            "xrun_count": snap.xrun_count,
+            "nan_recoveries": snap.nan_recoveries,
+            "cpu_temp_c": snap.cpu_temp_c,
+            "throttled_or_undervolt": snap.throttled_or_undervolt,
+            "readonly_fs": snap.readonly_fs,
+        },
+        "meters": {
+            "in_peak_dbfs": r1(lin_to_dbfs(snap.in_peak)),
+            "in_peak_hold_dbfs": r1(lin_to_dbfs(snap.in_peak_hold)),
+            "pre_cab_peak_dbfs": r1(lin_to_dbfs(snap.pre_cab_peak)),
+            "post_cab_peak_dbfs": r1(lin_to_dbfs(snap.post_cab_peak)),
+            "foh_peak_dbfs": r1(lin_to_dbfs(snap.foh_peak)),
+            "iem_peak_dbfs": r1(lin_to_dbfs(snap.iem_peak)),
+            "limiter_gr_db": r1(snap.limiter_gr_db),
+            "chug_gr_db": r1(snap.chug_gr_db),
+            "delay_duck_db": r1(snap.delay_duck_db),
+            "gate_open": snap.gate_open,
+        },
+        "reamp": {
+            "has_captured_di": snap.has_captured_di,
+            "captured_di_secs": di_secs,
+            "reamp_captured_di": params.reamp_captured_di,
+            "demo_loop": params.demo_loop,
+        },
+        "params": params,
+        "last_capture": last_capture,
+        "endpoints": {
+            "diagnostics": "GET /api/diagnostics",
+            "patch_live": "POST /api/patch (partial RackParams JSON, optional channel_with_defaults / factory_preset)",
+            "capture_4tap": "POST /api/capture?secs=10 (2..20s aligned raw_di/pre_cab/post_cab/final_out WAVs + 8-band spectra)",
+            "offline_render": "POST /api/render ({source, label, patch, channel_with_defaults, factory_preset} -> instant offline re-amp + spectral diff)",
+            "reamp_toggle": "POST /api/reamp ({enabled?: bool} -> loop last captured DI live through amp)",
+        }
+    }))
+}
+
+/// Apply a partial JSON parameter patch live over HTTP (broadcasts to all connected PWAs).
+/// Also supports convenience fields `channel_with_defaults` and `factory_preset`.
+async fn api_patch_params(
+    State(shared): State<Arc<RackShared>>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    match apply_params_patch(&shared, &body) {
+        Ok(updated) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "params": updated })),
+        ),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        ),
+    }
+}
+
+/// Toggle or set hands-free live re-amping of the last captured DI (`reamp_captured_di`).
+async fn api_toggle_reamp(
+    State(shared): State<Arc<RackShared>>,
+    body: Option<Json<ReampToggleReq>>,
+) -> impl IntoResponse {
+    let di_frames = shared.captured_di.read().map(|b| b.len()).unwrap_or(0);
+    let desired = body.and_then(|Json(r)| r.enabled);
+    let current = shared
+        .params
+        .read()
+        .map(|p| p.reamp_captured_di)
+        .unwrap_or(false);
+    let next = desired.unwrap_or(!current);
+
+    if next && di_frames == 0 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "No captured DI in memory yet — run Capture first (POST /api/capture)."
+            })),
+        );
+    }
+
+    if let Ok(mut p) = shared.params.write() {
+        p.reamp_captured_di = next;
+        if next {
+            p.demo_loop = false;
+        }
+    }
+    shared.broadcast_state();
+    shared.broadcast_notice(
+        "ok",
+        if next {
+            "Re-Amp Loop ON (playing captured DI live)"
+        } else {
+            "Re-Amp Loop OFF (live guitar input active)"
+        },
+    );
+
+    let sr = shared
+        .telemetry
+        .sample_rate
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .max(1.0);
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "reamp_captured_di": next,
+            "captured_di_secs": (di_frames as f32 / sr * 10.0).round() / 10.0,
+        })),
+    )
+}
+
+/// Instant offline re-amp renderer: test candidate settings on captured DI / WAV / demo riff
+/// without touching live audio, returning 4-tap WAV paths + full 8-band spectral analysis.
+async fn api_offline_render(
+    State(shared): State<Arc<RackShared>>,
+    body: Option<Json<OfflineRenderRequest>>,
+) -> impl IntoResponse {
+    let req = body.map(|Json(r)| r).unwrap_or_default();
+    let shared_bg = shared.clone();
+    let res = tokio::task::spawn_blocking(move || render_offline_reamp(&shared_bg, &req)).await;
+    match res {
+        Ok(Ok(report)) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(report).unwrap_or_else(|_| serde_json::json!({"ok": true}))),
+        ),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": format!("Render task failed: {e}") })),
+        ),
+    }
+}
+
+/// Synchronized 4-tap live capture (`POST /api/capture?secs=10`, clamped 2..=20s):
+/// writes `01_raw_di.wav`, `02_pre_cab.wav`, `03_post_cab.wav`, `04_final_out.wav` + `snapshot.json`
+/// with per-stage metrics & 8-band Welch PSD spectra, and caches `01_raw_di` for instant `LOOP MY DI`.
+async fn api_capture_audio(
+    State(shared): State<Arc<RackShared>>,
+    Query(q): Query<CaptureQuery>,
+) -> impl IntoResponse {
     use std::sync::atomic::Ordering;
+    let secs = q.secs.unwrap_or(10).clamp(2, 20) as usize;
     let sr = shared
         .telemetry
         .sample_rate
         .load(Ordering::Relaxed)
         .max(8000.0)
         .round() as u32;
-    let target_frames = (sr as usize) * 10; // 10 seconds lossless capture
+    let target_frames = (sr as usize) * secs;
 
     if let Ok(mut buf) = shared.capture_buf.lock() {
         buf.clear();
@@ -408,66 +589,97 @@ async fn api_capture_audio(State(shared): State<Arc<RackShared>>) -> impl IntoRe
         .capture_remaining
         .store(target_frames, Ordering::Release);
 
-    // Wait up to 13 seconds for audio thread to fill the capture buffer
-    for _ in 0..260 {
+    // Wait up to secs + 3s for audio thread to fill the capture buffer while sampling peak GRs
+    let max_polls = (secs + 3) * 40;
+    let mut peak_lim_gr = 0.0_f32;
+    let mut peak_chug_gr = 0.0_f32;
+    for _ in 0..max_polls {
+        peak_lim_gr = peak_lim_gr.max(shared.telemetry.limiter_gr_db.load(Ordering::Relaxed));
+        peak_chug_gr = peak_chug_gr.max(shared.telemetry.chug_gr_db.load(Ordering::Relaxed));
         if shared.capture_remaining.load(Ordering::Acquire) == 0 {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
     shared.capture_remaining.store(0, Ordering::Release);
 
-    let frames: Vec<[f32; 3]> = shared
+    let frames: Vec<[f32; 5]> = shared
         .capture_buf
         .lock()
         .map(|mut b| std::mem::take(&mut *b))
         .unwrap_or_default();
 
-    let di_path = "/tmp/obsidian_capture_di.wav";
-    let out_path = "/tmp/obsidian_capture_out.wav";
-    let scale = 8_388_607.0_f32;
+    if frames.is_empty() {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": "Audio engine produced 0 capture frames" })),
+        );
+    }
 
-    let di_spec = hound::WavSpec {
-        channels: 1,
-        sample_rate: sr,
-        bits_per_sample: 24,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let out_spec = hound::WavSpec {
-        channels: 2,
-        sample_rate: sr,
-        bits_per_sample: 24,
-        sample_format: hound::SampleFormat::Int,
-    };
+    // Store raw DI in memory immediately so `LOOP MY DI` / `POST /api/render` can re-amp it right away
+    let raw_di_vec: Vec<f32> = frames.iter().map(|f| f[0]).collect();
+    if let Ok(mut di_slot) = shared.captured_di.write() {
+        *di_slot = Arc::new(raw_di_vec);
+    }
 
-    let write_res = (|| -> Result<(), String> {
-        let mut w_di = hound::WavWriter::create(di_path, di_spec).map_err(|e| e.to_string())?;
-        let mut w_out = hound::WavWriter::create(out_path, out_spec).map_err(|e| e.to_string())?;
-        for &[di, ol, or_] in &frames {
-            w_di.write_sample((di.clamp(-1.0, 1.0) * scale).round() as i32)
-                .map_err(|e| e.to_string())?;
-            w_out
-                .write_sample((ol.clamp(-1.0, 1.0) * scale).round() as i32)
-                .map_err(|e| e.to_string())?;
-            w_out
-                .write_sample((or_.clamp(-1.0, 1.0) * scale).round() as i32)
-                .map_err(|e| e.to_string())?;
+    let params_snap = shared.params.read().map(|p| p.clone()).unwrap_or_default();
+    let telem_snap = shared.telemetry_snapshot();
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let save_dir = shared
+        .config_dir
+        .join("captures")
+        .join(format!("cap_{ts}"));
+    let latest_dir = PathBuf::from("/tmp/obsidian_capture_latest");
+
+    let analysis = tokio::task::spawn_blocking(move || {
+        let rep = write_and_analyze_4tap(
+            "live_4tap_capture",
+            &frames,
+            sr,
+            &save_dir,
+            &latest_dir,
+            &params_snap,
+            Some(telem_snap),
+            peak_lim_gr,
+            peak_chug_gr,
+        )?;
+        // Also update convenience flat aliases in /tmp
+        let _ = std::fs::copy(&rep.files.raw_di_wav, "/tmp/obsidian_capture_di.wav");
+        let _ = std::fs::copy(&rep.files.final_out_wav, "/tmp/obsidian_capture_out.wav");
+        Ok::<_, String>(rep)
+    })
+    .await;
+
+    match analysis {
+        Ok(Ok(report)) => {
+            let val = serde_json::to_value(&report).unwrap_or_else(|_| serde_json::json!({ "ok": true }));
+            if let Ok(mut last) = shared.last_capture_report.write() {
+                *last = Some(val.clone());
+            }
+            shared.broadcast_notice(
+                "ok",
+                format!(
+                    "Captured {:.0}s • DI {:.1} dB • Out {:.1} dB • Lim -{:.1} dB • {} glitches",
+                    report.duration_s,
+                    report.stages.raw_di.peak_dbfs,
+                    report.stages.final_out.peak_dbfs,
+                    report.peak_limiter_gr_db,
+                    report.stages.final_out.active_zero_glitches,
+                ),
+            );
+            (StatusCode::OK, Json(val))
         }
-        w_di.finalize().map_err(|e| e.to_string())?;
-        w_out.finalize().map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-
-    match write_res {
-        Ok(()) => Json(serde_json::json!({
-            "ok": true,
-            "sample_rate": sr,
-            "frames": frames.len(),
-            "duration_s": frames.len() as f32 / sr as f32,
-            "di_wav": di_path,
-            "out_wav": out_path,
-        })),
-        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": format!("Capture analysis failed: {e}") })),
+        ),
     }
 }
 
@@ -603,26 +815,93 @@ async fn handle_ws(mut socket: WebSocket, shared: Arc<RackShared>) {
     }
 }
 
+/// Shared partial-patch applier used by both WebSocket `ClientCommand::Patch` and HTTP `POST /api/patch`.
+/// Automatically hot-swaps built-in cab IRs if `builtin_cab` changed, keeps `demo_loop` and
+/// `reamp_captured_di` mutually exclusive, and supports `channel_with_defaults` / `factory_preset`.
+fn apply_params_patch(
+    shared: &RackShared,
+    values: &serde_json::Value,
+) -> Result<RackParams, String> {
+    let src = values
+        .as_object()
+        .ok_or_else(|| "Patch payload must be a JSON object".to_string())?;
+
+    if let Some(fid) = src.get("factory_preset").and_then(|v| v.as_str()) {
+        shared.load_factory_preset(fid)?;
+    }
+    if let Some(ch) = src.get("channel_with_defaults").and_then(|v| v.as_str()) {
+        let cab_swap = shared
+            .params
+            .write()
+            .ok()
+            .and_then(|mut p| p.apply_channel_defaults(ch));
+        if let Some(cab) = cab_swap {
+            shared.load_builtin_cab(cab);
+        }
+    }
+
+    let has_di = shared
+        .captured_di
+        .read()
+        .map(|b| !b.is_empty())
+        .unwrap_or(false);
+
+    let mut cab_to_load: Option<BuiltinCab> = None;
+    let updated = {
+        let mut guard = shared
+            .params
+            .write()
+            .map_err(|_| "Params lock poisoned".to_string())?;
+        let prev_cab = guard.builtin_cab.clone();
+        let mut current_val =
+            serde_json::to_value(&*guard).map_err(|e| format!("Serialize error: {e}"))?;
+        if let Some(dst) = current_val.as_object_mut() {
+            for (k, v) in src {
+                if k == "channel_with_defaults" || k == "factory_preset" {
+                    continue;
+                }
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        let mut next: RackParams =
+            serde_json::from_value(current_val).map_err(|e| format!("Invalid patch field: {e}"))?;
+
+        // Keep `demo_loop` and `reamp_captured_di` mutually exclusive
+        if src.get("reamp_captured_di").and_then(|v| v.as_bool()) == Some(true) {
+            if !has_di {
+                return Err("No captured DI in memory yet — run Capture first.".to_string());
+            }
+            next.demo_loop = false;
+        } else if src.get("demo_loop").and_then(|v| v.as_bool()) == Some(true) {
+            next.reamp_captured_di = false;
+        }
+
+        if next.builtin_cab != prev_cab {
+            let builtin = next.builtin_cab_enum();
+            next.active_ir_name = builtin.name().to_string();
+            next.custom_ir_path = None;
+            cab_to_load = Some(builtin);
+        }
+
+        next.clamp_all();
+        *guard = next.clone();
+        next
+    };
+
+    if let Some(cab) = cab_to_load {
+        shared.load_builtin_cab(cab);
+    }
+    shared.save_last_state();
+    shared.broadcast_state();
+    Ok(updated)
+}
+
 fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
     match cmd {
         ClientCommand::Patch { values } => {
-            if let Ok(mut guard) = shared.params.write() {
-                if let Ok(mut current_val) = serde_json::to_value(&*guard) {
-                    if let (Some(dst), Some(src)) =
-                        (current_val.as_object_mut(), values.as_object())
-                    {
-                        for (k, v) in src {
-                            dst.insert(k.clone(), v.clone());
-                        }
-                    }
-                    if let Ok(mut updated) = serde_json::from_value::<RackParams>(current_val) {
-                        updated.clamp_all();
-                        *guard = updated;
-                    }
-                }
+            if let Err(err) = apply_params_patch(shared, &values) {
+                shared.broadcast_notice("err", err);
             }
-            shared.save_last_state();
-            shared.broadcast_state();
         }
         ClientCommand::SelectChannel { channel } => {
             let cab_swap = shared
