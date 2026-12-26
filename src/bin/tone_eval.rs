@@ -819,16 +819,26 @@ fn main() {
     let run_dir = out_root.join(&run_name);
     std::fs::create_dir_all(&run_dir).expect("failed creating run_dir");
 
-    // Canonical evaluation matrix across all 5 real Scarlett Golden DIs
+    let clean_di = if di_dir.join("06_clean_arpeggios.wav").exists() {
+        "06_clean_arpeggios.wav"
+    } else {
+        "05_dynamics_rolloff.wav"
+    };
+
+    // Canonical evaluation matrix across all real Scarlett Golden DIs
     let matrix: Vec<(&str, &str, Option<&str>, Option<&str>)> =
         if only_preset.is_some() || only_channel.is_some() {
-            vec![
+            let mut m = vec![
                 ("01_chug", "01_chug_low_b.wav", only_preset.as_deref(), only_channel.as_deref()),
                 ("02_fast_riff", "02_fast_riff_single_note.wav", only_preset.as_deref(), only_channel.as_deref()),
                 ("03_dense_chords", "03_dense_chords.wav", only_preset.as_deref(), only_channel.as_deref()),
                 ("04_lead_sustain", "04_lead_sustain_bends.wav", only_preset.as_deref(), only_channel.as_deref()),
                 ("05_dynamics", "05_dynamics_rolloff.wav", only_preset.as_deref(), only_channel.as_deref()),
-            ]
+            ];
+            if di_dir.join("06_clean_arpeggios.wav").exists() {
+                m.push(("06_clean_arp", "06_clean_arpeggios.wav", only_preset.as_deref(), only_channel.as_deref()));
+            }
+            m
         } else {
             vec![
                 ("rhythm_chug", "01_chug_low_b.wav", None, Some("rhythm")),
@@ -838,6 +848,7 @@ fn main() {
                 ("death_riff", "02_fast_riff_single_note.wav", Some("death_8100"), None),
                 ("lead_sustain", "04_lead_sustain_bends.wav", None, Some("lead")),
                 ("crunch_dyn", "05_dynamics_rolloff.wav", Some("opeth_crunch"), None),
+                ("clean_arp", clean_di, None, Some("clean")),
             ]
         };
 
@@ -1029,6 +1040,15 @@ fn main() {
                 if !(0.5..=3.0).contains(&diff) {
                     gate_failures.push(format!(
                         "lead_sustain: live solo balance {:+.1} dB vs Rhythm (target +0.5..+3.0 dB)",
+                        diff
+                    ));
+                }
+            } else if c.case_id == "clean_arp" {
+                // Fingerpicked/clean arpeggios naturally have higher crest factor and lower RMS
+                // than saturated metal rhythm (-4.5..+1.0 dB vs Rhythm median is musical unity)
+                if !(-4.5..=1.0).contains(&diff) {
+                    gate_failures.push(format!(
+                        "clean_arp: live balance {:+.1} dB vs Rhythm (target -4.5..+1.0 dB)",
                         diff
                     ));
                 }

@@ -1,10 +1,12 @@
 //! Cabinet Impulse Response (IR) Engine.
 //!
 //! - Zero-latency real-time partitioned FFT convolution (`fft-convolver`).
-//! - 3 built-in studio-voiced synthetic cab IRs (no external files required):
-//!   1. **Obsidian 4x12 V30**: Tight modern metal V30 + SM57/MD421 blend
-//!   2. **Shadow 4x12 Dark**: Off-axis smooth cab for singing leads & heavy lows
-//!   3. **Glass 2x12 Open**: Shimmering open-back cab for Nevermore-style cleans
+//! - 5 built-in physically modeled dual-mic / modal cab IRs (no external files required):
+//!   1. **Obsidian 4x12 V30**: Closed-back Baltic birch 4x12 V30 + phase-aligned SM57/MD421 blend
+//!   2. **Shadow 4x12 Dark**: Royer R121 ribbon + off-axis SM57 4x12 for liquid singing leads
+//!   3. **Glass 2x12 Open**: Open-back 2x12 JC-120/Twin + U87/R121 blend for shimmering cleans
+//!   4. **Acoustic Dreadnought**: Physical modal spruce-top + Helmholtz cavity synthesizer
+//!   5. **Greenback 4x12 Vintage**: 1960AX G12M-25 + KM184/M160 blend for woody British crunch
 //! - Custom `.wav` IR loader (`hound`) with sample-rate resampling, RMS
 //!   loudness normalization, and lock-free hot-swapping onto the audio thread.
 
@@ -602,70 +604,155 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
         return ir;
     }
 
-    let len = BUILTIN_IR_LEN;
-    let mut ir = vec![0.0_f32; len];
-    ir[0] = 1.0;
+    // Physical dual-mic + open-baffle rear-wave + modal 12" cone synthesizer for GlassOpen:
+    // Models a studio-mik'd open-back 2x12 Fender Twin / Roland JC-120 combo loaded with
+    // bright 12" Jensen/ceramic clean speakers: phase-aligned Neumann U87 condenser (54%,
+    // glassy bell chime & open body) + Royer R121 ribbon (46%, warm woody 220-400 Hz
+    // open-back bloom), damped 12" cone modes, and airy open-back rear-wave reflections.
+    if cab == BuiltinCab::GlassOpen {
+        let len = BUILTIN_IR_LEN;
 
-    // Subtle 4x12 birch enclosure reflections (gentle amplitudes avoid harsh HF comb spikes)
-    let refl: &[(f64, f32)] = match cab {
-        BuiltinCab::ObsidianV30 | BuiltinCab::ShadowDark | BuiltinCab::GreenbackVintage => {
-            unreachable!()
+        let mut mic87 = vec![0.0_f32; len];
+        let mut mic121 = vec![0.0_f32; len];
+        mic87[0] = 1.0;
+
+        // Tight studio phase alignment (~1.5 cm off-axis path offset)
+        let d121_samples = 0.000045 * sr;
+        let d121_i = d121_samples.floor() as usize;
+        let d121_frac = (d121_samples - d121_i as f64) as f32;
+        if d121_i + 1 < len {
+            mic121[d121_i] = 1.0 - d121_frac;
+            mic121[d121_i + 1] = d121_frac;
         }
-        BuiltinCab::GlassOpen => &[
-            (0.00055, -0.10),
-            (0.00125, 0.09),
-            (0.00220, -0.07),
-            (0.00350, 0.045),
-            (0.00520, -0.025),
-        ],
-        BuiltinCab::AcousticDread => unreachable!(),
-    };
-    for &(delay_sec, amp) in refl {
-        let idx = (delay_sec * sr).round() as usize;
-        if idx > 0 && idx < len {
-            ir[idx] += amp;
+
+        // Open-back 2x12 baffle & dipole rear-wave early reflections (0.55 - 8.5 ms)
+        let cab_refl: &[(f64, f32)] = &[
+            (0.00055, -0.090),
+            (0.00118, 0.075),
+            (0.00195, -0.060),
+            (0.00295, 0.048),
+            (0.00430, -0.036),
+            (0.00610, 0.025),
+            (0.00840, -0.016),
+        ];
+        for &(delay_sec, amp) in cab_refl {
+            let idx = (delay_sec * sr).round() as usize;
+            if idx > 0 && idx < len {
+                mic87[idx] += amp;
+                let idx2 = (idx + d121_i).min(len - 1);
+                mic121[idx2] += amp * 0.85;
+            }
         }
+
+        // Mic 1 (Neumann U87 Condenser): airy open-back 2x12 clarity, sweet 1.25 kHz dip,
+        // glassy Fender Twin / JC-120 3.8-6.2 kHz bell sparkle, smooth speaker air rolloff
+        let mut f87 = vec![
+            TptSvf::new(sr, SvfMode::HighPass, 78.0, 0.78, 0.0),
+            TptSvf::new(sr, SvfMode::Bell, 280.0, 0.85, -1.0),
+            TptSvf::new(sr, SvfMode::Bell, 1280.0, 0.85, -2.8),
+            TptSvf::new(sr, SvfMode::Bell, 3600.0, 0.95, 3.0),
+            TptSvf::new(sr, SvfMode::Bell, 6000.0, 1.15, 2.0),
+            TptSvf::new(sr, SvfMode::LowPass, 7800.0, 0.74, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 9800.0, 0.707, 0.0),
+        ];
+        for s in &mut mic87 {
+            let mut v = *s;
+            for f in &mut f87 {
+                v = f.process(v);
+            }
+            *s = v;
+        }
+
+        // Mic 2 (Royer R121 Ribbon): woody open-baffle 240 Hz warmth & silky midrange body
+        let mut f121 = vec![
+            TptSvf::new(sr, SvfMode::HighPass, 68.0, 0.78, 0.0),
+            TptSvf::new(sr, SvfMode::Bell, 240.0, 0.80, 0.8),
+            TptSvf::new(sr, SvfMode::Bell, 1400.0, 0.85, -3.5),
+            TptSvf::new(sr, SvfMode::LowPass, 5800.0, 0.75, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 7600.0, 0.707, 0.0),
+        ];
+        for s in &mut mic121 {
+            let mut v = *s;
+            for f in &mut f121 {
+                v = f.process(v);
+            }
+            *s = v;
+        }
+
+        let mut ir = vec![0.0_f32; len];
+        for i in 0..len {
+            ir[i] = mic87[i] * 0.62 + mic121[i] * 0.38;
+        }
+
+        // Physical damped 12" Jensen/JC-120 clean paper-cone breakup & baffle modes
+        let cone_modes: &[(f64, f64, f64, f64)] = &[
+            (235.0, 0.0022, 0.0045, 0.4),
+            (410.0, 0.0020, -0.0040, 1.5),
+            (660.0, 0.0018, 0.0055, 2.5),
+            (980.0, 0.0016, -0.0055, 0.9),
+            (1380.0, 0.0015, -0.0065, 2.1),
+            (1860.0, 0.0014, 0.0060, 0.6),
+            (2480.0, 0.0012, 0.0070, 1.8),
+            (3250.0, 0.0010, -0.0055, 2.8),
+            (4250.0, 0.0009, 0.0070, 1.2),
+            (5450.0, 0.0007, 0.0055, 2.3),
+        ];
+        let m_start = (0.00022 * sr).round() as usize;
+        let m_ramp = (0.00045 * sr).max(1.0);
+        for i in m_start..len {
+            let t = (i - m_start) as f64 / sr;
+            let atk = ((i - m_start) as f64 / m_ramp).min(1.0);
+            let mut sum = 0.0_f64;
+            for &(freq, tau, amp, phase) in cone_modes {
+                sum += amp * (-t / tau).exp() * (std::f64::consts::TAU * freq * t + phase).sin();
+            }
+            ir[i] += (sum * atk) as f32;
+        }
+
+        // Airy open-back rear-wave & near-field studio room bloom (2.4 - 22 ms)
+        let mut er = vec![0.0_f32; len];
+        let mut seed: u32 = 0x2C12_8712;
+        let mut next_rand = || -> f32 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((seed >> 8) as f32 / 8_388_608.0) - 1.0
+        };
+        let er_start = (0.0024 * sr).round() as usize;
+        let er_end = ((0.022 * sr).round() as usize).min(len);
+        for i in er_start..er_end {
+            let t = (i - er_start) as f64 / sr;
+            let env = (-t / 0.0068).exp() as f32;
+            er[i] = next_rand() * env * 0.024;
+        }
+        let mut er_hp = TptSvf::new(sr, SvfMode::HighPass, 190.0, 0.707, 0.0);
+        let mut er_lp = TptSvf::new(sr, SvfMode::LowPass, 4800.0, 0.707, 0.0);
+        for i in 0..len {
+            ir[i] += er_lp.process(er_hp.process(er[i]));
+        }
+
+        // Subsonic guard & smooth clean-speaker HF rolloff (> 9.5 kHz)
+        let mut post_cab = vec![
+            TptSvf::new(sr, SvfMode::HighPass, 58.0, 0.75, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 9500.0, 0.707, 0.0),
+        ];
+        for s in &mut ir {
+            let mut v = *s;
+            for f in &mut post_cab {
+                v = f.process(v);
+            }
+            *s = v;
+        }
+
+        let fade = 128.min(len);
+        for i in 0..fade {
+            let t = (fade - 1 - i) as f32 / fade as f32;
+            ir[len - fade + i] *= 0.5 * (1.0 - (std::f32::consts::PI * (1.0 - t)).cos());
+        }
+
+        normalize_ir(&mut ir);
+        return ir;
     }
 
-    // Build speaker + microphone resonant filter chain
-    // Modeled on real oversized Mesa 4x12 Vintage 30 + SM57/MD421 studio captures:
-    // massive tight 105 Hz thump, clean 420 Hz boxiness dip, aggressive 2.1 kHz
-    // V30 roar, deep 4.0 kHz fizz notch, and silky steep speaker rolloff above 4.2 kHz.
-    let mut filters: Vec<TptSvf> = match cab {
-        BuiltinCab::ObsidianV30
-        | BuiltinCab::ShadowDark
-        | BuiltinCab::GreenbackVintage
-        | BuiltinCab::AcousticDread => unreachable!(),
-        BuiltinCab::GlassOpen => vec![
-            // Sparkling open-back 2x12 (JC-120 / Twin style): tight lows, scooped boxiness, chimey highs
-            TptSvf::new(sr, SvfMode::HighPass, 68.0, 0.72, 0.0),
-            TptSvf::new(sr, SvfMode::LowShelf, 130.0, 0.72, 1.5),
-            TptSvf::new(sr, SvfMode::Bell, 360.0, 0.95, -4.5),
-            TptSvf::new(sr, SvfMode::Bell, 850.0, 1.0, -2.0),
-            TptSvf::new(sr, SvfMode::Bell, 2400.0, 1.1, 2.5),
-            TptSvf::new(sr, SvfMode::Bell, 5000.0, 1.4, 2.2),
-            TptSvf::new(sr, SvfMode::LowPass, 7800.0, 0.75, 0.0),
-            TptSvf::new(sr, SvfMode::LowPass, 9200.0, 0.707, 0.0),
-        ],
-    };
-
-    for s in &mut ir {
-        let mut v = *s;
-        for f in &mut filters {
-            v = f.process(v);
-        }
-        *s = v;
-    }
-
-    // Smooth fade-out on the last 128 samples so there is zero truncation click
-    let fade = 128.min(len);
-    for i in 0..fade {
-        let t = (fade - 1 - i) as f32 / fade as f32;
-        ir[len - fade + i] *= 0.5 * (1.0 - (std::f32::consts::PI * (1.0 - t)).cos());
-    }
-
-    normalize_ir(&mut ir);
-    ir
+    unreachable!("All BuiltinCab variants have dedicated physical synthesizers")
 }
 
 /// Normalize an IR by its energy (L2 norm) so swapping cabinets keeps consistent volume

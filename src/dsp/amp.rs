@@ -317,8 +317,8 @@ impl MetalAmp {
             boost_slew: 0.0,
 
             clean_env: 0.0,
-            clean_scoop: TptSvf::new(os_sr, SvfMode::Bell, 360.0, 0.9, -3.0),
-            clean_air: TptSvf::new(os_sr, SvfMode::HighShelf, 5800.0, 0.707, 3.0),
+            clean_scoop: TptSvf::new(os_sr, SvfMode::Bell, 420.0, 0.90, -1.2),
+            clean_air: TptSvf::new(os_sr, SvfMode::HighShelf, 4800.0, 0.707, 1.2),
             ac_dehumbuck: TptSvf::new(os_sr, SvfMode::Bell, 440.0, 0.88, -4.2),
             ac_brilliance: TptSvf::new(os_sr, SvfMode::HighShelf, 4600.0, 0.707, 3.4),
             ac_sparkle: TptSvf::new(os_sr, SvfMode::HighShelf, 9000.0, 0.707, 2.6),
@@ -736,21 +736,25 @@ impl MetalAmp {
 
     #[inline(always)]
     fn process_clean_preamp(&mut self, input: f32, gain: f32) -> f32 {
+        // Studio LA-2A-style optical leveling + warm high-headroom 6L6/Twin preamp:
+        // Uses fast peak tracking (1.8 ms) + musical optical release (145 ms) so delicate
+        // arpeggios stay lush and volume-matched to Rhythm/Crunch live (~-17 dBFS) while
+        // sharp pluck transients and hot humbucker chords stay crystal-clear with zero clip.
         let abs_x = input.abs();
         if abs_x > self.clean_env {
-            self.clean_env = self.clean_att * self.clean_env + (1.0 - self.clean_att) * abs_x;
+            self.clean_env = self.ac_fast_att * self.clean_env + (1.0 - self.ac_fast_att) * abs_x;
         } else {
-            self.clean_env = self.clean_rel * self.clean_env + (1.0 - self.clean_rel) * abs_x;
+            self.clean_env = self.ac_comp_rel * self.clean_env + (1.0 - self.ac_comp_rel) * abs_x;
         }
-        let comp_gain = 1.0 / (1.0 + self.clean_env * 2.4);
+        let comp_gain = 1.0 / (1.0 + self.clean_env * 10.5);
 
-        let drive = 0.65 + gain * 1.65;
-        let mut x = input * comp_gain * 1.45;
-        x = Self::triode_stage(x, drive, 0.03);
+        let drive = 0.50 + gain * 1.05;
+        let mut x = input * comp_gain * 3.35;
+        x = self.adaa_s1.triode(x, drive, 0.020);
         x = self.clean_scoop.process(x);
         x = self.clean_air.process(x);
         x = self.stage4_dc.process(x);
-        x * 0.95
+        x * 1.38
     }
 
     #[inline(always)]
@@ -1054,13 +1058,13 @@ impl MetalAmp {
             let gain_scale = if ctrl.channel == AmpChannel::Acoustic {
                 7.6
             } else {
-                6.4
+                6.2
             };
             let c = pre_out * gain_scale;
             let thresh = if ctrl.channel == AmpChannel::Acoustic {
                 2.8
             } else {
-                2.2
+                2.6
             };
             if c.abs() > thresh {
                 let sgn = c.signum();
