@@ -65,12 +65,22 @@ struct AliasingEval {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct CrunchTouchEval {
+    volume_range_db: f32,
+    breakup_centroid_delta_hz: f32,
+    breakup_harm_delta_db: f32,
+    pass: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Scorecard {
     run_name: String,
     input_db: f32,
     room_thump: bool,
     patch_note: Option<String>,
     aliasing: AliasingEval,
+    #[serde(default)]
+    crunch_touch: Option<CrunchTouchEval>,
     cases: Vec<CaseEval>,
     gates_passed: bool,
     gate_failures: Vec<String>,
@@ -413,6 +423,69 @@ fn measure_dynamics_range_db(out_mono: &[f32], sr: u32) -> f32 {
     r1((p90 - p15).max(0.0))
 }
 
+/// Measure Crunch touch-response by separating quiet active DI passages (bottom 35% active DI RMS)
+/// from loud strum passages (top 25% active DI RMS) and computing the timbral breakup shift
+/// (centroid rise + upper-mid/presence 1.2–6 kHz harmonic density rise relative to 60–500 Hz).
+/// A clean linear amp has ~0 dB timbral shift; a real tube crunch amp shifts harmonically (+2+ dB)
+/// while keeping volume range in a musical 7–12.5 dB window.
+fn measure_crunch_touch(di: &[f32], out_mono: &[f32], sr: u32, vol_range_db: f32) -> CrunchTouchEval {
+    let hop = ((sr as f32 * 0.050) as usize).max(64);
+    let n_hops = di.len().min(out_mono.len()) / hop;
+    let mut active_hops: Vec<(usize, f32)> = Vec::new();
+    for h in 0..n_hops {
+        let mut sq = 0.0_f32;
+        for i in 0..hop {
+            let s = di[h * hop + i];
+            sq += s * s;
+        }
+        let rms = (sq / hop as f32).sqrt();
+        if rms > 0.0025 {
+            active_hops.push((h, rms));
+        }
+    }
+    if active_hops.len() < 12 {
+        return CrunchTouchEval {
+            volume_range_db: vol_range_db,
+            breakup_centroid_delta_hz: 0.0,
+            breakup_harm_delta_db: 0.0,
+            pass: false,
+        };
+    }
+    let mut sorted = active_hops.clone();
+    sorted.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    let q_cut = sorted[(sorted.len() * 35) / 100].1;
+    let l_cut = sorted[(sorted.len() * 75) / 100].1;
+
+    let mut quiet_out = Vec::new();
+    let mut loud_out = Vec::new();
+    for &(h, rms) in &active_hops {
+        if rms <= q_cut {
+            quiet_out.extend_from_slice(&out_mono[h * hop..(h + 1) * hop]);
+        } else if rms >= l_cut {
+            loud_out.extend_from_slice(&out_mono[h * hop..(h + 1) * hop]);
+        }
+    }
+    let q_sp = analyze_spectrum(&quiet_out, sr);
+    let l_sp = analyze_spectrum(&loud_out, sr);
+    let band_ratio = |sp: &SpectralProfile| -> f32 {
+        let hi = 10.0_f32.powf(sp.upper_mid_1200_2800_db / 10.0)
+            + 10.0_f32.powf(sp.pres_2800_6000_db / 10.0);
+        let lo = 10.0_f32.powf(sp.sub_60_120_db / 10.0)
+            + 10.0_f32.powf(sp.chug_120_250_db / 10.0)
+            + 10.0_f32.powf(sp.low_mid_250_500_db / 10.0);
+        10.0 * (hi / lo.max(1e-12)).max(1e-12).log10()
+    };
+    let cent_delta = r1(l_sp.spectral_centroid_hz - q_sp.spectral_centroid_hz);
+    let harm_delta = r1(band_ratio(&l_sp) - band_ratio(&q_sp));
+    let pass = (5.5..=13.0).contains(&vol_range_db) && (harm_delta >= 1.5 || cent_delta >= 80.0);
+    CrunchTouchEval {
+        volume_range_db: vol_range_db,
+        breakup_centroid_delta_hz: cent_delta,
+        breakup_harm_delta_db: harm_delta,
+        pass,
+    }
+}
+
 /// Measure peak-to-mean harshness spikiness (dB) across narrow bins in the 2.5–6.0 kHz ice-pick zone.
 fn measure_harsh_spikiness_db(samples: &[f32], sr: u32) -> f32 {
     const N: usize = 2048;
@@ -709,6 +782,7 @@ fn main() {
 
     let aliasing = run_aliasing_test(48_000, input_db);
     let mut cases = Vec::new();
+    let mut crunch_touch: Option<CrunchTouchEval> = None;
     let mut gate_failures = Vec::new();
     if !aliasing.pass {
         gate_failures.push(format!(
@@ -768,6 +842,28 @@ fn main() {
             gate_failures.push(format!("{case_id}: limiter GR -{:.1} dB (> 1.5 dB)", peak_lim));
         }
 
+        if case_id == "crunch_dyn" {
+            let ct = measure_crunch_touch(&di, &out_mono, sr, dyn_db);
+            if ct.volume_range_db > 13.0 {
+                gate_failures.push(format!(
+                    "crunch_dyn: volume range {:.1} dB (> 13.0 dB — under-compressed volume jump)",
+                    ct.volume_range_db
+                ));
+            } else if ct.volume_range_db < 5.5 {
+                gate_failures.push(format!(
+                    "crunch_dyn: volume range {:.1} dB (< 5.5 dB — over-squashed)",
+                    ct.volume_range_db
+                ));
+            }
+            if ct.breakup_harm_delta_db < 1.5 && ct.breakup_centroid_delta_hz < 80.0 {
+                gate_failures.push(format!(
+                    "crunch_dyn: weak timbral breakup ({:+.1} dB harm, {:+.0} Hz centroid)",
+                    ct.breakup_harm_delta_db, ct.breakup_centroid_delta_hz
+                ));
+            }
+            crunch_touch = Some(ct);
+        }
+
         cases.push(CaseEval {
             case_id: case_id.to_string(),
             di_file: di_name.to_string(),
@@ -798,12 +894,40 @@ fn main() {
         });
     }
 
+    // Live channel unity balance gate: compare all channels against median Rhythm active RMS.
+    let mut rhy_rms: Vec<f32> = cases
+        .iter()
+        .filter(|c| c.case_id.starts_with("rhythm_"))
+        .map(|c| c.active_rms_dbfs)
+        .collect();
+    if !rhy_rms.is_empty() {
+        rhy_rms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let ref_rms = rhy_rms[rhy_rms.len() / 2];
+        for c in &cases {
+            let diff = c.active_rms_dbfs - ref_rms;
+            if c.case_id == "lead_sustain" {
+                if !(0.5..=3.0).contains(&diff) {
+                    gate_failures.push(format!(
+                        "lead_sustain: live solo balance {:+.1} dB vs Rhythm (target +0.5..+3.0 dB)",
+                        diff
+                    ));
+                }
+            } else if diff.abs() > 2.5 {
+                gate_failures.push(format!(
+                    "{}: live unity balance {:+.1} dB vs Rhythm (target +/-2.5 dB)",
+                    c.case_id, diff
+                ));
+            }
+        }
+    }
+
     let card = Scorecard {
         run_name: run_name.clone(),
         input_db,
         room_thump,
         patch_note: patch_str,
         aliasing: aliasing.clone(),
+        crunch_touch: crunch_touch.clone(),
         cases: cases.clone(),
         gates_passed: gate_failures.is_empty(),
         gate_failures: gate_failures.clone(),
@@ -813,7 +937,7 @@ fn main() {
     std::fs::write(&card_path, serde_json::to_string_pretty(&card).unwrap())
         .expect("failed writing scorecard.json");
 
-    println!("==============================================================================================================");
+    println!("=====================================================================================================================");
     println!(
         "  OBSIDIAN-7 TONE EVAL: {}  (in_db={:+.1}, thump={}, gates={})",
         run_name,
@@ -827,17 +951,27 @@ fn main() {
         aliasing.post_cab_alias_floor_db,
         if aliasing.pass { "PASS" } else { "FAIL" }
     );
-    println!("==============================================================================================================");
+    if let Some(ct) = &crunch_touch {
+        println!(
+            "  Crunch Touch-Response: vol_range {:.1} dB (target 5.5..13.0) | breakup {:+.1} dB harm, {:+.0} Hz centroid [{}]",
+            ct.volume_range_db,
+            ct.breakup_harm_delta_db,
+            ct.breakup_centroid_delta_hz,
+            if ct.pass { "PASS" } else { "WARN" }
+        );
+    }
+    println!("=====================================================================================================================");
     println!(
-        "{:<15} {:<8} {:>6} {:>5} {:>6} {:>7} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}",
-        "CASE", "CH", "PEAK", "LIM", "CENTR", "FIZZ", "TAILΔ", "MUD", "T20ms", "SUSTs", "DYNdB", "SPIKE"
+        "{:<15} {:<8} {:>6} {:>6} {:>5} {:>6} {:>7} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}",
+        "CASE", "CH", "RMS", "PEAK", "LIM", "CENTR", "FIZZ", "TAILΔ", "MUD", "T20ms", "SUSTs", "DYNdB", "SPIKE"
     );
-    println!("{}", "-".repeat(110));
+    println!("{}", "-".repeat(117));
     for c in &cases {
         println!(
-            "{:<15} {:<8} {:>6.1} {:>5.1} {:>6.0} {:>+7.1} {:>+6.1} {:>+6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1}",
+            "{:<15} {:<8} {:>6.1} {:>6.1} {:>5.1} {:>6.0} {:>+7.1} {:>+6.1} {:>+6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1}",
             c.case_id,
             c.channel,
+            c.active_rms_dbfs,
             c.raw_peak_dbfs,
             c.peak_lim_gr_db,
             c.centroid_hz,
