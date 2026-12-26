@@ -1,7 +1,7 @@
 //! Plugin parameters, persistent IR state, and lock-free UI/audio telemetry.
 
 use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
-use crate::dsp::cab::BuiltinCab;
+use crate::dsp::cab::{BuiltinCab, IrSwapPacket, align_ir_to_reference};
 use crate::dsp::delay::DelaySubdivision;
 use crate::dsp::harmonizer::{HarmInterval, HarmScale};
 use nice_plug::prelude::*;
@@ -269,6 +269,7 @@ pub struct SharedTelemetry {
     pub host_bpm: AtomicF32,
     /// GUI-only display metadata (never locked on the audio thread).
     pub active_ir_label: Mutex<String>,
+    pub active_ir_b_label: Mutex<String>,
     pub ir_status_msg: Mutex<String>,
 }
 
@@ -305,6 +306,7 @@ impl Default for SharedTelemetry {
             sample_rate: AtomicF32::new(48_000.0),
             host_bpm: AtomicF32::new(120.0),
             active_ir_label: Mutex::new(BuiltinCab::ObsidianV30.name().to_string()),
+            active_ir_b_label: Mutex::new(BuiltinCab::GreenbackVintage.name().to_string()),
             ir_status_msg: Mutex::new("Built-in studio cab active".to_string()),
         }
     }
@@ -316,8 +318,10 @@ impl Default for SharedTelemetry {
 ///   consumed `Vec<f32>` into `from_audio` so deallocation NEVER happens on the
 ///   real-time audio thread.
 pub struct IrSwapGuiHandle {
-    pub to_audio: Mutex<rtrb::Producer<Vec<f32>>>,
-    pub from_audio: Mutex<rtrb::Consumer<Vec<f32>>>,
+    pub to_audio: Mutex<rtrb::Producer<IrSwapPacket>>,
+    pub from_audio: Mutex<rtrb::Consumer<IrSwapPacket>>,
+    pub last_ir_a: Mutex<Vec<f32>>,
+    pub last_ir_b_raw: Mutex<Vec<f32>>,
 }
 
 impl IrSwapGuiHandle {
@@ -327,11 +331,57 @@ impl IrSwapGuiHandle {
         }
     }
 
-    pub fn send_ir(&self, ir: Vec<f32>) {
+    fn push_packet(&self, slot: u8, samples: Vec<f32>) {
         self.drain_recycled();
         if let Ok(mut tx) = self.to_audio.lock() {
-            let _ = tx.push(ir);
+            let _ = tx.push(IrSwapPacket { slot, samples });
         }
+    }
+
+    pub fn send_ir(&self, ir: Vec<f32>, auto_align: bool) {
+        if let Ok(mut a) = self.last_ir_a.lock() {
+            *a = ir.clone();
+        }
+        self.push_packet(0, ir);
+        // Re-align Cab B to the newly loaded Cab A when auto-align is active
+        if auto_align {
+            self.realign_b(true);
+        }
+    }
+
+    pub fn send_ir_b(&self, ir_b_raw: Vec<f32>, auto_align: bool) {
+        if let Ok(mut b) = self.last_ir_b_raw.lock() {
+            *b = ir_b_raw.clone();
+        }
+        let to_send = if auto_align {
+            let ref_a = self.last_ir_a.lock().map(|v| v.clone()).unwrap_or_default();
+            if ref_a.is_empty() {
+                ir_b_raw
+            } else {
+                align_ir_to_reference(&ref_a, &ir_b_raw)
+            }
+        } else {
+            ir_b_raw
+        };
+        self.push_packet(1, to_send);
+    }
+
+    pub fn realign_b(&self, auto_align: bool) {
+        let raw_b = self.last_ir_b_raw.lock().map(|v| v.clone()).unwrap_or_default();
+        if raw_b.is_empty() {
+            return;
+        }
+        let to_send = if auto_align {
+            let ref_a = self.last_ir_a.lock().map(|v| v.clone()).unwrap_or_default();
+            if ref_a.is_empty() {
+                raw_b
+            } else {
+                align_ir_to_reference(&ref_a, &raw_b)
+            }
+        } else {
+            raw_b
+        };
+        self.push_packet(1, to_send);
     }
 }
 
@@ -537,15 +587,34 @@ pub struct ObsidianParams {
     #[id = "cab_preset"]
     pub builtin_cab: EnumParam<CabPresetParam>,
 
+    #[id = "dual_cab_on"]
+    pub dual_cab_enabled: BoolParam,
+
+    #[id = "cab_b_preset"]
+    pub builtin_cab_b: EnumParam<CabPresetParam>,
+
+    #[id = "cab_blend"]
+    pub cab_blend: FloatParam,
+
+    #[id = "cab_spread"]
+    pub cab_spread: FloatParam,
+
+    #[id = "cab_align"]
+    pub cab_auto_align: BoolParam,
+
     #[id = "oversample"]
     pub oversample_4x: BoolParam,
 
     #[id = "output_db"]
     pub output_db: FloatParam,
 
-    /// Persisted path to a user-loaded custom `.wav` cabinet IR.
+    /// Persisted path to a user-loaded custom `.wav` cabinet IR (Cab A).
     #[persist = "custom_ir_path"]
     pub custom_ir_path: Arc<Mutex<Option<String>>>,
+
+    /// Persisted path to a user-loaded custom `.wav` cabinet IR (Cab B).
+    #[persist = "custom_ir_b_path"]
+    pub custom_ir_b_path: Arc<Mutex<Option<String>>>,
 
     /// Editor window sizing/open state (not serialized as a DAW param).
     pub editor_state: Arc<EguiEditorState>,
@@ -973,6 +1042,21 @@ impl Default for ObsidianParams {
 
             cab_enabled: BoolParam::new("Cab Sim", true),
             builtin_cab: EnumParam::new("Built-in Cab", CabPresetParam::ObsidianV30),
+            dual_cab_enabled: BoolParam::new("Dual Cab", false),
+            builtin_cab_b: EnumParam::new("Cab B", CabPresetParam::GreenbackVintage),
+            cab_blend: FloatParam::new("Cab Blend", 0.50, FloatRange::Linear { min: 0.0, max: 1.0 })
+                .with_smoother(SmoothingStyle::Linear(15.0))
+                .with_value_to_string(formatters::v2s_f32_percentage(0))
+                .with_string_to_value(formatters::s2v_f32_percentage()),
+            cab_spread: FloatParam::new(
+                "Cab Spread",
+                0.0,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+            cab_auto_align: BoolParam::new("Cab Phase Align", true),
             oversample_4x: BoolParam::new("4x Oversampling", true),
 
             output_db: FloatParam::new(
@@ -988,6 +1072,7 @@ impl Default for ObsidianParams {
             .with_value_to_string(formatters::v2s_f32_rounded(1)),
 
             custom_ir_path: Arc::new(Mutex::new(None)),
+            custom_ir_b_path: Arc::new(Mutex::new(None)),
             editor_state: EguiEditorState::from_size(
                 nice_plug::editor::dpi::LogicalSize::new(880.0_f32, 648.0_f32),
                 1.0,

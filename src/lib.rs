@@ -23,7 +23,10 @@ pub mod rack;
 #[cfg(feature = "plugin")]
 mod plugin_host {
 use crate::dsp::amp::{AmpChannel, AmpControl, MetalAmp};
-use crate::dsp::cab::{BuiltinCab, CabConvolver, load_wav_ir, synthesize_builtin_ir};
+use crate::dsp::cab::{
+    BuiltinCab, CabConvolver, IrSwapPacket, align_ir_to_reference, load_wav_ir,
+    mix_dual_cab_stereo, synthesize_builtin_ir,
+};
 use crate::dsp::delay::DelaySubdivision;
 use crate::dsp::drop_tune::DropTuner;
 use crate::dsp::fx_chain::{StereoFxChain, StereoFxParams};
@@ -48,8 +51,8 @@ pub struct Obsidian7 {
 
     // Lock-free IR hot-swap queues (GUI -> Audio and Audio -> GUI for zero-RT-dealloc)
     ir_gui_handle: Arc<IrSwapGuiHandle>,
-    ir_rx: rtrb::Consumer<Vec<f32>>,
-    ir_recycle_tx: rtrb::Producer<Vec<f32>>,
+    ir_rx: rtrb::Consumer<IrSwapPacket>,
+    ir_recycle_tx: rtrb::Producer<IrSwapPacket>,
 
     // Dual-channel pre-cab DSP instances (supports mono-to-stereo & stereo tracking)
     gates: [NoiseGate; 2],
@@ -58,6 +61,7 @@ pub struct Obsidian7 {
     amps: [MetalAmp; 2],
     mark_eqs: [MarkGraphicEq; 2],
     cabs: [CabConvolver; 2],
+    cabs_b: [CabConvolver; 2],
     post_eqs: [PostCabPolish; 2],
 
     // Unified Stereo Post-FX Rack (identical to `obsidian-rack`)
@@ -79,6 +83,7 @@ pub struct Obsidian7 {
 
     // Pre-allocated audio-thread work buffers
     block_buf: [Vec<f32>; 2],
+    block_buf_b: [Vec<f32>; 2],
     sample_rate: f32,
     last_cab_preset: BuiltinCab,
     input_hold_samples: u32,
@@ -86,8 +91,8 @@ pub struct Obsidian7 {
 
 impl Default for Obsidian7 {
     fn default() -> Self {
-        let (to_audio, ir_rx) = rtrb::RingBuffer::new(8);
-        let (ir_recycle_tx, from_audio) = rtrb::RingBuffer::new(8);
+        let (to_audio, ir_rx) = rtrb::RingBuffer::new(16);
+        let (ir_recycle_tx, from_audio) = rtrb::RingBuffer::new(16);
 
         let sr = 48_000.0;
         Self {
@@ -97,6 +102,8 @@ impl Default for Obsidian7 {
             ir_gui_handle: Arc::new(IrSwapGuiHandle {
                 to_audio: Mutex::new(to_audio),
                 from_audio: Mutex::new(from_audio),
+                last_ir_a: Mutex::new(Vec::new()),
+                last_ir_b_raw: Mutex::new(Vec::new()),
             }),
             ir_rx,
             ir_recycle_tx,
@@ -106,6 +113,7 @@ impl Default for Obsidian7 {
             amps: [MetalAmp::new(sr as f64), MetalAmp::new(sr as f64)],
             mark_eqs: [MarkGraphicEq::new(sr as f64), MarkGraphicEq::new(sr as f64)],
             cabs: [CabConvolver::new(), CabConvolver::new()],
+            cabs_b: [CabConvolver::new(), CabConvolver::new()],
             post_eqs: [PostCabPolish::new(sr), PostCabPolish::new(sr)],
             fx: StereoFxChain::new(sr),
             tuner: ChromaticTuner::new(sr),
@@ -119,6 +127,7 @@ impl Default for Obsidian7 {
             midi_fx_override: [None; 10],
             last_param_fx: [true, false, false, false, false, false, true, false, false, false],
             block_buf: [Vec::new(), Vec::new()],
+            block_buf_b: [Vec::new(), Vec::new()],
             sample_rate: sr,
             last_cab_preset: BuiltinCab::ObsidianV30,
             input_hold_samples: 0,
@@ -153,6 +162,45 @@ impl Obsidian7 {
             *label = preset.name().to_string();
         }
         synthesize_builtin_ir(preset, sample_rate)
+    }
+
+    fn build_initial_ir_b(&self, sample_rate: f64, ref_ir_a: &[f32]) -> Vec<f32> {
+        let saved_path = self
+            .params
+            .custom_ir_b_path
+            .lock()
+            .ok()
+            .and_then(|p| p.clone());
+
+        let raw_b = if let Some(path_str) = saved_path {
+            if let Ok(loaded) = load_wav_ir(Path::new(&path_str), sample_rate) {
+                if let Ok(mut label) = self.telemetry.active_ir_b_label.lock() {
+                    *label = loaded.name;
+                }
+                loaded.samples
+            } else {
+                let preset: BuiltinCab = self.params.builtin_cab_b.value().into();
+                if let Ok(mut label) = self.telemetry.active_ir_b_label.lock() {
+                    *label = preset.name().to_string();
+                }
+                synthesize_builtin_ir(preset, sample_rate)
+            }
+        } else {
+            let preset: BuiltinCab = self.params.builtin_cab_b.value().into();
+            if let Ok(mut label) = self.telemetry.active_ir_b_label.lock() {
+                *label = preset.name().to_string();
+            }
+            synthesize_builtin_ir(preset, sample_rate)
+        };
+
+        if let Ok(mut b) = self.ir_gui_handle.last_ir_b_raw.lock() {
+            *b = raw_b.clone();
+        }
+        if self.params.cab_auto_align.value() && !ref_ir_a.is_empty() {
+            align_ir_to_reference(ref_ir_a, &raw_b)
+        } else {
+            raw_b
+        }
     }
 }
 
@@ -220,6 +268,10 @@ impl Plugin for Obsidian7 {
 
         let max_len = (buffer_config.max_buffer_size as usize).max(256);
         let initial_ir = self.build_initial_ir(self.sample_rate as f64);
+        if let Ok(mut a) = self.ir_gui_handle.last_ir_a.lock() {
+            *a = initial_ir.clone();
+        }
+        let initial_ir_b = self.build_initial_ir_b(self.sample_rate as f64, &initial_ir);
         self.last_cab_preset = self.params.builtin_cab.value().into();
 
         for ch in 0..2 {
@@ -229,8 +281,10 @@ impl Plugin for Obsidian7 {
             self.amps[ch].set_sample_rate(self.sample_rate as f64);
             self.mark_eqs[ch].set_sample_rate(self.sample_rate as f64);
             self.cabs[ch].prepare(max_len, &initial_ir);
+            self.cabs_b[ch].prepare(max_len, &initial_ir_b);
             self.post_eqs[ch].set_sample_rate(self.sample_rate);
             self.block_buf[ch].resize(max_len, 0.0);
+            self.block_buf_b[ch].resize(max_len, 0.0);
         }
         self.fx.set_sample_rate(self.sample_rate);
         self.tuner.set_sample_rate(self.sample_rate);
@@ -246,6 +300,7 @@ impl Plugin for Obsidian7 {
             self.amps[ch].reset();
             self.mark_eqs[ch].reset();
             self.cabs[ch].reset();
+            self.cabs_b[ch].reset();
             self.post_eqs[ch].reset();
         }
         self.fx.reset();
@@ -322,11 +377,16 @@ impl Plugin for Obsidian7 {
         self.telemetry.host_bpm.store(host_bpm, Ordering::Relaxed);
         let delay_subdiv: DelaySubdivision = self.params.delay_sync.value().into();
 
-        // 1. Check lock-free IR hot-swap queue (zero allocations / zero deallocations)
-        while let Ok(new_ir) = self.ir_rx.pop() {
-            self.cabs[0].set_ir_realtime(&new_ir);
-            self.cabs[1].set_ir_realtime(&new_ir);
-            let _ = self.ir_recycle_tx.push(new_ir);
+        // 1. Check lock-free IR hot-swap queue (Cab A & Cab B; zero alloc/dealloc)
+        while let Ok(pkt) = self.ir_rx.pop() {
+            if pkt.slot == 0 {
+                self.cabs[0].set_ir_realtime(&pkt.samples);
+                self.cabs[1].set_ir_realtime(&pkt.samples);
+            } else {
+                self.cabs_b[0].set_ir_realtime(&pkt.samples);
+                self.cabs_b[1].set_ir_realtime(&pkt.samples);
+            }
+            let _ = self.ir_recycle_tx.push(pkt);
         }
 
         let num_samples = buffer.samples();
@@ -384,6 +444,7 @@ impl Plugin for Obsidian7 {
         let wah_on = self.params.wah_enabled.value();
         let wah_auto = self.params.wah_auto_engage.value();
         let cab_enabled = self.params.cab_enabled.value();
+        let dual_cab = cab_enabled && self.params.dual_cab_enabled.value();
         let oversample = self.params.oversample_4x.value();
         let tuner_on = self.telemetry.tuner_enabled.load(Ordering::Relaxed);
         let tuner_mute = self.telemetry.tuner_mute.load(Ordering::Relaxed);
@@ -481,15 +542,23 @@ impl Plugin for Obsidian7 {
                 }
             }
 
-            // Step B: Zero-latency Partitioned FFT Cabinet Convolution
+            // Step B: Zero-latency Partitioned FFT Cabinet Convolution (Cab B skipped when off!)
             if cab_enabled {
                 for ch in 0..num_channels {
-                    self.cabs[ch].process_block_in_place(&mut self.block_buf[ch][..chunk]);
+                    if dual_cab {
+                        self.block_buf_b[ch][..chunk].copy_from_slice(&self.block_buf[ch][..chunk]);
+                        self.cabs[ch].process_block_in_place(&mut self.block_buf[ch][..chunk]);
+                        self.cabs_b[ch].process_block_in_place(&mut self.block_buf_b[ch][..chunk]);
+                    } else {
+                        self.cabs[ch].process_block_in_place(&mut self.block_buf[ch][..chunk]);
+                    }
                 }
             }
 
-            // Step C: Chug/Room-Thump -> Live Doubler -> Analog Chorus -> Delay (Trails) -> Reverb (Trails)
+            // Step C: Dual-Cab Blend/Spread -> Chug/Room-Thump -> Live Doubler -> Stereo FX
             for i in 0..chunk {
+                let cab_blend = self.params.cab_blend.smoothed.next();
+                let cab_spread = self.params.cab_spread.smoothed.next();
                 let chug_amt = self.params.chug_tamer.smoothed.next();
                 let spread_ms = self.params.doubler_spread_ms.smoothed.next();
                 let chorus_rate = self.params.chorus_rate_hz.smoothed.next();
@@ -521,9 +590,37 @@ impl Plugin for Obsidian7 {
                 let swell_gain = self.midi_swell_smooth * self.midi_swell_smooth;
 
                 let mut ch_out = [0.0_f32; 2];
+                let cab_samples = if dual_cab {
+                    if num_channels >= 2 {
+                        let (l, _) = mix_dual_cab_stereo(
+                            self.block_buf[0][i],
+                            self.block_buf_b[0][i],
+                            cab_blend,
+                            cab_spread,
+                        );
+                        let (_, r) = mix_dual_cab_stereo(
+                            self.block_buf[1][i],
+                            self.block_buf_b[1][i],
+                            cab_blend,
+                            cab_spread,
+                        );
+                        [l, r]
+                    } else {
+                        let (m, _) = mix_dual_cab_stereo(
+                            self.block_buf[0][i],
+                            self.block_buf_b[0][i],
+                            cab_blend,
+                            0.0,
+                        );
+                        [m, m]
+                    }
+                } else {
+                    [self.block_buf[0][i], self.block_buf[1][i]]
+                };
+
                 for ch in 0..num_channels {
                     let (polished, gr_db) = self.post_eqs[ch].process(
-                        self.block_buf[ch][i],
+                        cab_samples[ch],
                         chug_amt,
                         cab_enabled,
                         room_thump,
@@ -697,7 +794,10 @@ pub use plugin_host::Obsidian7;
 #[cfg(test)]
 mod tests {
     use crate::dsp::amp::{AmpChannel, AmpControl, BoostMode, DualAmpVoice, MetalAmp};
-    use crate::dsp::cab::{BuiltinCab, CabConvolver, load_wav_ir, synthesize_builtin_ir};
+    use crate::dsp::cab::{
+        BuiltinCab, CabConvolver, align_ir_to_reference, load_wav_ir, mix_dual_cab_stereo,
+        synthesize_builtin_ir,
+    };
     use crate::dsp::chorus::StereoChorus;
     use crate::dsp::delay::DuckingStereoDelay;
     use crate::dsp::doubler::StereoDoubler;
@@ -1250,5 +1350,51 @@ mod tests {
         }
         assert!(max_env > min_env * 3.0, "Tremolo modulation too shallow: min={min_env} max={max_env}");
         assert!(stereo_diff > 500.0, "Tremolo stereo pan separation too small: {stereo_diff}");
+    }
+
+    #[test]
+    fn dual_cab_align_and_mix_and_stereo_doubler_work_cleanly() {
+        let sr = 48_000.0_f64;
+        let ir_a = synthesize_builtin_ir(BuiltinCab::ObsidianV30, sr);
+        // Simulate a delayed (+11 samples) and polarity-inverted secondary mic IR
+        let mut shifted_inv = vec![0.0_f32; ir_a.len()];
+        for i in 11..ir_a.len() {
+            shifted_inv[i] = -ir_a[i - 11];
+        }
+        let aligned = align_ir_to_reference(&ir_a, &shifted_inv);
+        let dot: f64 = ir_a
+            .iter()
+            .zip(&aligned)
+            .map(|(&x, &y)| (x as f64) * (y as f64))
+            .sum();
+        let norm_a: f64 = ir_a.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt();
+        let norm_b: f64 = aligned.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt();
+        let corr = dot / (norm_a * norm_b).max(1e-12);
+        assert!(corr > 0.99, "Auto phase-align failed to recover delay+polarity: corr={corr:.4}");
+
+        // Verify mix_dual_cab_stereo preserves unity and never silences either ear
+        let (ml, mr) = mix_dual_cab_stereo(1.0, 0.5, 0.5, 0.0);
+        assert!((ml - 0.75).abs() < 1e-6 && (mr - 0.75).abs() < 1e-6);
+        let (pl, pr) = mix_dual_cab_stereo(1.0, 0.5, 0.5, 1.0);
+        assert!((pl - 1.0).abs() < 1e-6 && (pr - 0.5).abs() < 1e-6);
+        let (al, ar) = mix_dual_cab_stereo(1.0, 0.0, 0.0, 1.0);
+        assert!((al - 1.0).abs() < 1e-6 && (ar - 1.0).abs() < 1e-6);
+        let (bl, br) = mix_dual_cab_stereo(0.0, 1.0, 1.0, 1.0);
+        assert!((bl - 1.0).abs() < 1e-6 && (br - 1.0).abs() < 1e-6);
+
+        // Verify true-stereo Doubler keeps distinct Cab A (L) vs Cab B (R) signals separated
+        let mut d_same = StereoDoubler::new(sr as f32);
+        let mut d_dual = StereoDoubler::new(sr as f32);
+        let mut r_diff = 0.0_f32;
+        for n in 0..4096 {
+            let sig_a = (2.0 * PI * 220.0 * n as f32 / sr as f32).sin() * 0.5;
+            let sig_b = (2.0 * PI * 660.0 * n as f32 / sr as f32).sin() * 0.5;
+            let (_, sr_same) = d_same.process(sig_a, sig_a, true, 14.0);
+            let (_, sr_dual) = d_dual.process(sig_a, sig_b, true, 14.0);
+            if n > 1500 {
+                r_diff += (sr_dual - sr_same).abs();
+            }
+        }
+        assert!(r_diff > 100.0, "Doubler collapsed stereo Dual-Cab R back to mono: {r_diff}");
     }
 }

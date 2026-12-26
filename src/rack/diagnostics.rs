@@ -5,7 +5,7 @@
 //! - Instant offline re-amp renderer (`POST /api/render`) using the exact `RackDspProcessor`
 //!   so both the user and an AI assistant can A/B test tones and inspect spectral diffs in ~30 ms.
 
-use crate::dsp::cab::{load_wav_ir, synthesize_builtin_ir};
+use crate::dsp::cab::{align_ir_to_reference, load_wav_ir, synthesize_builtin_ir};
 use crate::rack::engine::{RackDspProcessor, build_demo_riff};
 use crate::rack::state::{RackParams, RackShared, TelemetrySnapshot};
 use serde::{Deserialize, Serialize};
@@ -685,7 +685,7 @@ pub fn render_offline_reamp(
     cand.tuner_enabled = false;
     cand.clamp_all();
 
-    // 3. Build matching cab IR (custom WAV if set & readable, else built-in cab)
+    // 3. Build matching cab IRs (Cab A + optional Cab B, auto phase-aligned if enabled)
     let ir = if let Some(ref p) = cand.custom_ir_path {
         load_wav_ir(Path::new(p), sr as f64)
             .map(|l| l.samples)
@@ -693,11 +693,24 @@ pub fn render_offline_reamp(
     } else {
         synthesize_builtin_ir(cand.builtin_cab_enum(), sr as f64)
     };
+    let raw_ir_b = if let Some(ref p) = cand.custom_ir_b_path {
+        load_wav_ir(Path::new(p), sr as f64)
+            .map(|l| l.samples)
+            .unwrap_or_else(|_| synthesize_builtin_ir(cand.builtin_cab_b_enum(), sr as f64))
+    } else {
+        synthesize_builtin_ir(cand.builtin_cab_b_enum(), sr as f64)
+    };
+    let ir_b = if cand.cab_auto_align {
+        align_ir_to_reference(&ir, &raw_ir_b)
+    } else {
+        raw_ir_b
+    };
 
     // 4. Process offline using an isolated RackShared & RackDspProcessor so live audio is untouched
     let scratch_dir = std::env::temp_dir().join("obsidian7_offline_scratch");
     let (iso_shared, _rx, _rec) = RackShared::new_in_dir(scratch_dir);
     let mut dsp = RackDspProcessor::new(sr as f32, &ir);
+    dsp.set_ir_b_realtime(&ir_b);
 
     let total = di_samples.len();
     if let Ok(mut b) = iso_shared.capture_buf.lock() {

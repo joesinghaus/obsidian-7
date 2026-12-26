@@ -12,7 +12,7 @@
 //!   tone-eval --name exp_01 --compare eval/runs/baseline_main/scorecard.json
 //!   tone-eval --name exp_rhythm --preset nevermore_rhythm --patch '{"treble":0.52,"gain":0.76}'
 
-use obsidian_7::dsp::cab::{load_wav_ir, synthesize_builtin_ir};
+use obsidian_7::dsp::cab::{align_ir_to_reference, load_wav_ir, synthesize_builtin_ir};
 use obsidian_7::preset::ObsidianPreset;
 use obsidian_7::rack::diagnostics::{
     SpectralProfile, StageMetrics, analyze_spectrum, analyze_stage_mono, analyze_stage_stereo,
@@ -144,10 +144,23 @@ fn run_dsp(
     } else {
         synthesize_builtin_ir(params.builtin_cab_enum(), sr as f64)
     };
+    let raw_ir_b = if let Some(ref p) = params.custom_ir_b_path {
+        load_wav_ir(Path::new(p), sr as f64)
+            .map(|l| l.samples)
+            .unwrap_or_else(|_| synthesize_builtin_ir(params.builtin_cab_b_enum(), sr as f64))
+    } else {
+        synthesize_builtin_ir(params.builtin_cab_b_enum(), sr as f64)
+    };
+    let ir_b = if params.cab_auto_align {
+        align_ir_to_reference(&ir, &raw_ir_b)
+    } else {
+        raw_ir_b
+    };
 
     let scratch = std::env::temp_dir().join("obsidian7_tone_eval_scratch");
     let (shared, _rx, _rec) = RackShared::new_in_dir(scratch);
     let mut dsp = RackDspProcessor::new(sr as f32, &ir);
+    dsp.set_ir_b_realtime(&ir_b);
 
     let total = di.len();
     if let Ok(mut b) = shared.capture_buf.lock() {

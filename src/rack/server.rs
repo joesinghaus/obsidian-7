@@ -68,6 +68,7 @@ enum ClientCommand {
     Patch { values: serde_json::Value },
     SelectChannel { channel: String },
     SelectCab { cab: String },
+    SelectCabB { cab: String },
     MarkEqPreset { preset: String },
     SavePreset { name: String },
     LoadPreset { name: String },
@@ -123,6 +124,7 @@ pub fn build_router(shared: Arc<RackShared>) -> Router {
         .route("/api/setlist/export", get(api_export_setlist))
         .route("/api/setlist/import", post(api_import_setlist))
         .route("/api/ir", post(api_upload_ir))
+        .route("/api/ir_b", post(api_upload_ir_b))
         .route("/api/radio/status", get(api_radio_status))
         .route("/api/radio/silence", post(api_radio_silence))
         .route("/api/radio/enable", post(api_radio_enable))
@@ -260,7 +262,7 @@ async fn api_import_preset(
                 );
             }
 
-            // Hot-swap cab IR (custom WAV if present locally on rack, otherwise built-in cab)
+            // Hot-swap cab IRs A & B (custom WAV if present locally on rack, otherwise built-in cab)
             let custom_ok = merged
                 .custom_ir_path
                 .as_ref()
@@ -269,6 +271,15 @@ async fn api_import_preset(
             if !custom_ok {
                 merged.custom_ir_path = None;
                 merged.active_ir_name = merged.builtin_cab_enum().name().to_string();
+            }
+            let custom_b_ok = merged
+                .custom_ir_b_path
+                .as_ref()
+                .map(|p| std::path::Path::new(p).is_file())
+                .unwrap_or(false);
+            if !custom_b_ok {
+                merged.custom_ir_b_path = None;
+                merged.active_ir_b_name = merged.builtin_cab_b_enum().name().to_string();
             }
 
             if let Ok(mut guard) = shared.params.write() {
@@ -282,6 +293,15 @@ async fn api_import_preset(
                 }
             } else {
                 shared.load_builtin_cab(merged.builtin_cab_enum());
+            }
+            if custom_b_ok {
+                if let Some(p) = merged.custom_ir_b_path.as_deref() {
+                    if let Ok(bytes) = std::fs::read(p) {
+                        let _ = shared.load_custom_ir_b_bytes(p, &bytes);
+                    }
+                }
+            } else {
+                shared.load_builtin_cab_b(merged.builtin_cab_b_enum());
             }
 
             let _ = shared.save_user_preset(&preset_name);
@@ -377,7 +397,40 @@ async fn api_upload_ir(
         if let Ok(bytes) = field.bytes().await {
             match shared.load_custom_ir_bytes(&fname, &bytes) {
                 Ok(label) => {
-                    shared.broadcast_notice("ok", format!("Loaded custom IR: {label}"));
+                    shared.broadcast_notice("ok", format!("Loaded custom IR A: {label}"));
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({ "ok": true, "name": label })),
+                    );
+                }
+                Err(err) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "ok": false, "error": err })),
+                    );
+                }
+            }
+        }
+    }
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "ok": false, "error": "No .wav file received" })),
+    )
+}
+
+async fn api_upload_ir_b(
+    State(shared): State<Arc<RackShared>>,
+    mut multipart: Multipart,
+) -> impl IntoResponse {
+    while let Ok(Some(field)) = multipart.next_field().await {
+        let fname = field
+            .file_name()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "custom_b.wav".to_string());
+        if let Ok(bytes) = field.bytes().await {
+            match shared.load_custom_ir_b_bytes(&fname, &bytes) {
+                Ok(label) => {
+                    shared.broadcast_notice("ok", format!("Loaded custom IR B: {label}"));
                     return (
                         StatusCode::OK,
                         Json(serde_json::json!({ "ok": true, "name": label })),
@@ -847,12 +900,16 @@ fn apply_params_patch(
         .unwrap_or(false);
 
     let mut cab_to_load: Option<BuiltinCab> = None;
+    let mut cab_b_to_load: Option<BuiltinCab> = None;
+    let mut realign_b = false;
     let updated = {
         let mut guard = shared
             .params
             .write()
             .map_err(|_| "Params lock poisoned".to_string())?;
         let prev_cab = guard.builtin_cab.clone();
+        let prev_cab_b = guard.builtin_cab_b.clone();
+        let prev_align = guard.cab_auto_align;
         let mut current_val =
             serde_json::to_value(&*guard).map_err(|e| format!("Serialize error: {e}"))?;
         if let Some(dst) = current_val.as_object_mut() {
@@ -882,6 +939,14 @@ fn apply_params_patch(
             next.custom_ir_path = None;
             cab_to_load = Some(builtin);
         }
+        if next.builtin_cab_b != prev_cab_b {
+            let builtin_b = next.builtin_cab_b_enum();
+            next.active_ir_b_name = builtin_b.name().to_string();
+            next.custom_ir_b_path = None;
+            cab_b_to_load = Some(builtin_b);
+        } else if next.cab_auto_align != prev_align {
+            realign_b = true;
+        }
 
         next.clamp_all();
         *guard = next.clone();
@@ -890,6 +955,11 @@ fn apply_params_patch(
 
     if let Some(cab) = cab_to_load {
         shared.load_builtin_cab(cab);
+    }
+    if let Some(cab_b) = cab_b_to_load {
+        shared.load_builtin_cab_b(cab_b);
+    } else if realign_b {
+        shared.realign_cab_b();
     }
     shared.save_last_state();
     shared.broadcast_state();
@@ -929,6 +999,24 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
                 p.custom_ir_path = None;
             }
             shared.load_builtin_cab(builtin);
+            shared.save_last_state();
+            shared.broadcast_state();
+        }
+        ClientCommand::SelectCabB { cab } => {
+            let builtin = match cab.as_str() {
+                "shadow_dark" => BuiltinCab::ShadowDark,
+                "glass_open" => BuiltinCab::GlassOpen,
+                "greenback_4x12" => BuiltinCab::GreenbackVintage,
+                "acoustic_dread" => BuiltinCab::AcousticDread,
+                _ => BuiltinCab::ObsidianV30,
+            };
+            if let Ok(mut p) = shared.params.write() {
+                p.builtin_cab_b = cab;
+                p.active_ir_b_name = builtin.name().to_string();
+                p.custom_ir_b_path = None;
+                p.dual_cab_enabled = true;
+            }
+            shared.load_builtin_cab_b(builtin);
             shared.save_last_state();
             shared.broadcast_state();
         }

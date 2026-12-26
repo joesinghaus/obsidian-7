@@ -2,7 +2,9 @@
 //! and lock-free telemetry/IR bridges between the audio thread, MIDI thread,
 //! and the embedded Android PWA WebSocket server.
 
-use crate::dsp::cab::{BuiltinCab, load_wav_ir, synthesize_builtin_ir};
+use crate::dsp::cab::{
+    BuiltinCab, IrSwapPacket, align_ir_to_reference, load_wav_ir, synthesize_builtin_ir,
+};
 use crate::preset::ObsidianPreset;
 use crate::rack::setlist::{
     SetlistState, SongEntry, TapTempoTracker, load_setlist_disk, save_setlist_disk,
@@ -229,8 +231,10 @@ pub struct RackShared {
     pub presets_path: PathBuf,
     pub setlist_path: PathBuf,
     pub last_state_path: PathBuf,
-    pub ir_tx: Mutex<rtrb::Producer<Vec<f32>>>,
-    pub ir_recycle_rx: Mutex<rtrb::Consumer<Vec<f32>>>,
+    pub ir_tx: Mutex<rtrb::Producer<IrSwapPacket>>,
+    pub ir_recycle_rx: Mutex<rtrb::Consumer<IrSwapPacket>>,
+    pub last_ir_a: Mutex<Vec<f32>>,
+    pub last_ir_b_raw: Mutex<Vec<f32>>,
     // Lock-free 4-tap live capture buffer `[raw_di, pre_cab, post_cab, out_l, out_r]`
     pub capture_remaining: AtomicUsize,
     pub capture_buf: Mutex<Vec<[f32; 5]>>,
@@ -243,8 +247,8 @@ pub struct RackShared {
 impl RackShared {
     pub fn new() -> (
         Arc<Self>,
-        rtrb::Consumer<Vec<f32>>,
-        rtrb::Producer<Vec<f32>>,
+        rtrb::Consumer<IrSwapPacket>,
+        rtrb::Producer<IrSwapPacket>,
     ) {
         Self::new_in_dir(default_config_dir())
     }
@@ -253,11 +257,11 @@ impl RackShared {
         config_dir: PathBuf,
     ) -> (
         Arc<Self>,
-        rtrb::Consumer<Vec<f32>>,
-        rtrb::Producer<Vec<f32>>,
+        rtrb::Consumer<IrSwapPacket>,
+        rtrb::Producer<IrSwapPacket>,
     ) {
-        let (ir_tx, ir_rx) = rtrb::RingBuffer::new(8);
-        let (ir_recycle_tx, ir_recycle_rx) = rtrb::RingBuffer::new(8);
+        let (ir_tx, ir_rx) = rtrb::RingBuffer::new(16);
+        let (ir_recycle_tx, ir_recycle_rx) = rtrb::RingBuffer::new(16);
         let (ws_tx, _) = broadcast::channel(64);
 
         let presets_path = config_dir.join("presets.json");
@@ -284,6 +288,8 @@ impl RackShared {
             last_state_path,
             ir_tx: Mutex::new(ir_tx),
             ir_recycle_rx: Mutex::new(ir_recycle_rx),
+            last_ir_a: Mutex::new(Vec::new()),
+            last_ir_b_raw: Mutex::new(Vec::new()),
             capture_remaining: AtomicUsize::new(0),
             capture_buf: Mutex::new(Vec::new()),
             captured_di: RwLock::new(Arc::new(Vec::new())),
@@ -293,16 +299,43 @@ impl RackShared {
         (shared, ir_rx, ir_recycle_tx)
     }
 
-    /// Build the boot-time cabinet IR: restores persisted custom `.wav` IR if set & readable,
+    /// Build the boot-time Cab A IR: restores persisted custom `.wav` IR if set & readable,
     /// otherwise synthesizes the selected built-in cabinet IR.
     pub fn build_initial_ir(&self, sample_rate: f64) -> Vec<f32> {
         let snap = self.params.read().map(|p| p.clone()).unwrap_or_default();
-        if let Some(ref path_str) = snap.custom_ir_path {
-            if let Ok(loaded) = load_wav_ir(std::path::Path::new(path_str), sample_rate) {
-                return loaded.samples;
+        let ir = if let Some(ref path_str) = snap.custom_ir_path {
+            load_wav_ir(std::path::Path::new(path_str), sample_rate)
+                .map(|l| l.samples)
+                .unwrap_or_else(|_| synthesize_builtin_ir(snap.builtin_cab_enum(), sample_rate))
+        } else {
+            synthesize_builtin_ir(snap.builtin_cab_enum(), sample_rate)
+        };
+        if let Ok(mut a) = self.last_ir_a.lock() {
+            *a = ir.clone();
+        }
+        ir
+    }
+
+    /// Build the boot-time Cab B IR (auto phase-aligned to Cab A when `cab_auto_align` is on).
+    pub fn build_initial_ir_b(&self, sample_rate: f64) -> Vec<f32> {
+        let snap = self.params.read().map(|p| p.clone()).unwrap_or_default();
+        let raw_b = if let Some(ref path_str) = snap.custom_ir_b_path {
+            load_wav_ir(std::path::Path::new(path_str), sample_rate)
+                .map(|l| l.samples)
+                .unwrap_or_else(|_| synthesize_builtin_ir(snap.builtin_cab_b_enum(), sample_rate))
+        } else {
+            synthesize_builtin_ir(snap.builtin_cab_b_enum(), sample_rate)
+        };
+        if let Ok(mut b) = self.last_ir_b_raw.lock() {
+            *b = raw_b.clone();
+        }
+        if snap.cab_auto_align {
+            let ref_a = self.last_ir_a.lock().map(|v| v.clone()).unwrap_or_default();
+            if !ref_a.is_empty() {
+                return align_ir_to_reference(&ref_a, &raw_b);
             }
         }
-        synthesize_builtin_ir(snap.builtin_cab_enum(), sample_rate)
+        raw_b
     }
 
     /// Atomically persist the active rack state to `last_state.json` (power-loss safe).
@@ -314,20 +347,73 @@ impl RackShared {
         }
     }
 
-    pub fn push_ir(&self, samples: Vec<f32>) {
+    fn push_ir_packet(&self, slot: u8, samples: Vec<f32>) {
         if let Ok(mut rx) = self.ir_recycle_rx.lock() {
             while rx.pop().is_ok() {}
         }
         if let Ok(mut tx) = self.ir_tx.lock() {
-            let _ = tx.push(samples);
+            let _ = tx.push(IrSwapPacket { slot, samples });
         }
+    }
+
+    pub fn push_ir(&self, samples: Vec<f32>) {
+        if let Ok(mut a) = self.last_ir_a.lock() {
+            *a = samples.clone();
+        }
+        self.push_ir_packet(0, samples);
+        let auto_align = self.params.read().map(|p| p.cab_auto_align).unwrap_or(true);
+        if auto_align {
+            self.realign_cab_b();
+        }
+    }
+
+    pub fn push_ir_b(&self, raw_samples: Vec<f32>) {
+        if let Ok(mut b) = self.last_ir_b_raw.lock() {
+            *b = raw_samples.clone();
+        }
+        let auto_align = self.params.read().map(|p| p.cab_auto_align).unwrap_or(true);
+        let to_send = if auto_align {
+            let ref_a = self.last_ir_a.lock().map(|v| v.clone()).unwrap_or_default();
+            if ref_a.is_empty() {
+                raw_samples
+            } else {
+                align_ir_to_reference(&ref_a, &raw_samples)
+            }
+        } else {
+            raw_samples
+        };
+        self.push_ir_packet(1, to_send);
+    }
+
+    /// Re-send Cab B IR (aligned to Cab A if `cab_auto_align` is true, raw otherwise).
+    pub fn realign_cab_b(&self) {
+        let raw_b = self
+            .last_ir_b_raw
+            .lock()
+            .map(|v| v.clone())
+            .unwrap_or_default();
+        if raw_b.is_empty() {
+            return;
+        }
+        let auto_align = self.params.read().map(|p| p.cab_auto_align).unwrap_or(true);
+        let to_send = if auto_align {
+            let ref_a = self.last_ir_a.lock().map(|v| v.clone()).unwrap_or_default();
+            if ref_a.is_empty() {
+                raw_b
+            } else {
+                align_ir_to_reference(&ref_a, &raw_b)
+            }
+        } else {
+            raw_b
+        };
+        self.push_ir_packet(1, to_send);
     }
 
     /// Replace the lock-free IR hot-swap queues cleanly when the hardware watchdog
     /// opens or hot-reattaches an audio stream (zero locks on the audio thread!).
-    pub fn swap_ir_channel(&self) -> (rtrb::Consumer<Vec<f32>>, rtrb::Producer<Vec<f32>>) {
-        let (new_tx, new_rx) = rtrb::RingBuffer::<Vec<f32>>::new(4);
-        let (new_rec_tx, new_rec_rx) = rtrb::RingBuffer::<Vec<f32>>::new(4);
+    pub fn swap_ir_channel(&self) -> (rtrb::Consumer<IrSwapPacket>, rtrb::Producer<IrSwapPacket>) {
+        let (new_tx, new_rx) = rtrb::RingBuffer::<IrSwapPacket>::new(16);
+        let (new_rec_tx, new_rec_rx) = rtrb::RingBuffer::<IrSwapPacket>::new(16);
         if let Ok(mut tx) = self.ir_tx.lock() {
             *tx = new_tx;
         }
@@ -343,8 +429,28 @@ impl RackShared {
         self.push_ir(ir);
     }
 
+    pub fn load_builtin_cab_b(&self, cab: BuiltinCab) {
+        let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
+        let ir = synthesize_builtin_ir(cab, sr);
+        self.push_ir_b(ir);
+    }
+
     /// Save an uploaded `.wav` IR permanently into `<config_dir>/irs/` and hot-swap it live.
     pub fn load_custom_ir_bytes(&self, filename: &str, bytes: &[u8]) -> Result<String, String> {
+        self.load_custom_ir_slot_bytes(0, filename, bytes)
+    }
+
+    /// Save an uploaded `.wav` IR for Cab B (`slot = 1`) and hot-swap it live.
+    pub fn load_custom_ir_b_bytes(&self, filename: &str, bytes: &[u8]) -> Result<String, String> {
+        self.load_custom_ir_slot_bytes(1, filename, bytes)
+    }
+
+    fn load_custom_ir_slot_bytes(
+        &self,
+        slot: u8,
+        filename: &str,
+        bytes: &[u8],
+    ) -> Result<String, String> {
         let ir_dir = self.config_dir.join("irs");
         std::fs::create_dir_all(&ir_dir).map_err(|e| format!("Failed creating IR dir: {e}"))?;
 
@@ -376,10 +482,19 @@ impl RackShared {
             }
         };
         let label = loaded.name.clone();
-        self.push_ir(loaded.samples);
-        if let Ok(mut p) = self.params.write() {
-            p.active_ir_name = label.clone();
-            p.custom_ir_path = Some(dest.to_string_lossy().to_string());
+        if slot == 0 {
+            if let Ok(mut p) = self.params.write() {
+                p.active_ir_name = label.clone();
+                p.custom_ir_path = Some(dest.to_string_lossy().to_string());
+            }
+            self.push_ir(loaded.samples);
+        } else {
+            if let Ok(mut p) = self.params.write() {
+                p.active_ir_b_name = label.clone();
+                p.custom_ir_b_path = Some(dest.to_string_lossy().to_string());
+                p.dual_cab_enabled = true;
+            }
+            self.push_ir_b(loaded.samples);
         }
         self.save_last_state();
         self.broadcast_state();
@@ -483,6 +598,8 @@ impl RackShared {
             .ok_or_else(|| format!("Preset '{name}' not found"))?;
         let cab = loaded.builtin_cab_enum();
         let custom_ir = loaded.custom_ir_path.clone();
+        let cab_b = loaded.builtin_cab_b_enum();
+        let custom_ir_b = loaded.custom_ir_b_path.clone();
         if let Ok(mut p) = self.params.write() {
             *p = loaded;
         }
@@ -495,6 +612,15 @@ impl RackShared {
             }
         } else {
             self.load_builtin_cab(cab);
+        }
+        if let Some(ref path_str) = custom_ir_b {
+            if let Ok(ir_b) = load_wav_ir(std::path::Path::new(path_str), sr) {
+                self.push_ir_b(ir_b.samples);
+            } else {
+                self.load_builtin_cab_b(cab_b);
+            }
+        } else {
+            self.load_builtin_cab_b(cab_b);
         }
         self.save_last_state();
         self.broadcast_state();
@@ -560,10 +686,13 @@ impl RackShared {
             res
         };
 
-        let (prev_cab, prev_custom_ir, live_bpm) = {
+        let (prev_cab, prev_custom_ir, prev_cab_b, prev_custom_ir_b, prev_align, live_bpm) = {
             let mut p = self.params.write().map_err(|_| "Params lock poisoned")?;
             let prev_cab = p.builtin_cab.clone();
             let prev_custom_ir = p.custom_ir_path.clone();
+            let prev_cab_b = p.builtin_cab_b.clone();
+            let prev_custom_ir_b = p.custom_ir_b_path.clone();
+            let prev_align = p.cab_auto_align;
             let live_bpm = p.bpm;
 
             // Preserve soundcheck FOH/IEM trims & routing across every song/scene change!
@@ -585,7 +714,14 @@ impl RackShared {
             target.drop_semitones = song_drop;
             target.clamp_all();
             *p = target.clone();
-            (prev_cab, prev_custom_ir, target.bpm)
+            (
+                prev_cab,
+                prev_custom_ir,
+                prev_cab_b,
+                prev_custom_ir_b,
+                prev_align,
+                target.bpm,
+            )
         };
 
         if !keep_live_bpm {
@@ -595,10 +731,10 @@ impl RackShared {
         }
         let _ = live_bpm;
 
-        // Only swap cab IR if it actually changed (prevents redundant FFT swaps during fast scene changes)
+        // Only swap cab IRs if they actually changed (prevents redundant FFT swaps during fast scene changes)
+        let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
         let cab_changed = target.builtin_cab != prev_cab || target.custom_ir_path != prev_custom_ir;
         if cab_changed {
-            let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
             if let Some(ref path_str) = target.custom_ir_path {
                 if let Ok(ir) = load_wav_ir(std::path::Path::new(path_str), sr) {
                     self.push_ir(ir.samples);
@@ -608,6 +744,21 @@ impl RackShared {
             } else {
                 self.load_builtin_cab(target.builtin_cab_enum());
             }
+        }
+        let cab_b_changed =
+            target.builtin_cab_b != prev_cab_b || target.custom_ir_b_path != prev_custom_ir_b;
+        if cab_b_changed {
+            if let Some(ref path_str) = target.custom_ir_b_path {
+                if let Ok(ir_b) = load_wav_ir(std::path::Path::new(path_str), sr) {
+                    self.push_ir_b(ir_b.samples);
+                } else {
+                    self.load_builtin_cab_b(target.builtin_cab_b_enum());
+                }
+            } else {
+                self.load_builtin_cab_b(target.builtin_cab_b_enum());
+            }
+        } else if target.cab_auto_align != prev_align {
+            self.realign_cab_b();
         }
 
         self.save_last_state();

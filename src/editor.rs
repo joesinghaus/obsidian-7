@@ -32,6 +32,8 @@ pub struct ObsidianEguiApp {
     ir_bridge: Arc<IrSwapGuiHandle>,
     gui_ctx: Option<GuiContext>,
     last_cab_preset: CabPresetParam,
+    last_cab_b_preset: CabPresetParam,
+    last_cab_auto_align: bool,
     /// When enabled, clicking CLEAN / RHYTHM / LEAD (or MIDI PC 0/1/2) loads curated defaults.
     link_channel_presets: bool,
     active_tab: RackTab,
@@ -44,12 +46,16 @@ impl ObsidianEguiApp {
         ir_bridge: Arc<IrSwapGuiHandle>,
     ) -> Self {
         let last_cab_preset = params.builtin_cab.value();
+        let last_cab_b_preset = params.builtin_cab_b.value();
+        let last_cab_auto_align = params.cab_auto_align.value();
         Self {
             params,
             telemetry,
             ir_bridge,
             gui_ctx: None,
             last_cab_preset,
+            last_cab_b_preset,
+            last_cab_auto_align,
             link_channel_presets: true,
             active_tab: RackTab::EqCab,
         }
@@ -120,7 +126,8 @@ impl ObsidianEguiApp {
         let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
         let cab: BuiltinCab = preset.into();
         let ir = synthesize_builtin_ir(cab, sr);
-        self.ir_bridge.send_ir(ir);
+        self.ir_bridge
+            .send_ir(ir, self.params.cab_auto_align.value());
 
         if let Ok(mut path) = self.params.custom_ir_path.lock() {
             *path = None;
@@ -129,13 +136,31 @@ impl ObsidianEguiApp {
             *label = cab.name().to_string();
         }
         if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
-            *status = "Built-in studio cab active".to_string();
+            *status = "Built-in studio cab A active".to_string();
+        }
+    }
+
+    fn apply_builtin_cab_b(&self, preset: CabPresetParam) {
+        let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
+        let cab: BuiltinCab = preset.into();
+        let ir = synthesize_builtin_ir(cab, sr);
+        self.ir_bridge
+            .send_ir_b(ir, self.params.cab_auto_align.value());
+
+        if let Ok(mut path) = self.params.custom_ir_b_path.lock() {
+            *path = None;
+        }
+        if let Ok(mut label) = self.telemetry.active_ir_b_label.lock() {
+            *label = cab.name().to_string();
+        }
+        if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+            *status = "Built-in studio cab B active".to_string();
         }
     }
 
     fn browse_and_load_wav_ir(&self) {
         if let Some(path) = rfd::FileDialog::new()
-            .set_title("Load Cabinet Impulse Response (.wav)")
+            .set_title("Load Cab A Impulse Response (.wav)")
             .add_filter("WAV Impulse Response", &["wav", "WAV"])
             .pick_file()
         {
@@ -143,11 +168,23 @@ impl ObsidianEguiApp {
         }
     }
 
+    fn browse_and_load_wav_ir_b(&self, setter: &ParamSetter) {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Load Cab B Impulse Response (.wav)")
+            .add_filter("WAV Impulse Response", &["wav", "WAV"])
+            .pick_file()
+        {
+            self.set_param(setter, &self.params.dual_cab_enabled, true);
+            self.load_ir_b_from_path(path);
+        }
+    }
+
     fn load_ir_from_path(&self, path: PathBuf) {
         let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
         match load_wav_ir(&path, sr) {
             Ok(loaded) => {
-                self.ir_bridge.send_ir(loaded.samples);
+                self.ir_bridge
+                    .send_ir(loaded.samples, self.params.cab_auto_align.value());
                 if let Ok(mut saved) = self.params.custom_ir_path.lock() {
                     *saved = loaded.path;
                 }
@@ -155,7 +192,31 @@ impl ObsidianEguiApp {
                     *label = loaded.name;
                 }
                 if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
-                    *status = "Custom .WAV IR loaded".to_string();
+                    *status = "Custom Cab A .WAV IR loaded".to_string();
+                }
+            }
+            Err(err) => {
+                if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                    *status = err;
+                }
+            }
+        }
+    }
+
+    fn load_ir_b_from_path(&self, path: PathBuf) {
+        let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
+        match load_wav_ir(&path, sr) {
+            Ok(loaded) => {
+                self.ir_bridge
+                    .send_ir_b(loaded.samples, self.params.cab_auto_align.value());
+                if let Ok(mut saved) = self.params.custom_ir_b_path.lock() {
+                    *saved = loaded.path;
+                }
+                if let Ok(mut label) = self.telemetry.active_ir_b_label.lock() {
+                    *label = loaded.name;
+                }
+                if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                    *status = "Custom Cab B .WAV IR loaded".to_string();
                 }
             }
             Err(err) => {
@@ -234,8 +295,11 @@ impl ObsidianEguiApp {
                         preset.apply_to_vst_params(&self.params, setter);
                         let cab_preset = preset.cab_preset_param();
                         self.last_cab_preset = cab_preset;
+                        let cab_b_preset = preset.cab_b_preset_param();
+                        self.last_cab_b_preset = cab_b_preset;
+                        self.last_cab_auto_align = preset.cab_auto_align;
 
-                        // Restore custom .wav IR if it exists locally; otherwise load built-in cab
+                        // Restore custom .wav IRs if they exist locally; otherwise load built-in cabs
                         let custom_exists = preset
                             .custom_ir_path
                             .as_ref()
@@ -247,6 +311,19 @@ impl ObsidianEguiApp {
                             }
                         } else {
                             self.apply_builtin_cab(cab_preset);
+                        }
+
+                        let custom_b_exists = preset
+                            .custom_ir_b_path
+                            .as_ref()
+                            .map(|p| PathBuf::from(p).is_file())
+                            .unwrap_or(false);
+                        if custom_b_exists {
+                            if let Some(ir_p) = preset.custom_ir_b_path {
+                                self.load_ir_b_from_path(PathBuf::from(ir_p));
+                            }
+                        } else {
+                            self.apply_builtin_cab_b(cab_b_preset);
                         }
 
                         if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
@@ -345,7 +422,7 @@ impl NiceEguiApp for ObsidianEguiApp {
 
         let accent = self.channel_accent();
 
-        // Detect DAW automation changing the built-in cab preset
+        // Detect DAW automation changing the built-in cab presets or auto-align
         let current_preset = self.params.builtin_cab.value();
         if current_preset != self.last_cab_preset {
             self.last_cab_preset = current_preset;
@@ -359,6 +436,25 @@ impl NiceEguiApp for ObsidianEguiApp {
             if !has_custom {
                 self.apply_builtin_cab(current_preset);
             }
+        }
+        let current_b = self.params.builtin_cab_b.value();
+        if current_b != self.last_cab_b_preset {
+            self.last_cab_b_preset = current_b;
+            let has_custom_b = self
+                .params
+                .custom_ir_b_path
+                .lock()
+                .ok()
+                .and_then(|p| p.clone())
+                .is_some();
+            if !has_custom_b {
+                self.apply_builtin_cab_b(current_b);
+            }
+        }
+        let current_align = self.params.cab_auto_align.value();
+        if current_align != self.last_cab_auto_align {
+            self.last_cab_auto_align = current_align;
+            self.ir_bridge.realign_b(current_align);
         }
 
         let bg_rect = ui.max_rect();
@@ -962,16 +1058,17 @@ impl ObsidianEguiApp {
                 });
             });
 
-            // --- RIGHT STACK (472 px wide = 848 - 368 - 8; 140 + 8 + 128 = 276 px tall) ---
+            // --- RIGHT STACK (472 px wide = 848 - 368 - 8; 162 + 8 + 106 = 276 px tall) ---
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                // CABINET IR CONVOLVER (472 x 140)
-                section_panel(ui, "CABINET IR CONVOLVER", 472.0, 140.0, accent, |ui| {
+                // DUAL CABINET IR CONVOLVER (472 x 162)
+                section_panel(ui, "CABINET IR CONVOLVER (DUAL BLEND & PAN)", 472.0, 162.0, accent, |ui| {
+                    // Row 1: Cab A
                     ui.horizontal(|ui| {
                         let cab_on = self.params.cab_enabled.value();
                         if pill_toggle(
                             ui,
-                            if cab_on { "CAB ON" } else { "BYP" },
+                            if cab_on { "CAB A" } else { "BYP" },
                             cab_on,
                             accent,
                         ) {
@@ -1012,8 +1109,8 @@ impl ObsidianEguiApp {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        egui::RichText::new("Load .WAV...")
-                                            .font(FontId::proportional(10.0))
+                                        egui::RichText::new("WAV A...")
+                                            .font(FontId::proportional(9.5))
                                             .strong(),
                                     )
                                     .fill(Color32::from_rgb(42, 48, 62))
@@ -1026,7 +1123,130 @@ impl ObsidianEguiApp {
                         });
                     });
 
-                    ui.add_space(8.0);
+                    ui.add_space(4.0);
+
+                    // Row 2: Cab B
+                    let dual_cab_on = self.params.dual_cab_enabled.value();
+                    let cab_b_accent = Color32::from_rgb(112, 198, 255);
+                    ui.horizontal(|ui| {
+                        if pill_toggle(
+                            ui,
+                            if dual_cab_on { "CAB B" } else { "B OFF" },
+                            dual_cab_on,
+                            cab_b_accent,
+                        ) {
+                            self.set_param(setter, &self.params.dual_cab_enabled, !dual_cab_on);
+                        }
+
+                        ui.add_space(4.0);
+                        let has_custom_b = self
+                            .params
+                            .custom_ir_b_path
+                            .lock()
+                            .ok()
+                            .and_then(|p| p.clone())
+                            .is_some();
+
+                        for (preset, short_name) in [
+                            (CabPresetParam::ObsidianV30, "V30"),
+                            (CabPresetParam::ShadowDark, "Dark"),
+                            (CabPresetParam::GlassOpen, "Clean"),
+                            (CabPresetParam::GreenbackVintage, "Grnbk"),
+                            (CabPresetParam::AcousticDread, "Acoust"),
+                        ] {
+                            let selected = dual_cab_on
+                                && !has_custom_b
+                                && self.params.builtin_cab_b.value() == preset;
+                            if mini_pill(ui, short_name, selected, cab_b_accent) {
+                                self.set_param(setter, &self.params.dual_cab_enabled, true);
+                                self.set_param(setter, &self.params.builtin_cab_b, preset);
+                                self.last_cab_b_preset = preset;
+                                self.apply_builtin_cab_b(preset);
+                            }
+                        }
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("WAV B...")
+                                            .font(FontId::proportional(9.5))
+                                            .strong(),
+                                    )
+                                    .fill(Color32::from_rgb(42, 48, 62))
+                                    .corner_radius(CornerRadius::same(4)),
+                                )
+                                .clicked()
+                            {
+                                self.browse_and_load_wav_ir_b(setter);
+                            }
+                        });
+                    });
+
+                    ui.add_space(5.0);
+
+                    // Row 3: Dual-Cab Blend, Stereo Spread & Auto Phase Align
+                    ui.horizontal(|ui| {
+                        let mut blend = self.params.cab_blend.value();
+                        ui.label(
+                            egui::RichText::new(format!("BLEND {:>3}%", (blend * 100.0).round() as i32))
+                                .font(FontId::proportional(9.5))
+                                .strong()
+                                .color(if dual_cab_on {
+                                    Color32::from_rgb(205, 215, 232)
+                                } else {
+                                    Color32::from_rgb(96, 102, 118)
+                                }),
+                        );
+                        ui.spacing_mut().slider_width = 92.0;
+                        if ui
+                            .add_enabled(
+                                dual_cab_on,
+                                egui::Slider::new(&mut blend, 0.0..=1.0).show_value(false),
+                            )
+                            .changed()
+                        {
+                            self.set_param(setter, &self.params.cab_blend, blend);
+                        }
+
+                        ui.add_space(6.0);
+                        let mut spread = self.params.cab_spread.value();
+                        ui.label(
+                            egui::RichText::new(format!("PAN {:>3}%", (spread * 100.0).round() as i32))
+                                .font(FontId::proportional(9.5))
+                                .strong()
+                                .color(if dual_cab_on {
+                                    Color32::from_rgb(205, 215, 232)
+                                } else {
+                                    Color32::from_rgb(96, 102, 118)
+                                }),
+                        );
+                        if ui
+                            .add_enabled(
+                                dual_cab_on,
+                                egui::Slider::new(&mut spread, 0.0..=1.0).show_value(false),
+                            )
+                            .changed()
+                        {
+                            self.set_param(setter, &self.params.cab_spread, spread);
+                        }
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let align_on = self.params.cab_auto_align.value();
+                            if mini_pill(
+                                ui,
+                                "ALIGN",
+                                align_on && dual_cab_on,
+                                Color32::from_rgb(100, 215, 145),
+                            ) {
+                                self.set_param(setter, &self.params.cab_auto_align, !align_on);
+                                self.last_cab_auto_align = !align_on;
+                                self.ir_bridge.realign_b(!align_on);
+                            }
+                        });
+                    });
+
+                    ui.add_space(5.0);
 
                     let ir_label = self
                         .telemetry
@@ -1034,9 +1254,9 @@ impl ObsidianEguiApp {
                         .lock()
                         .map(|s| s.clone())
                         .unwrap_or_default();
-                    let status = self
+                    let ir_b_label = self
                         .telemetry
-                        .ir_status_msg
+                        .active_ir_b_label
                         .lock()
                         .map(|s| s.clone())
                         .unwrap_or_default();
@@ -1045,33 +1265,43 @@ impl ObsidianEguiApp {
                         .fill(Color32::from_rgb(12, 14, 18))
                         .stroke(Stroke::new(1.0, Color32::from_rgb(42, 47, 58)))
                         .corner_radius(CornerRadius::same(4))
-                        .inner_margin(egui::Margin::symmetric(10, 7))
+                        .inner_margin(egui::Margin::symmetric(8, 5))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    egui::RichText::new("ACTIVE IR:")
+                                    egui::RichText::new("A:")
                                         .font(FontId::proportional(9.5))
                                         .strong()
-                                        .color(Color32::from_rgb(130, 138, 156)),
+                                        .color(accent),
                                 );
                                 ui.label(
                                     egui::RichText::new(ir_label)
-                                        .font(FontId::proportional(11.5))
+                                        .font(FontId::proportional(10.0))
                                         .strong()
                                         .color(Color32::from_rgb(235, 240, 248)),
                                 );
+                                if dual_cab_on {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        egui::RichText::new("B:")
+                                            .font(FontId::proportional(9.5))
+                                            .strong()
+                                            .color(cab_b_accent),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(ir_b_label)
+                                            .font(FontId::proportional(10.0))
+                                            .strong()
+                                            .color(Color32::from_rgb(205, 228, 248)),
+                                    );
+                                }
                             });
-                            ui.label(
-                                egui::RichText::new(status)
-                                    .font(FontId::proportional(9.5))
-                                    .color(Color32::from_rgb(120, 130, 148)),
-                            );
                         });
                 });
 
-                // CHUG CONTROL & ROOM THUMP / MIX CUT (472 x 128)
-                section_panel(ui, "CHUG CONTROL & LOW-END (170 Hz)", 472.0, 128.0, accent, |ui| {
+                // CHUG CONTROL & ROOM THUMP / MIX CUT (472 x 106)
+                section_panel(ui, "CHUG CONTROL & LOW-END (170 Hz)", 472.0, 106.0, accent, |ui| {
                     ui.horizontal(|ui| {
                         draw_knob(ui, &self.params.chug_tamer, setter, "TAMER", 48.0, accent);
                         ui.add_space(16.0);

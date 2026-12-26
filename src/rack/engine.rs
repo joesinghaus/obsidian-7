@@ -6,7 +6,9 @@
 //! On a 2-channel stereo device (e.g., MacBook speakers), routes the IEM/monitor bus cleanly.
 
 use crate::dsp::amp::{AmpChannel, AmpControl, MetalAmp};
-use crate::dsp::cab::CabConvolver;
+use crate::dsp::cab::{
+    BuiltinCab, CabConvolver, IrSwapPacket, mix_dual_cab_stereo, synthesize_builtin_ir,
+};
 use crate::dsp::drop_tune::DropTuner;
 use crate::dsp::fx_chain::{StereoFxChain, StereoFxParams};
 use crate::dsp::gate::NoiseGate;
@@ -31,13 +33,19 @@ pub struct RackDspProcessor {
     amp: MetalAmp,
     mark_eq: MarkGraphicEq,
     cab: CabConvolver,
-    // Independent FOH (Mix Cut) and IEM (Room Thump) post-cab chains
+    cab_b: CabConvolver,
+    // Independent FOH (Mix Cut) and IEM (Room Thump) post-cab stereo chains
     foh_polish: PostCabPolish,
+    foh_polish_r: PostCabPolish,
     iem_polish: PostCabPolish,
+    iem_polish_r: PostCabPolish,
     foh_fx: StereoFxChain,
     iem_fx: StereoFxChain,
     swell_smooth: f32,
+    cab_blend_smooth: f32,
+    cab_spread_smooth: f32,
     block_buf: Vec<f32>,
+    block_buf_b: Vec<f32>,
     raw_in_buf: Vec<f32>,
     pre_cab_buf: Vec<f32>,
     post_cab_buf: Vec<f32>,
@@ -84,6 +92,9 @@ impl RackDspProcessor {
         let sr = sample_rate.max(8000.0);
         let mut cab = CabConvolver::new();
         cab.prepare(1024, initial_ir);
+        let mut cab_b = CabConvolver::new();
+        let default_ir_b = synthesize_builtin_ir(BuiltinCab::GreenbackVintage, sr as f64);
+        cab_b.prepare(1024, &default_ir_b);
 
         let demo_buf = build_demo_riff(sr);
 
@@ -95,12 +106,18 @@ impl RackDspProcessor {
             amp: MetalAmp::new(sr as f64),
             mark_eq: MarkGraphicEq::new(sr as f64),
             cab,
+            cab_b,
             foh_polish: PostCabPolish::new(sr),
+            foh_polish_r: PostCabPolish::new(sr),
             iem_polish: PostCabPolish::new(sr),
+            iem_polish_r: PostCabPolish::new(sr),
             foh_fx: StereoFxChain::new(sr),
             iem_fx: StereoFxChain::new(sr),
             swell_smooth: 1.0,
+            cab_blend_smooth: 0.5,
+            cab_spread_smooth: 0.0,
             block_buf: vec![0.0; 2048],
+            block_buf_b: vec![0.0; 2048],
             raw_in_buf: vec![0.0; 2048],
             pre_cab_buf: vec![0.0; 2048],
             post_cab_buf: vec![0.0; 2048],
@@ -124,6 +141,19 @@ impl RackDspProcessor {
         self.switch_fade_pos = 0;
     }
 
+    pub fn set_ir_b_realtime(&mut self, ir: &[f32]) {
+        self.cab_b.set_ir_realtime(ir);
+        self.switch_fade_pos = 0;
+    }
+
+    pub fn apply_ir_packet(&mut self, pkt: &IrSwapPacket) {
+        if pkt.slot == 0 {
+            self.set_ir_realtime(&pkt.samples);
+        } else {
+            self.set_ir_b_realtime(&pkt.samples);
+        }
+    }
+
     /// Reset all stateful IIR/delay filters cleanly if a non-finite (`NaN`/`Inf`) sample ever occurs.
     fn reset_filters(&mut self) {
         self.gate.reset();
@@ -132,8 +162,11 @@ impl RackDspProcessor {
         self.amp.reset();
         self.mark_eq.reset();
         self.cab.reset();
+        self.cab_b.reset();
         self.foh_polish.reset();
+        self.foh_polish_r.reset();
         self.iem_polish.reset();
+        self.iem_polish_r.reset();
         self.foh_fx.reset();
         self.iem_fx.reset();
         self.foh_lim_env = 0.0;
@@ -158,6 +191,7 @@ impl RackDspProcessor {
 
         if self.block_buf.len() < frames {
             self.block_buf.resize(frames, 0.0);
+            self.block_buf_b.resize(frames, 0.0);
             self.raw_in_buf.resize(frames, 0.0);
             self.pre_cab_buf.resize(frames, 0.0);
             self.post_cab_buf.resize(frames, 0.0);
@@ -323,9 +357,17 @@ impl RackDspProcessor {
         }
         drop(reamp_guard);
 
-        // Stage B: Partitioned FFT Cab Convolver
+        // Stage B: Partitioned FFT Cab Convolver (Cab B skipped when disabled -> 0% extra CPU)
+        let dual_cab = p.cab_enabled && p.dual_cab_enabled;
         if p.cab_enabled {
-            self.cab.process_block_in_place(&mut self.block_buf[..frames]);
+            if dual_cab {
+                self.block_buf_b[..frames].copy_from_slice(&self.block_buf[..frames]);
+                self.cab.process_block_in_place(&mut self.block_buf[..frames]);
+                self.cab_b
+                    .process_block_in_place(&mut self.block_buf_b[..frames]);
+            } else {
+                self.cab.process_block_in_place(&mut self.block_buf[..frames]);
+            }
         }
 
         // Stage C: Independent FOH (1-2) and IEM (3-4) post-cab + stereo FX buses
@@ -343,6 +385,8 @@ impl RackDspProcessor {
         for i in 0..frames {
             self.swell_smooth += (p.swell_pedal - self.swell_smooth) * swell_alpha;
             let swell = self.swell_smooth * self.swell_smooth;
+            self.cab_blend_smooth += (p.cab_blend - self.cab_blend_smooth) * swell_alpha;
+            self.cab_spread_smooth += (p.cab_spread - self.cab_spread_smooth) * swell_alpha;
             self.tuner_mute_smooth += (tuner_target - self.tuner_mute_smooth) * tuner_alpha;
             let mute_g = self.tuner_mute_smooth;
             // Smooth 6 ms raised-cosine ramp after channel switch, IR swap, or NaN recovery
@@ -354,12 +398,31 @@ impl RackDspProcessor {
                 1.0
             };
 
-            let cab_raw = self.block_buf[i];
-            let cab_s = if cab_raw.is_finite() {
-                cab_raw
+            let cab_a_raw = self.block_buf[i];
+            let cab_a = if cab_a_raw.is_finite() {
+                cab_a_raw
             } else {
                 nan_detected = true;
                 0.0
+            };
+
+            let (cab_l, cab_r, stereo_cab) = if dual_cab {
+                let cab_b_raw = self.block_buf_b[i];
+                let cab_b = if cab_b_raw.is_finite() {
+                    cab_b_raw
+                } else {
+                    nan_detected = true;
+                    0.0
+                };
+                let (l, r) = mix_dual_cab_stereo(
+                    cab_a,
+                    cab_b,
+                    self.cab_blend_smooth,
+                    self.cab_spread_smooth,
+                );
+                (l, r, self.cab_spread_smooth > 1e-4)
+            } else {
+                (cab_a, cab_a, false)
             };
 
             // Primary stereo bus (FOH on 4-ch, or Monitor out on 2-ch MacBook testing)
@@ -368,15 +431,26 @@ impl RackDspProcessor {
             } else {
                 p.iem_room_thump
             };
-            let (pol_f, gr_f) =
+            let (pol_f_l, gr_f) =
                 self.foh_polish
-                    .process(cab_s, p.chug_tamer, p.cab_enabled, primary_room);
+                    .process(cab_l, p.chug_tamer, p.cab_enabled, primary_room);
+            let pol_f_r = if stereo_cab {
+                let (pr, gr_r) =
+                    self.foh_polish_r
+                        .process(cab_r, p.chug_tamer, p.cab_enabled, primary_room);
+                max_chug = max_chug.max(gr_r);
+                pr
+            } else {
+                pol_f_l
+            };
             max_chug = max_chug.max(gr_f);
-            self.post_cab_buf[i] = pol_f;
-            post_cab_pk = post_cab_pk.max(pol_f.abs());
-            let pf = pol_f * swell * switch_env;
+            let post_mono = 0.5 * (pol_f_l + pol_f_r);
+            self.post_cab_buf[i] = post_mono;
+            post_cab_pk = post_cab_pk.max(pol_f_l.abs().max(pol_f_r.abs()));
+            let pf_l = pol_f_l * swell * switch_env;
+            let pf_r = pol_f_r * swell * switch_env;
 
-            let foh_out = self.foh_fx.process(pf, pf, &fx_params);
+            let foh_out = self.foh_fx.process(pf_l, pf_r, &fx_params);
             last_harm_midi = foh_out.harm_detected_midi;
             last_harm_st = foh_out.harm_shift_st;
             max_duck = max_duck.max(foh_out.delay_duck_db);
@@ -394,14 +468,22 @@ impl RackDspProcessor {
             let base = i * out_channels;
             if run_split_iem {
                 // Dedicated IEM bus (Outs 3-4) with its own Room Thump / Mix Cut & trim!
-                let (pol_i, _) = self.iem_polish.process(
-                    cab_s,
+                let (pol_i_l, _) = self.iem_polish.process(
+                    cab_l,
                     p.chug_tamer,
                     p.cab_enabled,
                     p.iem_room_thump,
                 );
-                let pi = pol_i * swell * switch_env;
-                let iem_out = self.iem_fx.process(pi, pi, &fx_params);
+                let pol_i_r = if stereo_cab {
+                    self.iem_polish_r
+                        .process(cab_r, p.chug_tamer, p.cab_enabled, p.iem_room_thump)
+                        .0
+                } else {
+                    pol_i_l
+                };
+                let pi_l = pol_i_l * swell * switch_env;
+                let pi_r = pol_i_r * swell * switch_env;
+                let iem_out = self.iem_fx.process(pi_l, pi_r, &fx_params);
                 let (out_i_l, out_i_r, lim_gr_i, ni) = envelope_safety_limit_stereo(
                     iem_out.left * iem_gain * mute_g,
                     iem_out.right * iem_gain * mute_g,
@@ -771,8 +853,8 @@ impl Drop for HeadlessSimHandle {
 /// - Detects stalled audio callbacks and silently vanished USB devices every ~1.5 s.
 pub fn start_hardware(
     shared: Arc<RackShared>,
-    initial_ir_rx: rtrb::Consumer<Vec<f32>>,
-    initial_ir_recycle_tx: rtrb::Producer<Vec<f32>>,
+    initial_ir_rx: rtrb::Consumer<IrSwapPacket>,
+    initial_ir_recycle_tx: rtrb::Producer<IrSwapPacket>,
     opts: AudioOptions,
 ) -> RackHardwareHandles {
     let stop = Arc::new(AtomicBool::new(false));
@@ -783,7 +865,7 @@ pub fn start_hardware(
         // Take ownership of initial IR queues so first attach reuses them directly;
         // subsequent hot-plug reconnects cleanly rotate via `shared.swap_ir_channel()`.
         let mut pending_ir = Some((initial_ir_rx, initial_ir_recycle_tx));
-        let mut next_ir_pair = |shared: &Arc<RackShared>| -> (rtrb::Consumer<Vec<f32>>, rtrb::Producer<Vec<f32>>) {
+        let mut next_ir_pair = |shared: &Arc<RackShared>| -> (rtrb::Consumer<IrSwapPacket>, rtrb::Producer<IrSwapPacket>) {
             pending_ir
                 .take()
                 .unwrap_or_else(|| shared.swap_ir_channel())
@@ -980,8 +1062,8 @@ fn any_pro_device_present<I: Iterator<Item = cpal::Device>>(devices: Option<I>) 
 
 fn open_audio_session(
     shared: Arc<RackShared>,
-    mut ir_rx: rtrb::Consumer<Vec<f32>>,
-    mut ir_recycle_tx: rtrb::Producer<Vec<f32>>,
+    mut ir_rx: rtrb::Consumer<IrSwapPacket>,
+    mut ir_recycle_tx: rtrb::Producer<IrSwapPacket>,
     opts: &AudioOptions,
 ) -> Result<ActiveAudioSession, String> {
     // On Linux, pre-check `/proc/asound/cards` before invoking libasound enumeration
@@ -1096,7 +1178,9 @@ fn open_audio_session(
     });
 
     let init_ir = shared.build_initial_ir(sr as f64);
+    let init_ir_b = shared.build_initial_ir_b(sr as f64);
     let mut dsp = RackDspProcessor::new(sr, &init_ir);
+    dsp.set_ir_b_realtime(&init_ir_b);
     let shared_out = shared.clone();
     let mut mono_in = vec![0.0_f32; 2048];
     let broken_out = broken.clone();
@@ -1112,10 +1196,10 @@ fn open_audio_session(
                     promote_current_thread_realtime(80);
                 }
                 cb_out.fetch_add(1, Ordering::Relaxed);
-                // Check lock-free IR hot-swap queue
-                while let Ok(new_ir) = ir_rx.pop() {
-                    dsp.set_ir_realtime(&new_ir);
-                    let _ = ir_recycle_tx.push(new_ir);
+                // Check lock-free IR hot-swap queue (Cab A & Cab B)
+                while let Ok(pkt) = ir_rx.pop() {
+                    dsp.apply_ir_packet(&pkt);
+                    let _ = ir_recycle_tx.push(pkt);
                 }
 
                 let frames = data.len() / out_ch.max(1);
@@ -1175,8 +1259,8 @@ fn open_audio_session(
 /// Runs the real DSP processor at 48 kHz in a background thread when no audio hardware is open.
 fn spawn_headless_dsp_thread(
     shared: Arc<RackShared>,
-    mut ir_rx: rtrb::Consumer<Vec<f32>>,
-    mut ir_recycle_tx: rtrb::Producer<Vec<f32>>,
+    mut ir_rx: rtrb::Consumer<IrSwapPacket>,
+    mut ir_recycle_tx: rtrb::Producer<IrSwapPacket>,
 ) -> HeadlessSimHandle {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_bg = stop.clone();
@@ -1184,16 +1268,18 @@ fn spawn_headless_dsp_thread(
         let sr = 48_000.0_f32;
         let block = 256usize;
         let init_ir = shared.build_initial_ir(sr as f64);
+        let init_ir_b = shared.build_initial_ir_b(sr as f64);
         let mut dsp = RackDspProcessor::new(sr, &init_ir);
+        dsp.set_ir_b_realtime(&init_ir_b);
         let silence = vec![0.0_f32; block];
         let mut out = vec![0.0_f32; block * 4];
         let period = Duration::from_micros(((block as f64 / sr as f64) * 1e6) as u64);
 
         while !stop_bg.load(Ordering::Relaxed) {
             let t0 = Instant::now();
-            while let Ok(new_ir) = ir_rx.pop() {
-                dsp.set_ir_realtime(&new_ir);
-                let _ = ir_recycle_tx.push(new_ir);
+            while let Ok(pkt) = ir_rx.pop() {
+                dsp.apply_ir_packet(&pkt);
+                let _ = ir_recycle_tx.push(pkt);
             }
             let snap = shared.params.read().map(|p| p.clone()).unwrap_or_default();
             dsp.process_block(&silence, &mut out, 4, &snap, &shared);
@@ -1581,12 +1667,12 @@ mod tests {
         let (shared, _rx0, _rec0) = RackShared::new();
         let (mut rx1, _rec1) = shared.swap_ir_channel();
         shared.push_ir(vec![0.5, 0.25]);
-        assert_eq!(rx1.pop().unwrap(), vec![0.5, 0.25]);
+        assert_eq!(rx1.pop().unwrap().samples, vec![0.5, 0.25]);
 
         // Simulate disconnect + reconnect rotating to a fresh IR channel
         let (mut rx2, _rec2) = shared.swap_ir_channel();
         shared.push_ir(vec![0.9, 0.1]);
-        assert_eq!(rx2.pop().unwrap(), vec![0.9, 0.1]);
+        assert_eq!(rx2.pop().unwrap().samples, vec![0.9, 0.1]);
     }
 
     #[test]

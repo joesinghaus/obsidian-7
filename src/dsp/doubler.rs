@@ -141,16 +141,14 @@ impl StereoDoubler {
             return (left, right);
         }
 
-        // Sum stereo input to mono source for clean symmetric double-tracking
-        let mono = 0.5 * (left + right);
-
         // Advance incommensurate slow LFOs for human pick-timing & micro-pitch drift
         self.phase_l = (self.phase_l + TAU * 0.37 / self.sample_rate) % TAU;
         self.phase_r = (self.phase_r + TAU * 0.53 / self.sample_rate) % TAU;
 
-        // Subtle complementary mic-angle voicing
-        let src_l = self.tilt_l.process(mono);
-        let src_r = self.ap2.process(self.ap1.process(self.tilt_r.process(mono)));
+        // Preserve stereo L/R input (so panned Dual-Cab keeps Cab A on Left and runs Cab B
+        // through the humanized Right delay/drift path — identical to mono when left == right!)
+        let src_l = self.tilt_l.process(left);
+        let src_r = self.ap2.process(self.ap1.process(self.tilt_r.process(right)));
 
         let mask = self.buf_l.len() - 1;
         self.buf_l[self.write_pos] = src_l;

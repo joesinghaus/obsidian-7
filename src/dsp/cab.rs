@@ -53,6 +53,13 @@ pub struct LoadedIr {
     pub samples: Vec<f32>,
 }
 
+/// Lock-free IR hot-swap packet passed to the audio thread (`slot`: 0 = Cab A, 1 = Cab B).
+#[derive(Debug, Clone)]
+pub struct IrSwapPacket {
+    pub slot: u8,
+    pub samples: Vec<f32>,
+}
+
 /// Generate a realistic, studio-voiced built-in cabinet IR at `sample_rate`.
 ///
 /// Combines speaker enclosure resonance, boxiness carve, cone breakup presence,
@@ -766,6 +773,69 @@ pub fn normalize_ir(ir: &mut [f32]) {
             *s *= scale;
         }
     }
+}
+
+/// Phase- and time-align `ir_b` to `ref_ir` via cross-correlation across `±64` samples
+/// (`±1.33 ms` @ 48 kHz), automatically correcting both arrival-time skew and polarity
+/// inversion so blending any two built-in or custom `.wav` IRs stays punchy and comb-free.
+/// Runs strictly off the audio thread when loading/swapping IRs.
+pub fn align_ir_to_reference(ref_ir: &[f32], ir_b: &[f32]) -> Vec<f32> {
+    if ref_ir.is_empty() || ir_b.is_empty() {
+        return ir_b.to_vec();
+    }
+    const MAX_LAG: isize = 64;
+    let check_len = ref_ir.len().min(ir_b.len()).min(512);
+    let mut best_lag: isize = 0;
+    let mut best_corr: f64 = 0.0;
+    let mut best_abs: f64 = -1.0;
+
+    for lag in -MAX_LAG..=MAX_LAG {
+        let mut sum = 0.0_f64;
+        for i in 0..check_len {
+            let j = i as isize - lag;
+            if j >= 0 && (j as usize) < ir_b.len() {
+                sum += (ref_ir[i] as f64) * (ir_b[j as usize] as f64);
+            }
+        }
+        let a = sum.abs();
+        if a > best_abs {
+            best_abs = a;
+            best_corr = sum;
+            best_lag = lag;
+        }
+    }
+
+    let polarity = if best_corr < 0.0 { -1.0_f32 } else { 1.0_f32 };
+    let n = ir_b.len();
+    let mut aligned = vec![0.0_f32; n];
+    for i in 0..n {
+        let src = i as isize - best_lag;
+        if src >= 0 && (src as usize) < n {
+            aligned[i] = ir_b[src as usize] * polarity;
+        }
+    }
+    // Preserve exact L2 norm if shifting truncated any tiny tail
+    normalize_ir(&mut aligned);
+    aligned
+}
+
+/// Mix Cab A (`a`) and Cab B (`b`) into a balanced stereo pair `(left, right)`:
+/// - `blend`: `0.0` = 100% Cab A, `0.5` = 50/50, `1.0` = 100% Cab B.
+/// - `spread`: `0.0` = coherent mono sum `(L == R)`, `1.0` = hard L/R pan (Cab A Left, Cab B Right).
+///   Effective stereo spread smoothly tapers to `0` at `blend = 0.0` or `1.0` so neither ear
+///   ever drops silent when sweeping the blend knob!
+#[inline(always)]
+pub fn mix_dual_cab_stereo(a: f32, b: f32, blend: f32, spread: f32) -> (f32, f32) {
+    let bl = blend.clamp(0.0, 1.0);
+    let sp = spread.clamp(0.0, 1.0);
+    let mono = a * (1.0 - bl) + b * bl;
+    if sp <= 1e-5 {
+        return (mono, mono);
+    }
+    let eff = sp * (2.0 * bl.min(1.0 - bl));
+    let l = mono * (1.0 - eff) + a * eff;
+    let r = mono * (1.0 - eff) + b * eff;
+    (l, r)
 }
 
 /// Load a `.wav` cab IR from disk, mix to mono if stereo, resample to `target_sr`,

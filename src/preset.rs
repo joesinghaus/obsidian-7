@@ -68,12 +68,22 @@ pub struct ObsidianPreset {
     pub mark_eq_2200: f32,
     pub mark_eq_6600: f32,
 
-    // Cabinet IR ("obsidian_v30" | "shadow_dark" | "glass_open" | "acoustic_dread")
+    // Cabinet IR ("obsidian_v30" | "shadow_dark" | "glass_open" | "greenback_4x12" | "acoustic_dread")
     pub cab_enabled: bool,
     pub builtin_cab: String,
     pub active_ir_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_ir_path: Option<String>,
+
+    // Optional Dual-Cab Blending & Stereo Pan Spread (Cab B = 0% extra CPU when disabled)
+    pub dual_cab_enabled: bool,
+    pub builtin_cab_b: String,
+    pub active_ir_b_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_ir_b_path: Option<String>,
+    pub cab_blend: f32,
+    pub cab_spread: f32,
+    pub cab_auto_align: bool,
 
     // Chug Control, Low-End Mode & Stereo FX
     pub chug_tamer: f32,
@@ -155,6 +165,13 @@ impl Default for ObsidianPreset {
             builtin_cab: "obsidian_v30".to_string(),
             active_ir_name: BuiltinCab::ObsidianV30.name().to_string(),
             custom_ir_path: None,
+            dual_cab_enabled: false,
+            builtin_cab_b: "greenback_4x12".to_string(),
+            active_ir_b_name: BuiltinCab::GreenbackVintage.name().to_string(),
+            custom_ir_b_path: None,
+            cab_blend: 0.50,
+            cab_spread: 0.0,
+            cab_auto_align: true,
             chug_tamer: 0.28,
             room_thump: false,
             doubler_enabled: false,
@@ -215,6 +232,8 @@ impl ObsidianPreset {
         self.mark_eq_750 = self.mark_eq_750.clamp(-12.0, 12.0);
         self.mark_eq_2200 = self.mark_eq_2200.clamp(-12.0, 12.0);
         self.mark_eq_6600 = self.mark_eq_6600.clamp(-12.0, 12.0);
+        self.cab_blend = self.cab_blend.clamp(0.0, 1.0);
+        self.cab_spread = self.cab_spread.clamp(0.0, 1.0);
         self.chug_tamer = self.chug_tamer.clamp(0.0, 1.0);
         self.doubler_spread_ms = self.doubler_spread_ms.clamp(6.0, 28.0);
         self.chorus_rate_hz = self.chorus_rate_hz.clamp(0.15, 4.0);
@@ -268,6 +287,15 @@ impl ObsidianPreset {
         .to_string();
 
         let builtin_cab = match params.builtin_cab.value() {
+            CabPresetParam::ObsidianV30 => "obsidian_v30",
+            CabPresetParam::ShadowDark => "shadow_dark",
+            CabPresetParam::GlassOpen => "glass_open",
+            CabPresetParam::GreenbackVintage => "greenback_4x12",
+            CabPresetParam::AcousticDread => "acoustic_dread",
+        }
+        .to_string();
+
+        let builtin_cab_b = match params.builtin_cab_b.value() {
             CabPresetParam::ObsidianV30 => "obsidian_v30",
             CabPresetParam::ShadowDark => "shadow_dark",
             CabPresetParam::GlassOpen => "glass_open",
@@ -349,6 +377,17 @@ impl ObsidianPreset {
             builtin_cab,
             active_ir_name: active_ir_label.to_string(),
             custom_ir_path,
+            dual_cab_enabled: params.dual_cab_enabled.value(),
+            builtin_cab_b,
+            active_ir_b_name: BuiltinCab::from(params.builtin_cab_b.value()).name().to_string(),
+            custom_ir_b_path: params
+                .custom_ir_b_path
+                .lock()
+                .ok()
+                .and_then(|p| p.clone()),
+            cab_blend: params.cab_blend.value(),
+            cab_spread: params.cab_spread.value(),
+            cab_auto_align: params.cab_auto_align.value(),
             chug_tamer: params.chug_tamer.value(),
             room_thump: params.room_thump.value(),
             doubler_enabled: params.doubler_enabled.value(),
@@ -416,6 +455,16 @@ impl ObsidianPreset {
 
     pub fn builtin_cab_enum(&self) -> BuiltinCab {
         match self.builtin_cab.as_str() {
+            "shadow_dark" => BuiltinCab::ShadowDark,
+            "glass_open" => BuiltinCab::GlassOpen,
+            "greenback_4x12" => BuiltinCab::GreenbackVintage,
+            "acoustic_dread" => BuiltinCab::AcousticDread,
+            _ => BuiltinCab::ObsidianV30,
+        }
+    }
+
+    pub fn builtin_cab_b_enum(&self) -> BuiltinCab {
+        match self.builtin_cab_b.as_str() {
             "shadow_dark" => BuiltinCab::ShadowDark,
             "glass_open" => BuiltinCab::GlassOpen,
             "greenback_4x12" => BuiltinCab::GreenbackVintage,
@@ -642,6 +691,17 @@ impl ObsidianPreset {
     }
 
     #[cfg(feature = "plugin")]
+    pub fn cab_b_preset_param(&self) -> CabPresetParam {
+        match self.builtin_cab_b.as_str() {
+            "shadow_dark" => CabPresetParam::ShadowDark,
+            "glass_open" => CabPresetParam::GlassOpen,
+            "greenback_4x12" => CabPresetParam::GreenbackVintage,
+            "acoustic_dread" => CabPresetParam::AcousticDread,
+            _ => CabPresetParam::ObsidianV30,
+        }
+    }
+
+    #[cfg(feature = "plugin")]
     pub fn harm_scale_param(&self) -> HarmScaleParam {
         match self.harm_scale.as_str() {
             "harm_min" => HarmScaleParam::HarmonicMinor,
@@ -719,6 +779,11 @@ impl ObsidianPreset {
         set_p(setter, &params.mark_eq_6600, p.mark_eq_6600);
         set_p(setter, &params.cab_enabled, p.cab_enabled);
         set_p(setter, &params.builtin_cab, p.cab_preset_param());
+        set_p(setter, &params.dual_cab_enabled, p.dual_cab_enabled);
+        set_p(setter, &params.builtin_cab_b, p.cab_b_preset_param());
+        set_p(setter, &params.cab_blend, p.cab_blend);
+        set_p(setter, &params.cab_spread, p.cab_spread);
+        set_p(setter, &params.cab_auto_align, p.cab_auto_align);
         set_p(setter, &params.chug_tamer, p.chug_tamer);
         set_p(setter, &params.room_thump, p.room_thump);
         set_p(setter, &params.doubler_enabled, p.doubler_enabled);

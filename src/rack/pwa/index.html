@@ -603,9 +603,12 @@
       <div class="card">
         <div class="card-hd">
           <div class="card-title"><span class="card-pip"></span>Cabinet IR Convolver</div>
-          <button class="pill" id="btn-cab" onclick="toggleBool('cab_enabled')">CAB ON</button>
+          <div style="display:flex;gap:6px;">
+            <button class="pill" id="btn-dual-cab" onclick="toggleBool('dual_cab_enabled')">CAB B OFF</button>
+            <button class="pill" id="btn-cab" onclick="toggleBool('cab_enabled')">CAB ON</button>
+          </div>
         </div>
-        <div class="pill-row" style="margin-bottom:10px;">
+        <div class="pill-row" style="margin-bottom:8px;">
           <button class="pill" data-cab="obsidian_v30" onclick="send({cmd:'select_cab',cab:'obsidian_v30'})">4x12 V30</button>
           <button class="pill" data-cab="shadow_dark" onclick="send({cmd:'select_cab',cab:'shadow_dark'})">4x12 Dark</button>
           <button class="pill" data-cab="greenback_4x12" onclick="send({cmd:'select_cab',cab:'greenback_4x12'})">4x12 Grnbk</button>
@@ -613,8 +616,30 @@
           <button class="pill" data-cab="acoustic_dread" onclick="send({cmd:'select_cab',cab:'acoustic_dread'})">Acoustic</button>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;background:var(--card2);border-radius:6px;border:1px solid #242a38;">
-          <span style="font-size:12px;color:#d1d9e8;">Active: <strong id="ir-name">Obsidian 4x12 V30</strong></span>
-          <label class="pill" style="cursor:pointer;">Upload .WAV<input type="file" accept=".wav,audio/wav" style="display:none" onchange="uploadIr(this)" /></label>
+          <span style="font-size:12px;color:#d1d9e8;">Cab A: <strong id="ir-name">Obsidian 4x12 V30</strong></span>
+          <label class="pill" style="cursor:pointer;">Upload A .WAV<input type="file" accept=".wav,audio/wav" style="display:none" onchange="uploadIr(this)" /></label>
+        </div>
+
+        <div id="dual-cab-box" style="margin-top:10px;padding-top:10px;border-top:1px solid #242a38;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+            <span style="font-size:11px;font-weight:700;letter-spacing:.06em;color:#8bbce8;">DUAL CAB B (BLEND &amp; STEREO PAN)</span>
+            <button class="pill" id="btn-cab-align" onclick="toggleBool('cab_auto_align')">PHASE ALIGN</button>
+          </div>
+          <div class="pill-row" style="margin-bottom:8px;">
+            <button class="pill" data-cabb="obsidian_v30" onclick="send({cmd:'select_cab_b',cab:'obsidian_v30'})">4x12 V30</button>
+            <button class="pill" data-cabb="shadow_dark" onclick="send({cmd:'select_cab_b',cab:'shadow_dark'})">4x12 Dark</button>
+            <button class="pill" data-cabb="greenback_4x12" onclick="send({cmd:'select_cab_b',cab:'greenback_4x12'})">4x12 Grnbk</button>
+            <button class="pill" data-cabb="glass_open" onclick="send({cmd:'select_cab_b',cab:'glass_open'})">2x12 Clean</button>
+            <button class="pill" data-cabb="acoustic_dread" onclick="send({cmd:'select_cab_b',cab:'acoustic_dread'})">Acoustic</button>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;margin-bottom:10px;background:var(--card2);border-radius:6px;border:1px solid #242a38;">
+            <span style="font-size:12px;color:#b8d7f4;">Cab B: <strong id="ir-b-name">Greenback 4x12 Vintage</strong></span>
+            <label class="pill" style="cursor:pointer;">Upload B .WAV<input type="file" accept=".wav,audio/wav" style="display:none" onchange="uploadIrB(this)" /></label>
+          </div>
+          <div class="slider-grid">
+            <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">BLEND (A ↔ B)</span><span class="ctrl-val" id="v-cab_blend">50%</span></div><input type="range" id="s-cab_blend" min="0" max="1" step="0.01" oninput="setNum('cab_blend', this.value)" /></div>
+            <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">STEREO PAN</span><span class="ctrl-val" id="v-cab_spread">0%</span></div><input type="range" id="s-cab_spread" min="0" max="1" step="0.01" oninput="setNum('cab_spread', this.value)" /></div>
+          </div>
         </div>
       </div>
 
@@ -1083,14 +1108,29 @@
         renderGeqTrack(k, p[k] || 0);
       });
 
-      // Cab & Chug
+      // Cab & Dual-Cab & Chug
       const btnCab = document.getElementById('btn-cab');
       btnCab.textContent = p.cab_enabled ? 'CAB ON' : 'BYPASS';
       btnCab.className = 'pill ' + (p.cab_enabled ? 'on light-text' : '');
       document.querySelectorAll('[data-cab]').forEach(b => {
-        b.className = 'pill ' + (b.dataset.cab === p.builtin_cab ? 'fx-on' : '');
+        b.className = 'pill ' + (!p.custom_ir_path && b.dataset.cab === p.builtin_cab ? 'fx-on' : '');
       });
       document.getElementById('ir-name').textContent = p.active_ir_name || 'Obsidian 4x12 V30';
+
+      const dualCabOn = !!p.dual_cab_enabled;
+      const btnDualCab = document.getElementById('btn-dual-cab');
+      btnDualCab.textContent = dualCabOn ? 'CAB B ON' : 'CAB B OFF';
+      btnDualCab.className = 'pill ' + (dualCabOn ? 'fx-on' : '');
+      document.getElementById('dual-cab-box').style.opacity = dualCabOn ? '1' : '0.52';
+      document.getElementById('btn-cab-align').className = 'pill ' + (p.cab_auto_align !== false ? 'ok-on' : '');
+      document.querySelectorAll('[data-cabb]').forEach(b => {
+        b.className = 'pill ' + (dualCabOn && !p.custom_ir_b_path && b.dataset.cabb === (p.builtin_cab_b || 'greenback_4x12') ? 'fx-on' : '');
+      });
+      document.getElementById('ir-b-name').textContent = p.active_ir_b_name || 'Greenback 4x12 Vintage';
+      setSlider('cab_blend', p.cab_blend ?? 0.5, Math.round((p.cab_blend ?? 0.5) * 100) + '%');
+      const sp = p.cab_spread ?? 0;
+      setSlider('cab_spread', sp, sp < 0.01 ? 'MONO' : Math.round(sp * 100) + '% L/R');
+
       setSlider('chug_tamer', p.chug_tamer, Math.round(p.chug_tamer * 100) + '%');
 
       // Drop-Tune & Wah
@@ -1736,9 +1776,23 @@
       try {
         const res = await fetch('/api/ir', { method: 'POST', body: fd });
         const data = await res.json();
-        showToast(data.ok ? `Loaded IR: ${data.name}` : `Error: ${data.error}`);
+        showToast(data.ok ? `Loaded IR A: ${data.name}` : `Error: ${data.error}`);
       } catch (e) {
         showToast('Upload failed');
+      }
+      input.value = '';
+    }
+
+    async function uploadIrB(input) {
+      if (!input.files || !input.files[0]) return;
+      const fd = new FormData();
+      fd.append('file', input.files[0]);
+      try {
+        const res = await fetch('/api/ir_b', { method: 'POST', body: fd });
+        const data = await res.json();
+        showToast(data.ok ? `Loaded IR B: ${data.name}` : `Error: ${data.error}`);
+      } catch (e) {
+        showToast('Upload B failed');
       }
       input.value = '';
     }
