@@ -40,8 +40,9 @@ What `install.sh` configures automatically:
 - Compiles `obsidian-rack` with Cortex-A76 native SIMD optimizations (`-C target-cpu=native`)
 - Installs `/etc/security/limits.d/99-obsidian-rt.conf` (`rtprio 95`, `memlock unlimited`)
 - Locks all 4 Pi 5 cores to the `performance` governor (eliminates frequency-scaling audio dropouts)
-- Isolates **CPU Core 3** (`isolcpus=3 nohz_full=3 rcu_nocbs=3 irqaffinity=0-2`) exclusively for `obsidian-rack`'s `SCHED_FIFO` audio threads while keeping Linux, Wi-Fi, MIDI, and the PWA server on Cores 0–2
-- Installs and enables `obsidian-rack.service` (`--audio-device M4 --buffer-size 64 --sample-rate 48000 --audio-core 3`, serving the PWA on port `80`)
+- Isolates **CPU Core 3** (`isolcpus=3 nohz_full=3 rcu_nocbs=3 irqaffinity=0-2`) and disables USB autosuspend (`usbcore.autosuspend=-1`) so Linux, Wi-Fi, MIDI, and the PWA server stay on Cores 0–2 while audio/MIDI USB interfaces never power-save
+- Disables Linux RT throttling (`kernel.sched_rt_runtime_us = -1`), swap (`dphys-swapfile` / `vm.swappiness = 0`), and noisy background timers/daemons (`apt-daily*`, `bluetooth`, `ModemManager`, `cups`) to prevent shared L3 cache / RAM bursts mid-gig
+- Installs and enables `obsidian-rack.service` (`--audio-device M4 --buffer-size 64 --sample-rate 48000 --audio-core 3`, `OOMScoreAdjust=-900`, serving the PWA on port `80`)
 - Installs least-privilege `/etc/sudoers.d/obsidian-rfkill` so the PWA's **Show Mode / Radio Silence** button kills Wi-Fi cleanly
 - Persists presets, custom `.wav` IRs, setlists, and last state atomically under `/var/lib/obsidian-7`
 

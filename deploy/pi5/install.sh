@@ -61,8 +61,26 @@ RuntimeWatchdogSec=10s
 RebootWatchdogSec=2min
 EOF
 
-echo "==> Isolating CPU Core 3 exclusively for real-time audio threads..."
+echo "==> Isolating CPU Core 3 & disabling USB autosuspend for audio stability..."
 sudo "${DEPLOY_DIR}/setup_core_isolation.sh" enable
+
+echo "==> Applying real-time kernel sysctls (no RT throttling, zero swappiness)..."
+cat <<'EOF' | sudo tee /etc/sysctl.d/99-obsidian-audio.conf >/dev/null
+# Allow dedicated Core 3 SCHED_FIFO audio threads without 50 ms RT throttling pauses
+kernel.sched_rt_runtime_us = -1
+# Keep all memory resident in RAM (never page out audio/IR buffers)
+vm.swappiness = 0
+EOF
+sudo sysctl --system >/dev/null || true
+
+echo "==> Disabling swap & noisy background services/timers (prevents L3 cache / RAM bursts mid-gig)..."
+sudo systemctl disable --now dphys-swapfile.service 2>/dev/null || true
+sudo swapoff -a 2>/dev/null || true
+for unit in \
+  apt-daily.timer apt-daily-upgrade.timer man-db.timer \
+  bluetooth.service ModemManager.service triggerhappy.service cups.service; do
+  sudo systemctl disable --now "${unit}" 2>/dev/null || true
+done
 
 echo "==> Installing & enabling obsidian-rack systemd service..."
 sed "s/OBSIDIAN_USER/${RUN_USER}/g" "${DEPLOY_DIR}/obsidian-rack.service" \
