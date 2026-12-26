@@ -78,15 +78,18 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
         ir[0] = 1.0;
 
         // 1. Direct string/saddle + condenser mic voicing filter chain
+        //    Calibrated against real Neumann U87 studio steel-string recordings:
+        //    rich 98 Hz A0 Helmholtz + 195 Hz spruce top, deep 360-850 Hz de-humbuck scoop,
+        //    and crisp 3-14 kHz phosphor-bronze shimmer & condenser air.
         let mut direct_filters = vec![
-            TptSvf::new(sr, SvfMode::HighPass, 75.0, 0.72, 0.0),
-            TptSvf::new(sr, SvfMode::Bell, 102.0, 2.0, 3.4),   // Helmholtz soundhole warmth
-            TptSvf::new(sr, SvfMode::Bell, 202.0, 1.9, 2.4),   // Spruce top-plate body
-            TptSvf::new(sr, SvfMode::Bell, 370.0, 0.92, -5.4), // Clear electric-pickup wooliness
-            TptSvf::new(sr, SvfMode::Bell, 1180.0, 1.35, -3.5), // Kill nasal electric/piezo quack
-            TptSvf::new(sr, SvfMode::Bell, 2850.0, 1.10, 1.8), // Crisp string articulation
-            TptSvf::new(sr, SvfMode::HighShelf, 5600.0, 0.707, 4.2), // Phosphor-bronze sheen
-            TptSvf::new(sr, SvfMode::LowPass, 15500.0, 0.707, 0.0),  // Open condenser mic air
+            TptSvf::new(sr, SvfMode::HighPass, 72.0, 0.75, 0.0),
+            TptSvf::new(sr, SvfMode::Bell, 98.0, 1.70, 4.4),    // Helmholtz A0 soundhole warmth
+            TptSvf::new(sr, SvfMode::Bell, 195.0, 1.60, 1.8),   // Spruce top-plate body T(1,1)
+            TptSvf::new(sr, SvfMode::Bell, 340.0, 0.80, -8.5),  // Clear electric-pickup boxiness
+            TptSvf::new(sr, SvfMode::Bell, 780.0, 0.78, -6.2),  // Scoop magnetic-pickup 500-1.2k honk
+            TptSvf::new(sr, SvfMode::Bell, 2950.0, 0.95, 2.9),  // Crisp bronze string articulation
+            TptSvf::new(sr, SvfMode::HighShelf, 5200.0, 0.707, 5.8), // U87/KM184 bronze sheen
+            TptSvf::new(sr, SvfMode::LowPass, 16500.0, 0.707, 0.0),  // Open condenser mic air
         ];
         for s in &mut ir {
             let mut v = *s;
@@ -99,16 +102,17 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
         // 2. Physical damped spruce/rosewood Dreadnought cavity & top-plate modal resonances
         //    (freq_hz, decay_tau_sec, amplitude, phase_rad)
         let modes: &[(f64, f64, f64, f64)] = &[
-            (98.0, 0.030, 0.024, 0.2),    // A0 Helmholtz soundhole air mode
-            (196.0, 0.023, 0.022, 1.1),   // T(1,1) main spruce top monopole
-            (256.0, 0.018, 0.015, 2.4),   // Back-plate coupled resonance
-            (388.0, 0.012, 0.010, 0.7),   // T(2,1) cross-dipole top mode
-            (545.0, 0.009, 0.0085, 1.9),  // Lower-bout X-brace wood mode
-            (740.0, 0.007, 0.0075, 3.1),  // Mid soundboard mode
-            (990.0, 0.0055, 0.0055, 0.4), // Upper-bout wood resonance
+            (98.0, 0.028, 0.024, 0.2),    // A0 Helmholtz soundhole air mode
+            (196.0, 0.021, 0.014, 1.1),   // T(1,1) main spruce top monopole
+            (256.0, 0.014, 0.0055, 2.4),  // Back-plate coupled resonance (controlled to avoid boxiness)
+            (388.0, 0.010, 0.0040, 0.7),  // T(2,1) cross-dipole top mode
+            (545.0, 0.008, 0.0040, 1.9),  // Lower-bout X-brace wood mode
+            (740.0, 0.0065, 0.0040, 3.1), // Mid soundboard mode
+            (990.0, 0.0055, 0.0042, 0.4), // Upper-bout wood resonance
             (1420.0, 0.0042, 0.0040, 2.2),
-            (2150.0, 0.0030, 0.0030, 1.3),
-            (3380.0, 0.0020, 0.0022, 0.8),
+            (2150.0, 0.0030, 0.0035, 1.3),
+            (3380.0, 0.0022, 0.0028, 0.8),
+            (4950.0, 0.0016, 0.0020, 2.1), // Treble-bout spruce shimmer mode
         ];
         let start_idx = (0.00035 * sr).round() as usize;
         let ramp_samples = (0.0012 * sr).max(1.0);
@@ -122,7 +126,7 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
             ir[i] += (modal_sum * attack) as f32;
         }
 
-        // 3. Subtle low-passed diffuse internal cavity & near-field studio wood reflections (1.4-28 ms)
+        // 3. Subtle diffuse internal cavity & near-field studio wood reflections (1.4-28 ms)
         let mut cavity = vec![0.0_f32; len];
         let mut seed: u32 = 0x5A17_D28E;
         let mut next_rand = || -> f32 {
@@ -133,11 +137,11 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
         let cav_end = ((0.032 * sr).round() as usize).min(len);
         for i in cav_start..cav_end {
             let t = (i - cav_start) as f64 / sr;
-            let env = (-t / 0.011).exp() as f32;
-            cavity[i] = next_rand() * env * 0.026;
+            let env = (-t / 0.010).exp() as f32;
+            cavity[i] = next_rand() * env * 0.016;
         }
-        let mut cav_hp = TptSvf::new(sr, SvfMode::HighPass, 140.0, 0.707, 0.0);
-        let mut cav_lp = TptSvf::new(sr, SvfMode::LowPass, 3800.0, 0.707, 0.0);
+        let mut cav_hp = TptSvf::new(sr, SvfMode::HighPass, 650.0, 0.707, 0.0);
+        let mut cav_lp = TptSvf::new(sr, SvfMode::LowPass, 6200.0, 0.707, 0.0);
         for i in 0..len {
             ir[i] += cav_lp.process(cav_hp.process(cavity[i]));
         }

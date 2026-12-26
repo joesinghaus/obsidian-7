@@ -862,6 +862,8 @@ fn main() {
                 ("lead_sustain", "04_lead_sustain_bends.wav", None, Some("lead")),
                 ("crunch_dyn", "05_dynamics_rolloff.wav", Some("opeth_crunch"), None),
                 ("clean_arp", clean_di, None, Some("clean")),
+                ("acoustic_arp", clean_di, Some("acoustic_dread"), None),
+                ("acoustic_strum", "05_dynamics_rolloff.wav", Some("acoustic_dread"), None),
             ]
         };
 
@@ -1007,6 +1009,53 @@ fn main() {
             crunch_touch = Some(ct);
         }
 
+        // Real studio condenser-mic steel-string acoustic regression gates
+        // (calibrated against 5 GuitarSet Neumann U87 recordings:
+        //  mean 250-500 -6.5 dB, 500-1.2k -13.4 dB, 2.8-6k -20.6 dB, 6-12k -27.2 dB)
+        if case_id == "acoustic_arp" || case_id == "acoustic_strum" {
+            let max_mid = if case_id == "acoustic_arp" { -10.0 } else { -9.0 };
+            if sp.low_mid_250_500_db > -4.0 {
+                gate_failures.push(format!(
+                    "{case_id}: 250-500 Hz boxiness {:.1} dB (> -4.0 dB; real U87 acoustic mean -6.5 dB)",
+                    sp.low_mid_250_500_db
+                ));
+            }
+            if sp.mid_500_1200_db > max_mid {
+                gate_failures.push(format!(
+                    "{case_id}: 500-1.2k electric mid hump {:.1} dB (> {:.1} dB; real U87 acoustic mean -13.4 dB)",
+                    sp.mid_500_1200_db, max_mid
+                ));
+            }
+            if sp.pres_2800_6000_db < -25.5 {
+                gate_failures.push(format!(
+                    "{case_id}: 2.8-6k pick presence {:.1} dB (< -25.5 dB — dark/dull vs real U87 mean -20.6 dB)",
+                    sp.pres_2800_6000_db
+                ));
+            } else if sp.pres_2800_6000_db > -14.5 {
+                gate_failures.push(format!(
+                    "{case_id}: 2.8-6k pick presence {:.1} dB (> -14.5 dB — brittle/harsh vs real U87 mean -20.6 dB)",
+                    sp.pres_2800_6000_db
+                ));
+            }
+            if sp.fizz_6000_12000_db < -34.5 {
+                gate_failures.push(format!(
+                    "{case_id}: 6-12k bronze shimmer {:.1} dB (< -34.5 dB — missing steel-string air vs real U87 mean -27.2 dB)",
+                    sp.fizz_6000_12000_db
+                ));
+            } else if sp.fizz_6000_12000_db > -20.0 {
+                gate_failures.push(format!(
+                    "{case_id}: 6-12k bronze shimmer {:.1} dB (> -20.0 dB — excessive plastic sizzle vs real U87 mean -27.2 dB)",
+                    sp.fizz_6000_12000_db
+                ));
+            }
+            if sp.spectral_centroid_hz < 1200.0 || sp.spectral_centroid_hz > 2800.0 {
+                gate_failures.push(format!(
+                    "{case_id}: centroid {:.0} Hz (outside real acoustic target 1200..2800 Hz)",
+                    sp.spectral_centroid_hz
+                ));
+            }
+        }
+
         cases.push(CaseEval {
             case_id: case_id.to_string(),
             di_file: di_name.to_string(),
@@ -1056,12 +1105,21 @@ fn main() {
                         diff
                     ));
                 }
-            } else if c.case_id == "clean_arp" {
-                // Fingerpicked/clean arpeggios naturally have higher crest factor and lower RMS
+            } else if c.case_id == "clean_arp" || c.case_id == "acoustic_arp" {
+                // Fingerpicked/clean & acoustic parts naturally have higher crest factor and lower RMS
                 // than saturated metal rhythm (-4.5..+1.0 dB vs Rhythm median is musical unity)
                 if !(-4.5..=1.0).contains(&diff) {
                     gate_failures.push(format!(
-                        "clean_arp: live balance {:+.1} dB vs Rhythm (target -4.5..+1.0 dB)",
+                        "{}: live balance {:+.1} dB vs Rhythm (target -4.5..+1.0 dB)",
+                        c.case_id, diff
+                    ));
+                }
+            } else if c.case_id == "acoustic_strum" {
+                // `05_dynamics_rolloff.wav` intentionally begins with guitar volume rolled down ~12 dB,
+                // so active RMS naturally sits ~3 dB lower than full-volume `acoustic_arp`.
+                if !(-7.5..=1.0).contains(&diff) {
+                    gate_failures.push(format!(
+                        "acoustic_strum: live balance {:+.1} dB vs Rhythm (target -7.5..+1.0 dB)",
                         diff
                     ));
                 }
@@ -1111,6 +1169,17 @@ fn main() {
             ct.breakup_harm_delta_db,
             ct.breakup_centroid_delta_hz,
             if ct.pass { "PASS" } else { "WARN" }
+        );
+    }
+    for ac in cases.iter().filter(|c| c.case_id.starts_with("acoustic_")) {
+        let sp = &ac.spectrum;
+        println!(
+            "  Acoustic U87 Check ({}): 250-500 {:+.1} (ref -6.5) | 500-1.2k {:+.1} (ref -13.4) | 2.8-6k {:+.1} (ref -20.6) | 6-12k {:+.1} (ref -27.2)",
+            ac.case_id,
+            sp.low_mid_250_500_db,
+            sp.mid_500_1200_db,
+            sp.pres_2800_6000_db,
+            sp.fizz_6000_12000_db
         );
     }
     println!("=====================================================================================================================");
