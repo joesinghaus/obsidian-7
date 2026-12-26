@@ -6,6 +6,7 @@
 //! Usage:
 //!   obsidian-rack --port 8080 --buffer-size 128 --sample-rate 48000
 //!   obsidian-rack --port 8080 --audio-device "M4" --buffer-size 64
+//!   obsidian-rack --port 8080 --bind 0.0.0.0       # expose to Android over LAN Wi-Fi
 //!   obsidian-rack --port 8080 --no-input          # output-only (Mac/PWA testing)
 
 use obsidian_7::rack::engine::{
@@ -18,7 +19,13 @@ use std::net::{SocketAddr, UdpSocket};
 #[tokio::main]
 async fn main() {
     let mut port: u16 = 8080;
-    let mut bind_ip = "0.0.0.0".to_string();
+    // Default to localhost-only on macOS so shared Wi-Fi networks cannot reach the rack API;
+    // keep 0.0.0.0 on Linux / Raspberry Pi 5 where the WPA-protected hotspot is the boundary.
+    let mut bind_ip = if cfg!(target_os = "macos") {
+        "127.0.0.1".to_string()
+    } else {
+        "0.0.0.0".to_string()
+    };
     let mut audio_opts = AudioOptions::default();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -91,7 +98,11 @@ async fn main() {
     println!("  OBSIDIAN-7 STANDALONE RACK + ANDROID PWA");
     println!("============================================================");
     println!("  Local UI:   http://localhost:{port}");
-    println!("  Android Wi-Fi URL: http://{lan_ip}:{port}");
+    if bind_ip == "127.0.0.1" || bind_ip == "::1" {
+        println!("  LAN Access: Localhost only (pass --bind 0.0.0.0 for Android Wi-Fi)");
+    } else {
+        println!("  Android Wi-Fi URL: http://{lan_ip}:{port}");
+    }
     println!("  Audio I/O:  {audio_dev}");
     println!("  MIDI I/O:   {midi_dev}");
     println!("  Active IR:  {active_ir}");
