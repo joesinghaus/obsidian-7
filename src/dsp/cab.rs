@@ -450,27 +450,173 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
         return ir;
     }
 
+    // Physical dual-mic + modal paper-cone impulse response synthesizer for GreenbackVintage:
+    // Models a vintage 1970s Marshall 1960AX 4x12 loaded with Celestion G12M-25 Greenbacks,
+    // captured with a phase-aligned Neumann KM184 small-diaphragm condenser (56%, silky
+    // glassy arpeggio chime & smooth top) blended with a Beyerdynamic M160 hypercardioid
+    // ribbon (44%, warm woody 200-450 Hz British chest & punchy crunch breakup).
+    if cab == BuiltinCab::GreenbackVintage {
+        let len = BUILTIN_IR_LEN;
+
+        let mut mic184 = vec![0.0_f32; len];
+        let mut mic160 = vec![0.0_f32; len];
+        mic184[0] = 1.0;
+
+        // Tight studio phase alignment (~1.3 cm off-axis path offset)
+        let d160_samples = 0.000038 * sr;
+        let d160_i = d160_samples.floor() as usize;
+        let d160_frac = (d160_samples - d160_i as f64) as f32;
+        if d160_i + 1 < len {
+            mic160[d160_i] = 1.0 - d160_frac;
+            mic160[d160_i + 1] = d160_frac;
+        }
+
+        // Physical vintage 1960AX birch enclosure standing-wave & baffle reflections (0.48 - 7.0 ms)
+        let cab_refl: &[(f64, f32)] = &[
+            (0.00048, -0.095),
+            (0.00100, 0.076),
+            (0.00165, -0.058),
+            (0.00250, 0.044),
+            (0.00365, -0.030),
+            (0.00515, 0.019),
+            (0.00695, -0.012),
+        ];
+        for &(delay_sec, amp) in cab_refl {
+            let idx = (delay_sec * sr).round() as usize;
+            if idx > 0 && idx < len {
+                mic184[idx] += amp;
+                let idx2 = (idx + d160_i).min(len - 1);
+                mic160[idx2] += amp * 0.84;
+            }
+        }
+
+        // Mic 1 (Neumann KM184 Condenser): silky open chime, warm 275 Hz wood body,
+        // clean 1.38 kHz cone-edge dip (zero 1.5 kHz honk), smooth un-notched 3.5-6 kHz air
+        let mut f184 = vec![
+            TptSvf::new(sr, SvfMode::HighPass, 66.0, 0.80, 0.0),
+            TptSvf::new(sr, SvfMode::Bell, 275.0, 0.78, 1.5),
+            TptSvf::new(sr, SvfMode::Bell, 1380.0, 0.76, -5.8),
+            TptSvf::new(sr, SvfMode::Bell, 3900.0, 1.15, 1.4),
+            TptSvf::new(sr, SvfMode::LowPass, 5500.0, 0.76, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 6500.0, 0.707, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 7600.0, 0.707, 0.0),
+        ];
+        for s in &mut mic184 {
+            let mut v = *s;
+            for f in &mut f184 {
+                v = f.process(v);
+            }
+            *s = v;
+        }
+
+        // Mic 2 (Beyerdynamic M160 Ribbon): rich woody 250-450 Hz British body, warm 700 Hz
+        // growl, smooth G12M-25 upper-mid crunch without V30 harshness
+        let mut f160 = vec![
+            TptSvf::new(sr, SvfMode::HighPass, 70.0, 0.82, 0.0),
+            TptSvf::new(sr, SvfMode::Bell, 260.0, 0.78, 2.4),
+            TptSvf::new(sr, SvfMode::Bell, 680.0, 0.95, 1.2),
+            TptSvf::new(sr, SvfMode::Bell, 1420.0, 0.80, -5.4),
+            TptSvf::new(sr, SvfMode::Bell, 2650.0, 1.05, 1.6),
+            TptSvf::new(sr, SvfMode::LowPass, 5100.0, 0.76, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 6150.0, 0.707, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 7250.0, 0.707, 0.0),
+        ];
+        for s in &mut mic160 {
+            let mut v = *s;
+            for f in &mut f160 {
+                v = f.process(v);
+            }
+            *s = v;
+        }
+
+        let mut ir = vec![0.0_f32; len];
+        for i in 0..len {
+            ir[i] = mic184[i] * 0.58 + mic160[i] * 0.42;
+        }
+
+        // Physical damped 12" Celestion G12M-25 lightweight paper-cone breakup modes
+        let cone_modes: &[(f64, f64, f64, f64)] = &[
+            (275.0, 0.0022, 0.0055, 0.3),
+            (455.0, 0.0020, -0.0045, 1.4),
+            (690.0, 0.0019, 0.0065, 2.6),
+            (1020.0, 0.0017, -0.0070, 0.8),
+            (1360.0, 0.0015, -0.0080, 2.0),
+            (1780.0, 0.0014, 0.0065, 0.5),
+            (2280.0, 0.0012, 0.0075, 1.9),
+            (2920.0, 0.0011, -0.0055, 2.9),
+            (3620.0, 0.0009, 0.0065, 1.1),
+            (4420.0, 0.0008, 0.0055, 2.2),
+        ];
+        let m_start = (0.00020 * sr).round() as usize;
+        let m_ramp = (0.00045 * sr).max(1.0);
+        for i in m_start..len {
+            let t = (i - m_start) as f64 / sr;
+            let atk = ((i - m_start) as f64 / m_ramp).min(1.0);
+            let mut sum = 0.0_f64;
+            for &(freq, tau, amp, phase) in cone_modes {
+                sum += amp * (-t / tau).exp() * (std::f64::consts::TAU * freq * t + phase).sin();
+            }
+            ir[i] += (sum * atk) as f32;
+        }
+
+        // Subtle band-limited diffuse vintage cabinet micro-reflections (2.1 - 12 ms)
+        let mut er = vec![0.0_f32; len];
+        let mut seed: u32 = 0x1960_A160;
+        let mut next_rand = || -> f32 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((seed >> 8) as f32 / 8_388_608.0) - 1.0
+        };
+        let er_start = (0.0021 * sr).round() as usize;
+        let er_end = ((0.012 * sr).round() as usize).min(len);
+        for i in er_start..er_end {
+            let t = (i - er_start) as f64 / sr;
+            let env = (-t / 0.0040).exp() as f32;
+            er[i] = next_rand() * env * 0.020;
+        }
+        let mut er_hp = TptSvf::new(sr, SvfMode::HighPass, 210.0, 0.707, 0.0);
+        let mut er_lp = TptSvf::new(sr, SvfMode::LowPass, 3400.0, 0.707, 0.0);
+        for i in 0..len {
+            ir[i] += er_lp.process(er_hp.process(er[i]));
+        }
+
+        // Subsonic guard & smooth vintage speaker cone HF rolloff (> 7.2 kHz)
+        let mut post_cab = vec![
+            TptSvf::new(sr, SvfMode::HighPass, 56.0, 0.75, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 7200.0, 0.707, 0.0),
+        ];
+        for s in &mut ir {
+            let mut v = *s;
+            for f in &mut post_cab {
+                v = f.process(v);
+            }
+            *s = v;
+        }
+
+        let fade = 128.min(len);
+        for i in 0..fade {
+            let t = (fade - 1 - i) as f32 / fade as f32;
+            ir[len - fade + i] *= 0.5 * (1.0 - (std::f32::consts::PI * (1.0 - t)).cos());
+        }
+
+        normalize_ir(&mut ir);
+        return ir;
+    }
+
     let len = BUILTIN_IR_LEN;
     let mut ir = vec![0.0_f32; len];
     ir[0] = 1.0;
 
     // Subtle 4x12 birch enclosure reflections (gentle amplitudes avoid harsh HF comb spikes)
     let refl: &[(f64, f32)] = match cab {
-        BuiltinCab::ObsidianV30 | BuiltinCab::ShadowDark => unreachable!(),
+        BuiltinCab::ObsidianV30 | BuiltinCab::ShadowDark | BuiltinCab::GreenbackVintage => {
+            unreachable!()
+        }
         BuiltinCab::GlassOpen => &[
             (0.00055, -0.10),
             (0.00125, 0.09),
             (0.00220, -0.07),
             (0.00350, 0.045),
             (0.00520, -0.025),
-        ],
-        BuiltinCab::GreenbackVintage => &[
-            (0.00048, -0.11),
-            (0.00105, 0.09),
-            (0.00180, -0.07),
-            (0.00285, 0.05),
-            (0.00425, -0.032),
-            (0.00580, 0.020),
         ],
         BuiltinCab::AcousticDread => unreachable!(),
     };
@@ -486,9 +632,10 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
     // massive tight 105 Hz thump, clean 420 Hz boxiness dip, aggressive 2.1 kHz
     // V30 roar, deep 4.0 kHz fizz notch, and silky steep speaker rolloff above 4.2 kHz.
     let mut filters: Vec<TptSvf> = match cab {
-        BuiltinCab::ObsidianV30 | BuiltinCab::ShadowDark | BuiltinCab::AcousticDread => {
-            unreachable!()
-        }
+        BuiltinCab::ObsidianV30
+        | BuiltinCab::ShadowDark
+        | BuiltinCab::GreenbackVintage
+        | BuiltinCab::AcousticDread => unreachable!(),
         BuiltinCab::GlassOpen => vec![
             // Sparkling open-back 2x12 (JC-120 / Twin style): tight lows, scooped boxiness, chimey highs
             TptSvf::new(sr, SvfMode::HighPass, 68.0, 0.72, 0.0),
@@ -499,21 +646,6 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
             TptSvf::new(sr, SvfMode::Bell, 5000.0, 1.4, 2.2),
             TptSvf::new(sr, SvfMode::LowPass, 7800.0, 0.75, 0.0),
             TptSvf::new(sr, SvfMode::LowPass, 9200.0, 0.707, 0.0),
-        ],
-        BuiltinCab::GreenbackVintage => vec![
-            // Classic 1970s Marshall 1960AX 4x12 with Celestion G12M-25 Greenbacks (off-axis SM57 + R121):
-            // Warm woody 115-250 Hz low-mids, light mud clean-up (no deep modern scoop),
-            // iconic 1.55 kHz woody British "kerrang" roar, and airy chimey top end without V30 spike.
-            TptSvf::new(sr, SvfMode::HighPass, 62.0, 0.78, 0.0),
-            TptSvf::new(sr, SvfMode::HighPass, 56.0, 0.707, 0.0),
-            TptSvf::new(sr, SvfMode::LowShelf, 165.0, 0.72, 3.6),
-            TptSvf::new(sr, SvfMode::Bell, 112.0, 1.35, 2.8),
-            TptSvf::new(sr, SvfMode::Bell, 340.0, 0.95, -2.6),
-            TptSvf::new(sr, SvfMode::Bell, 1550.0, 1.05, 3.8),
-            TptSvf::new(sr, SvfMode::Bell, 3850.0, 2.2, -5.8),
-            TptSvf::new(sr, SvfMode::LowPass, 5200.0, 0.74, 0.0),
-            TptSvf::new(sr, SvfMode::LowPass, 5900.0, 0.707, 0.0),
-            TptSvf::new(sr, SvfMode::LowPass, 6700.0, 0.707, 0.0),
         ],
     };
 
