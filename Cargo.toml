@@ -7,7 +7,7 @@ name = "obsidian_7"
 version = "0.1.0"
 edition = "2024"
 authors = ["Obsidian Audio"]
-license = "ISC"
+license = "MIT"
 description = "3-channel 7-string metal guitar amplifier plugin inspired by tight, musical modern prog-metal tones"
 
 [lib]
