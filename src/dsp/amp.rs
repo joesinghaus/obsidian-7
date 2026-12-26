@@ -702,7 +702,7 @@ impl MetalAmp {
         // Stage 4: dense cathode-follower saturation for thick harmonic sustain, zero fizz
         x = Self::triode_stage(x, 1.90 + g * 1.40, 0.06);
         x = self.stage4_dc.process(x);
-        x * 0.68
+        x * 0.56
     }
 
     #[inline(always)]
@@ -830,6 +830,24 @@ impl MetalAmp {
 
         if ch_changed {
             match ctrl.channel {
+                AmpChannel::Rhythm => {
+                    self.inter2_mid_focus
+                        .set_params(SvfMode::Bell, 1780.0, 1.15, 3.2);
+                    self.inter3_lp.set_cutoff(self.os_sr, 4250.0);
+                    self.power_low_body
+                        .set_params(SvfMode::Bell, 400.0, 0.85, -2.6);
+                    self.power_lp.set_cutoff(self.base_sr, 5200.0);
+                }
+                AmpChannel::Lead => {
+                    // Wide vocal upper-mid bloom (1.75 kHz) instead of nasal 1 kHz megaphone honk,
+                    // with open harmonic top end (4.75 kHz) and clean 360 Hz low-mid focus.
+                    self.inter2_mid_focus
+                        .set_params(SvfMode::Bell, 1750.0, 0.85, 2.4);
+                    self.inter3_lp.set_cutoff(self.os_sr, 4650.0);
+                    self.power_low_body
+                        .set_params(SvfMode::Bell, 360.0, 0.85, -2.4);
+                    self.power_lp.set_cutoff(self.base_sr, 5600.0);
+                }
                 AmpChannel::Crunch => {
                     // Woody British Laney/Marshall midrange growl (980 Hz), open chime (5.4 kHz),
                     // and warm vintage low-mid body (far fuller than Rhythm's -3.5 dB metal scoop!)
@@ -838,26 +856,12 @@ impl MetalAmp {
                     self.inter3_lp.set_cutoff(self.os_sr, 5400.0);
                     self.power_low_body
                         .set_params(SvfMode::Bell, 340.0, 0.80, -0.6);
-                }
-                AmpChannel::Rhythm => {
-                    self.inter2_mid_focus
-                        .set_params(SvfMode::Bell, 1780.0, 1.15, 3.2);
-                    self.inter3_lp.set_cutoff(self.os_sr, 4450.0);
-                    self.power_low_body
-                        .set_params(SvfMode::Bell, 400.0, 0.85, -2.6);
-                }
-                AmpChannel::Lead => {
-                    // Wide vocal upper-mid bloom (1.75 kHz) instead of nasal 1 kHz megaphone honk,
-                    // with open harmonic top end (4.75 kHz) and clean 360 Hz low-mid focus.
-                    self.inter2_mid_focus
-                        .set_params(SvfMode::Bell, 1750.0, 0.85, 2.4);
-                    self.inter3_lp.set_cutoff(self.os_sr, 4750.0);
-                    self.power_low_body
-                        .set_params(SvfMode::Bell, 360.0, 0.85, -2.4);
+                    self.power_lp.set_cutoff(self.base_sr, 7200.0);
                 }
                 AmpChannel::Clean | AmpChannel::Acoustic => {
                     self.power_low_body
                         .set_params(SvfMode::Bell, 420.0, 0.85, -2.5);
+                    self.power_lp.set_cutoff(self.base_sr, 12000.0);
                 }
             }
             self.c_channel = ctrl.channel;

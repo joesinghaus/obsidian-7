@@ -49,6 +49,9 @@ pub struct RackDspProcessor {
     // Pre-gate Chromatic Tuner + smooth 10 ms Mute-to-Tune
     tuner: ChromaticTuner,
     tuner_mute_smooth: f32,
+    // True gain-envelope peak limiters for FOH & IEM (zero post-cab harmonic fizz!)
+    foh_lim_env: f32,
+    iem_lim_env: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -102,6 +105,8 @@ impl RackDspProcessor {
             switch_fade_len: (sr * 0.006).round().max(1.0) as u32,
             tuner: ChromaticTuner::new(sr),
             tuner_mute_smooth: 1.0,
+            foh_lim_env: 0.0,
+            iem_lim_env: 0.0,
         }
     }
 
@@ -123,6 +128,8 @@ impl RackDspProcessor {
         self.iem_polish.reset();
         self.foh_fx.reset();
         self.iem_fx.reset();
+        self.foh_lim_env = 0.0;
+        self.iem_lim_env = 0.0;
         self.switch_fade_pos = 0;
     }
 
@@ -284,6 +291,7 @@ impl RackDspProcessor {
         // Stage C: Independent FOH (1-2) and IEM (3-4) post-cab + stereo FX buses
         let swell_alpha = 1.0 / (0.015 * self.sr).max(1.0);
         let tuner_alpha = 1.0 / (0.010 * self.sr).max(1.0);
+        let lim_rel = (-1.0 / (0.045 * self.sr)).exp(); // 45 ms transparent envelope release
         let tuner_target = if p.tuner_enabled && p.tuner_mute {
             0.0
         } else {
@@ -331,9 +339,13 @@ impl RackDspProcessor {
             last_harm_st = foh_out.harm_shift_st;
             max_duck = max_duck.max(foh_out.delay_duck_db);
 
-            let (out_f_l, nf1) = safety_limit(foh_out.left * foh_gain * mute_g);
-            let (out_f_r, nf2) = safety_limit(foh_out.right * foh_gain * mute_g);
-            nan_detected |= nf1 || nf2;
+            let (out_f_l, out_f_r, nf) = envelope_safety_limit_stereo(
+                foh_out.left * foh_gain * mute_g,
+                foh_out.right * foh_gain * mute_g,
+                &mut self.foh_lim_env,
+                lim_rel,
+            );
+            nan_detected |= nf;
             foh_pk = foh_pk.max(out_f_l.abs().max(out_f_r.abs()));
 
             let base = i * out_channels;
@@ -347,9 +359,13 @@ impl RackDspProcessor {
                 );
                 let pi = pol_i * swell * switch_env;
                 let iem_out = self.iem_fx.process(pi, pi, &fx_params);
-                let (out_i_l, ni1) = safety_limit(iem_out.left * iem_gain * mute_g);
-                let (out_i_r, ni2) = safety_limit(iem_out.right * iem_gain * mute_g);
-                nan_detected |= ni1 || ni2;
+                let (out_i_l, out_i_r, ni) = envelope_safety_limit_stereo(
+                    iem_out.left * iem_gain * mute_g,
+                    iem_out.right * iem_gain * mute_g,
+                    &mut self.iem_lim_env,
+                    lim_rel,
+                );
+                nan_detected |= ni;
                 iem_pk = iem_pk.max(out_i_l.abs().max(out_i_r.abs()));
 
                 out[base] = out_f_l;
@@ -366,9 +382,13 @@ impl RackDspProcessor {
                 } else {
                     out_gain * db_to_gain(p.iem_trim_db)
                 };
-                let (ml, nm1) = safety_limit(foh_out.left * mon_gain * mute_g);
-                let (mr, nm2) = safety_limit(foh_out.right * mon_gain * mute_g);
-                nan_detected |= nm1 || nm2;
+                let (ml, mr, nm) = envelope_safety_limit_stereo(
+                    foh_out.left * mon_gain * mute_g,
+                    foh_out.right * mon_gain * mute_g,
+                    &mut self.iem_lim_env,
+                    lim_rel,
+                );
+                nan_detected |= nm;
                 iem_pk = iem_pk.max(ml.abs().max(mr.abs()));
                 out[base] = ml;
                 if out_channels >= 2 {
@@ -383,6 +403,24 @@ impl RackDspProcessor {
                 .telemetry
                 .nan_recoveries
                 .fetch_add(1, Ordering::Relaxed);
+        }
+
+        // Optional zero-alloc live capture (`POST /api/capture`) for tone debugging:
+        // records aligned `[raw_di, out_l, out_r]` frames into pre-allocated capacity.
+        let rem = shared.capture_remaining.load(Ordering::Acquire);
+        if rem > 0 {
+            if let Ok(mut buf) = shared.capture_buf.try_lock() {
+                let take = frames.min(rem);
+                for i in 0..take {
+                    let base = i * out_channels;
+                    let ol = out[base];
+                    let or_ = if out_channels >= 2 { out[base + 1] } else { ol };
+                    if buf.len() < buf.capacity() {
+                        buf.push([mono_in[i], ol, or_]);
+                    }
+                }
+                shared.capture_remaining.store(rem - take, Ordering::Release);
+            }
         }
 
         // Update lock-free telemetry
@@ -1243,10 +1281,39 @@ fn start_midi_listener(shared: Arc<RackShared>) -> Option<(String, midir::MidiIn
     Some((port_name, conn))
 }
 
-/// Transparent `-0.5 dBFS` (`0.944`) brickwall safety limiter for FOH & IEM ear protection.
-/// - Below `0.85` (`-1.4 dBFS`): bit-exact linear passthrough (zero coloration).
-/// - Above `0.85`: smooth asymptotic knee strictly bounded `< 0.944` (`-0.5 dBFS`).
-/// - Non-finite (`NaN`/`Inf`): returns `(0.0, true)` so the DSP engine can self-heal.
+/// Transparent `-0.5 dBFS` (`0.944`) stereo **gain-envelope** brickwall safety limiter.
+///
+/// Unlike a static post-cab waveshaper (which creates harsh unfiltered HF fizz whenever peaks
+/// touch the ceiling), this applies a smooth linked stereo gain multiplier (`ceiling / env`)
+/// with instant attack and 45 ms release — keeping FOH & IEMs strictly bounded `<= -0.5 dBFS`
+/// with **zero post-cabinet harmonic distortion**!
+#[inline(always)]
+fn envelope_safety_limit_stereo(
+    l: f32,
+    r: f32,
+    env: &mut f32,
+    rel_coeff: f32,
+) -> (f32, f32, bool) {
+    if !l.is_finite() || !r.is_finite() {
+        *env = 0.0;
+        return (0.0, 0.0, true);
+    }
+    let pk = l.abs().max(r.abs());
+    if pk > *env {
+        *env = pk;
+    } else {
+        *env = *env * rel_coeff + pk * (1.0 - rel_coeff);
+    }
+    const CEILING: f32 = 0.944; // -0.5 dBFS
+    if *env > CEILING {
+        let g = CEILING / *env;
+        (l * g, r * g, false)
+    } else {
+        (l, r, false)
+    }
+}
+
+/// Pure scalar safety limiter kept for single-sample boundary checks & unit tests.
 #[inline(always)]
 pub fn safety_limit(x: f32) -> (f32, bool) {
     if !x.is_finite() {

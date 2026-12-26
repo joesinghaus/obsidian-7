@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::broadcast;
 
@@ -218,6 +218,9 @@ pub struct RackShared {
     pub last_state_path: PathBuf,
     pub ir_tx: Mutex<rtrb::Producer<Vec<f32>>>,
     pub ir_recycle_rx: Mutex<rtrb::Consumer<Vec<f32>>>,
+    // Lock-free triggered live capture buffer `[raw_di, out_l, out_r]` for tone debugging
+    pub capture_remaining: AtomicUsize,
+    pub capture_buf: Mutex<Vec<[f32; 3]>>,
     pub ws_tx: broadcast::Sender<String>,
 }
 
@@ -264,6 +267,8 @@ impl RackShared {
             last_state_path,
             ir_tx: Mutex::new(ir_tx),
             ir_recycle_rx: Mutex::new(ir_recycle_rx),
+            capture_remaining: AtomicUsize::new(0),
+            capture_buf: Mutex::new(Vec::new()),
             ws_tx,
         });
         (shared, ir_rx, ir_recycle_tx)

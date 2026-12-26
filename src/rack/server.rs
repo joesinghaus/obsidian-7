@@ -118,6 +118,7 @@ pub fn build_router(shared: Arc<RackShared>) -> Router {
         .route("/api/radio/status", get(api_radio_status))
         .route("/api/radio/silence", post(api_radio_silence))
         .route("/api/radio/enable", post(api_radio_enable))
+        .route("/api/capture", post(api_capture_audio))
         .route("/ws", get(ws_upgrade))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024)) // Up to 8 MB .wav IR upload
         .with_state(shared)
@@ -387,6 +388,87 @@ async fn api_upload_ir(
         StatusCode::BAD_REQUEST,
         Json(serde_json::json!({ "ok": false, "error": "No .wav file received" })),
     )
+}
+
+async fn api_capture_audio(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
+    use std::sync::atomic::Ordering;
+    let sr = shared
+        .telemetry
+        .sample_rate
+        .load(Ordering::Relaxed)
+        .max(8000.0)
+        .round() as u32;
+    let target_frames = (sr as usize) * 10; // 10 seconds lossless capture
+
+    if let Ok(mut buf) = shared.capture_buf.lock() {
+        buf.clear();
+        buf.reserve_exact(target_frames);
+    }
+    shared
+        .capture_remaining
+        .store(target_frames, Ordering::Release);
+
+    // Wait up to 13 seconds for audio thread to fill the capture buffer
+    for _ in 0..260 {
+        if shared.capture_remaining.load(Ordering::Acquire) == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    shared.capture_remaining.store(0, Ordering::Release);
+
+    let frames: Vec<[f32; 3]> = shared
+        .capture_buf
+        .lock()
+        .map(|mut b| std::mem::take(&mut *b))
+        .unwrap_or_default();
+
+    let di_path = "/tmp/obsidian_capture_di.wav";
+    let out_path = "/tmp/obsidian_capture_out.wav";
+    let scale = 8_388_607.0_f32;
+
+    let di_spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: sr,
+        bits_per_sample: 24,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let out_spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: sr,
+        bits_per_sample: 24,
+        sample_format: hound::SampleFormat::Int,
+    };
+
+    let write_res = (|| -> Result<(), String> {
+        let mut w_di = hound::WavWriter::create(di_path, di_spec).map_err(|e| e.to_string())?;
+        let mut w_out = hound::WavWriter::create(out_path, out_spec).map_err(|e| e.to_string())?;
+        for &[di, ol, or_] in &frames {
+            w_di.write_sample((di.clamp(-1.0, 1.0) * scale).round() as i32)
+                .map_err(|e| e.to_string())?;
+            w_out
+                .write_sample((ol.clamp(-1.0, 1.0) * scale).round() as i32)
+                .map_err(|e| e.to_string())?;
+            w_out
+                .write_sample((or_.clamp(-1.0, 1.0) * scale).round() as i32)
+                .map_err(|e| e.to_string())?;
+        }
+        w_di.finalize().map_err(|e| e.to_string())?;
+        w_out.finalize().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+
+    match write_res {
+        Ok(()) => Json(serde_json::json!({
+            "ok": true,
+            "sample_rate": sr,
+            "frames": frames.len(),
+            "duration_s": frames.len() as f32 / sr as f32,
+            "di_wav": di_path,
+            "out_wav": out_path,
+        })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e })),
+    }
 }
 
 async fn api_radio_status() -> impl IntoResponse {

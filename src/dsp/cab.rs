@@ -205,14 +205,14 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
             TptSvf::new(sr, SvfMode::Bell, 390.0, 1.05, -5.8),
             TptSvf::new(sr, SvfMode::Bell, 850.0, 1.05, -0.8),
             // Iconic Celestion Vintage 30 + SM57 upper-mid bark & metallic pick bite (2.45 kHz)
-            TptSvf::new(sr, SvfMode::Bell, 2450.0, 1.25, 5.2),
-            // Narrower SM57 fizz notch (~4.35 kHz) kills sandiness without choking 2.5-3.5 kHz bite
-            TptSvf::new(sr, SvfMode::Bell, 4350.0, 2.8, -8.5),
-            // Authentic 48 dB/oct guitar speaker cone rolloff above 4.9 kHz (crisp pick air, zero fizz)
-            TptSvf::new(sr, SvfMode::LowPass, 4850.0, 0.76, 0.0),
-            TptSvf::new(sr, SvfMode::LowPass, 5300.0, 0.707, 0.0),
-            TptSvf::new(sr, SvfMode::LowPass, 5850.0, 0.707, 0.0),
-            TptSvf::new(sr, SvfMode::LowPass, 6400.0, 0.707, 0.0),
+            TptSvf::new(sr, SvfMode::Bell, 2450.0, 1.25, 5.0),
+            // Studio SM57 fizz notch (~4.25 kHz) kills sandy/static fizz without choking 2.5-3.4 kHz bite
+            TptSvf::new(sr, SvfMode::Bell, 4250.0, 2.3, -9.5),
+            // Authentic 48 dB/oct guitar speaker cone rolloff above 4.6 kHz (crisp pick air, zero fizz)
+            TptSvf::new(sr, SvfMode::LowPass, 4600.0, 0.76, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 5050.0, 0.707, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 5550.0, 0.707, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 6100.0, 0.707, 0.0),
         ],
         BuiltinCab::ShadowDark => vec![
             // Smooth Royer R121 Ribbon + off-axis SM57 on Mesa 4x12 V30:
