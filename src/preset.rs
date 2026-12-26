@@ -556,10 +556,10 @@ impl ObsidianPreset {
                 self.tight_hz = 135.0;
                 self.gain = 0.72;
                 self.bass = 0.54;
-                self.mid = 0.56;
-                self.treble = 0.58;
+                self.mid = 0.58;
+                self.treble = 0.52;
                 self.depth = 0.54;
-                self.presence = 0.56;
+                self.presence = 0.50;
                 self.gate_thresh_db = -56.0;
                 self.chug_tamer = 0.25;
                 self.chorus_enabled = false;

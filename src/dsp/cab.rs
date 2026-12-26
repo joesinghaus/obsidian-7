@@ -216,20 +216,20 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
         ],
         BuiltinCab::ShadowDark => vec![
             // Smooth Royer R121 Ribbon + off-axis SM57 on Mesa 4x12 V30:
-            // Fat singing low-mids for high frets, zero 900 Hz megaphone honk,
-            // liquid 2.25 kHz vocal presence, and silky harmonic air without fizz.
+            // Fat singing low-mids for high frets, creamy 1.95 kHz vocal presence (zero
+            // 2.5-5 kHz ice-pick spike), deep 3.95 kHz fizz carve, and true ribbon rolloff.
             TptSvf::new(sr, SvfMode::HighPass, 55.0, 0.85, 0.0),
             TptSvf::new(sr, SvfMode::HighPass, 50.0, 0.707, 0.0),
-            TptSvf::new(sr, SvfMode::LowShelf, 175.0, 0.72, 3.6),
-            TptSvf::new(sr, SvfMode::Bell, 115.0, 1.4, 3.0),
-            TptSvf::new(sr, SvfMode::Bell, 400.0, 1.05, -4.8),
-            TptSvf::new(sr, SvfMode::Bell, 920.0, 1.0, -2.2),
-            TptSvf::new(sr, SvfMode::Bell, 2250.0, 1.05, 4.2),
-            TptSvf::new(sr, SvfMode::Bell, 4450.0, 2.6, -7.2),
-            TptSvf::new(sr, SvfMode::LowPass, 5000.0, 0.76, 0.0),
-            TptSvf::new(sr, SvfMode::LowPass, 5500.0, 0.707, 0.0),
-            TptSvf::new(sr, SvfMode::LowPass, 6100.0, 0.707, 0.0),
-            TptSvf::new(sr, SvfMode::LowPass, 6700.0, 0.707, 0.0),
+            TptSvf::new(sr, SvfMode::LowShelf, 185.0, 0.72, 4.0),
+            TptSvf::new(sr, SvfMode::Bell, 115.0, 1.4, 2.8),
+            TptSvf::new(sr, SvfMode::Bell, 400.0, 1.05, -3.6),
+            TptSvf::new(sr, SvfMode::Bell, 920.0, 1.0, -1.4),
+            TptSvf::new(sr, SvfMode::Bell, 1950.0, 0.85, 3.0),
+            TptSvf::new(sr, SvfMode::Bell, 3950.0, 2.1, -9.5),
+            TptSvf::new(sr, SvfMode::LowPass, 4200.0, 0.76, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 4650.0, 0.707, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 5150.0, 0.707, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 5700.0, 0.707, 0.0),
         ],
         BuiltinCab::GlassOpen => vec![
             // Sparkling open-back 2x12 (JC-120 / Twin style): tight lows, scooped boxiness, chimey highs

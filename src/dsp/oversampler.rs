@@ -131,24 +131,26 @@ impl<const N: usize> HalfBandDownsampler<N> {
     }
 }
 
-// Optimal HIIR polyphase half-band all-pass coefficients:
-// Stage 1 (1x <-> 2x): Steep transition (tbw = 0.05), 4 cells per branch -> ~96 dB stopband
+// Exact Jacobi-elliptic polyphase half-band all-pass coefficients (Ansari / HIIR):
+// Stage 1 (1x <-> 2x): Steep transition (tbw = 0.05, flat to 0.45*Fs = 21.6 kHz @ 48 kHz),
+// 4 cells per branch -> >106 dB stopband rejection, <1e-10 passband ripple.
 const STAGE1_A: [f64; 4] = [
-    0.07711507983241622,
-    0.2659685265210946,
-    0.5451822972409427,
-    0.8586958607705031,
+    0.1340901419430669,
+    0.4243248712718684,
+    0.7062921421386392,
+    0.9415030941737561,
 ];
 const STAGE1_B: [f64; 4] = [
-    0.01701425732234625,
-    0.1610293561375741,
-    0.3999071055794138,
-    0.7077804224937024,
+    0.0358327884310620,
+    0.2720401433964576,
+    0.5720571972357001,
+    0.8271247619973235,
 ];
 
-// Stage 2 (2x <-> 4x): Relaxed transition (tbw = 0.255), 2 cells per branch -> >100 dB stopband
-const STAGE2_A: [f64; 2] = [0.1413281028352527, 0.5899941627804843];
-const STAGE2_B: [f64; 2] = [0.036681502163648017, 0.3511819313760863];
+// Stage 2 (2x <-> 4x): Relaxed transition (tbw = 0.25, flat through 24 kHz @ 96 kHz),
+// 2 cells per branch -> >116 dB stopband rejection, <1e-11 passband ripple.
+const STAGE2_A: [f64; 2] = [0.1707398504974992, 0.7457135887202263];
+const STAGE2_B: [f64; 2] = [0.0424547098652677, 0.3933198931903284];
 
 /// 4x Polyphase Half-Band IIR Oversampler.
 #[derive(Debug, Clone)]
@@ -212,5 +214,46 @@ impl Oversampler4x {
             *s = f(*s);
         }
         self.downsample4(buf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::TAU;
+
+    #[test]
+    fn halfband_stopband_exceeds_100db() {
+        // Feed a stopband tone at 0.35 * Fs_2x into Stage 1 downsampler -> expect < -105 dB
+        let mut d1 = HalfBandDownsampler::new(STAGE1_A, STAGE1_B);
+        let mut sq = 0.0_f64;
+        let mut cnt = 0usize;
+        for n in 0..1000 {
+            let x0 = (TAU * 0.35 * (2 * n) as f64).cos();
+            let x1 = (TAU * 0.35 * (2 * n + 1) as f64).cos();
+            let y = d1.process([x0, x1]);
+            if n >= 200 {
+                sq += y * y;
+                cnt += 1;
+            }
+        }
+        let db = 20.0 * ((sq / cnt as f64).sqrt() * 2.0_f64.sqrt()).max(1e-12).log10();
+        assert!(db < -105.0, "Stage1 stopband rejection too weak: {db:.1} dB");
+
+        // Feed a stopband tone at 0.42 * Fs_4x into Stage 2 downsampler -> expect < -110 dB
+        let mut d2 = HalfBandDownsampler::new(STAGE2_A, STAGE2_B);
+        sq = 0.0;
+        cnt = 0;
+        for n in 0..1000 {
+            let x0 = (TAU * 0.42 * (2 * n) as f64).cos();
+            let x1 = (TAU * 0.42 * (2 * n + 1) as f64).cos();
+            let y = d2.process([x0, x1]);
+            if n >= 200 {
+                sq += y * y;
+                cnt += 1;
+            }
+        }
+        let db2 = 20.0 * ((sq / cnt as f64).sqrt() * 2.0_f64.sqrt()).max(1e-12).log10();
+        assert!(db2 < -110.0, "Stage2 stopband rejection too weak: {db2:.1} dB");
     }
 }

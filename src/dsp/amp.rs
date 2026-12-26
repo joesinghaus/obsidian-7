@@ -14,6 +14,110 @@
 use crate::dsp::oversampler::Oversampler4x;
 use crate::dsp::svf::{OnePoleHp, OnePoleLp, SvfMode, TptSvf};
 
+/// 1st-order Antiderivative Antialiasing (ADAA1) state in `f64` precision.
+/// Uses exact closed-form `sqrt`-based antiderivatives (zero `log`/`cosh`, negligible CPU)
+/// to suppress high-order fold-back harmonics across cascaded high-gain tube stages.
+#[derive(Debug, Clone, Copy, Default)]
+struct Adaa1 {
+    x_prev: f64,
+    f_prev: f64,
+    init: bool,
+}
+
+impl Adaa1 {
+    #[inline(always)]
+    fn reset(&mut self) {
+        self.x_prev = 0.0;
+        self.f_prev = 0.0;
+        self.init = false;
+    }
+
+    #[inline(always)]
+    fn process<F, G>(&mut self, x: f32, f: F, antideriv: G) -> f32
+    where
+        F: FnOnce(f64) -> f64,
+        G: FnOnce(f64) -> f64,
+    {
+        let xd = x as f64;
+        let fx = antideriv(xd);
+        if !self.init {
+            self.x_prev = xd;
+            self.f_prev = fx;
+            self.init = true;
+            return f(xd) as f32;
+        }
+        let dx = xd - self.x_prev;
+        let y = if dx.abs() > 1e-5 {
+            (fx - self.f_prev) / dx
+        } else {
+            f(0.5 * (xd + self.x_prev))
+        };
+        self.x_prev = xd;
+        self.f_prev = fx;
+        y as f32
+    }
+
+    /// ADAA1 for symmetric algebraic soft-clipper `s / sqrt(1 + k * s^2)`.
+    #[inline(always)]
+    fn alg_clip(&mut self, s: f32, k: f64) -> f32 {
+        self.process(
+            s,
+            |v| v / (1.0 + k * v * v).sqrt(),
+            |v| (1.0 + k * v * v).sqrt() / k,
+        )
+    }
+
+    /// ADAA1 for asymmetric tube-triode waveshaper `triode_shape(x * drive + bias) - triode_shape(bias)`.
+    #[inline(always)]
+    fn triode(&mut self, x: f32, drive: f32, bias: f32) -> f32 {
+        const KP: f64 = 1.15 * 1.15;
+        const KN: f64 = 0.78 * 0.78;
+        let shape = |v: f64| -> f64 {
+            let k = if v >= 0.0 { KP } else { KN };
+            v / (1.0 + k * v * v).sqrt()
+        };
+        let antideriv = |v: f64| -> f64 {
+            let k = if v >= 0.0 { KP } else { KN };
+            ((1.0 + k * v * v).sqrt() - 1.0) / k
+        };
+        let s = x * drive + bias;
+        self.process(s, shape, antideriv) - shape(bias as f64) as f32
+    }
+
+    /// ADAA1 for C2-continuous 39k cold-clipper stage (SLO-100 / 5150).
+    #[inline(always)]
+    fn cold_clipper(&mut self, x: f32, drive: f32, dyn_bias: f32) -> f32 {
+        const HI: f64 = 0.22;
+        const LO: f64 = -0.75;
+        const HEAD: f64 = 0.58;
+        const FLOOR: f64 = 0.48;
+        let shape = |s: f64| -> f64 {
+            if s > HI {
+                let d = (s - HI) / HEAD;
+                HI + HEAD * (d / (1.0 + d * d).sqrt())
+            } else if s < LO {
+                let d = (s - LO) / FLOOR;
+                LO + FLOOR * (d / (1.0 + d * d).sqrt())
+            } else {
+                s
+            }
+        };
+        let antideriv = |s: f64| -> f64 {
+            if s > HI {
+                let d = (s - HI) / HEAD;
+                0.5 * HI * HI + HI * (s - HI) + HEAD * HEAD * ((1.0 + d * d).sqrt() - 1.0)
+            } else if s < LO {
+                let d = (s - LO) / FLOOR;
+                0.5 * LO * LO + LO * (s - LO) + FLOOR * FLOOR * ((1.0 + d * d).sqrt() - 1.0)
+            } else {
+                0.5 * s * s
+            }
+        };
+        let s = x * drive - dyn_bias;
+        self.process(s, shape, antideriv) + dyn_bias * 0.5
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmpChannel {
     Acoustic = 0,
@@ -129,12 +233,19 @@ pub struct MetalAmp {
     ac_slow_att: f32,
     ac_env_rel: f32,
 
-    // Crunch bright cap & analytical iron output-transformer flux state
+    // Crunch bright cap & analytical iron output-transformer flux state (runs at os_sr)
     cr_bright_hp: OnePoleHp,
     cr_flux_lp: OnePoleLp,
+    cr_flux_alpha: f32,
     cr_flux_state: f32,
 
-    // Main cascaded preamp inter-stage filters
+    // Main cascaded preamp inter-stage filters & ADAA1 clipper states
+    adaa_boost: Adaa1,
+    adaa_s1: Adaa1,
+    adaa_s2: Adaa1,
+    adaa_s3: Adaa1,
+    adaa_s4: Adaa1,
+    adaa_power: Adaa1,
     stage1_bright: TptSvf,
     inter1_hp: OnePoleHp,
     inter1_lp: OnePoleLp,
@@ -224,9 +335,16 @@ impl MetalAmp {
             ac_env_rel: 0.999,
 
             cr_bright_hp: OnePoleHp::new(os_sr, 2800.0),
-            cr_flux_lp: OnePoleLp::new(base_sr, 320.0),
+            cr_flux_lp: OnePoleLp::new(os_sr, 320.0),
+            cr_flux_alpha: 0.92,
             cr_flux_state: 0.0,
 
+            adaa_boost: Adaa1::default(),
+            adaa_s1: Adaa1::default(),
+            adaa_s2: Adaa1::default(),
+            adaa_s3: Adaa1::default(),
+            adaa_s4: Adaa1::default(),
+            adaa_power: Adaa1::default(),
             stage1_bright: TptSvf::new(os_sr, SvfMode::HighShelf, 1800.0, 0.707, 2.5),
             inter1_hp: OnePoleHp::new(os_sr, 65.0),
             inter1_lp: OnePoleLp::new(os_sr, 5200.0),
@@ -275,7 +393,6 @@ impl MetalAmp {
 
     fn recompute_env_coeffs(&mut self) {
         let os = self.os_sr as f32;
-        let base = self.base_sr as f32;
         self.clean_att = (-1.0 / (0.012 * os)).exp();
         self.clean_rel = (-1.0 / (0.180 * os)).exp();
         self.ac_comp_att = (-1.0 / (0.0035 * os)).exp();
@@ -286,8 +403,10 @@ impl MetalAmp {
         self.grid_att = (-1.0 / (0.002 * os)).exp();
         self.grid_rel_rhythm = (-1.0 / (0.045 * os)).exp();
         self.grid_rel_lead = (-1.0 / (0.055 * os)).exp();
-        self.sag_att = (-1.0 / (0.014 * base)).exp();
-        self.sag_rel = (-1.0 / (0.105 * base)).exp();
+        self.sag_att = (-1.0 / (0.014 * os)).exp();
+        self.sag_rel = (-1.0 / (0.105 * os)).exp();
+        // ~63.4 us magnetic flux hysteresis smoothing (matches 0.72 @ 48 kHz invariant of OS rate)
+        self.cr_flux_alpha = (-1.0 / (0.000_063_4 * os)).exp();
     }
 
     pub fn set_sample_rate(&mut self, sample_rate: f64) {
@@ -302,7 +421,6 @@ impl MetalAmp {
         self.power_depth.set_sample_rate(self.base_sr);
         self.power_presence.set_sample_rate(self.base_sr);
         self.power_lp.set_cutoff(self.base_sr, 8500.0);
-        self.cr_flux_lp.set_cutoff(self.base_sr, 320.0);
         self.cache_valid = false;
     }
 
@@ -330,6 +448,7 @@ impl MetalAmp {
         self.ac_exc_bp.set_sample_rate(self.os_sr);
         self.ac_exc_hp.set_cutoff(self.os_sr, 4200.0);
         self.cr_bright_hp.set_cutoff(self.os_sr, 2800.0);
+        self.cr_flux_lp.set_cutoff(self.os_sr, 320.0);
 
         self.stage1_bright.set_sample_rate(self.os_sr);
         self.inter1_hp.set_cutoff(self.os_sr, 65.0);
@@ -370,6 +489,12 @@ impl MetalAmp {
         self.cr_bright_hp.reset();
         self.cr_flux_lp.reset();
         self.cr_flux_state = 0.0;
+        self.adaa_boost.reset();
+        self.adaa_s1.reset();
+        self.adaa_s2.reset();
+        self.adaa_s3.reset();
+        self.adaa_s4.reset();
+        self.adaa_power.reset();
         self.stage1_bright.reset();
         self.inter1_hp.reset();
         self.inter1_lp.reset();
@@ -416,15 +541,19 @@ impl MetalAmp {
     }
 
     /// Cold-clipper stage (39k cathode resistor style in SLO-100 / 5150).
+    /// C2-continuous at both asymmetric knee thresholds (`+0.22`, `-0.75`) so there
+    /// are zero piecewise-slope corners injecting broadband alias harmonics.
     #[inline(always)]
     fn cold_clipper(x: f32, drive: f32, dyn_bias: f32) -> f32 {
         let s = x * drive - dyn_bias;
         let y = if s > 0.22 {
-            let d = (s - 0.22) * 1.4;
-            0.22 + (d / (1.0 + d * d).sqrt()) * 0.58
+            let head = 0.58;
+            let d = (s - 0.22) / head;
+            0.22 + head * (d / (1.0 + d * d).sqrt())
         } else if s < -0.75 {
-            let d = (s + 0.75) * 0.7;
-            -0.75 + (d / (1.0 + d * d).sqrt()) * 0.48
+            let floor = 0.48;
+            let d = (s + 0.75) / floor;
+            -0.75 + floor * (d / (1.0 + d * d).sqrt())
         } else {
             s
         };
@@ -444,19 +573,19 @@ impl MetalAmp {
             let b = self.boost_mid.process(b);
             let b = match ctrl.boost_mode {
                 BoostMode::Od808 => {
-                    // Warm asymmetric TS/OD808 diode compression
+                    // Warm asymmetric TS/OD808 diode compression (ADAA1 antialiased)
                     let s = b * 1.85;
-                    self.boost_lp.process(s / (1.0 + s * s).sqrt()) * 1.55
+                    self.boost_lp.process(self.adaa_boost.alg_clip(s, 1.0)) * 1.55
                 }
                 BoostMode::Grind33 => {
                     // Fortin 33: high-headroom razor clank boost (minimal clipping)
                     let s = b * 1.15;
-                    self.boost_lp.process(s / (1.0 + 0.18 * s * s).sqrt()) * 1.95
+                    self.boost_lp.process(self.adaa_boost.alg_clip(s, 0.18)) * 1.95
                 }
                 BoostMode::TcPre => {
                     // TC Integrated Preamp: transparent high-voltage clean kick
                     let s = b * 1.05;
-                    self.boost_lp.process(s / (1.0 + 0.10 * s * s).sqrt()) * 1.75
+                    self.boost_lp.process(self.adaa_boost.alg_clip(s, 0.10)) * 1.75
                 }
                 BoostMode::RatFuzz => {
                     // ProCo RAT / LM308 warm wall-of-chords fuzz-distortion:
@@ -647,13 +776,13 @@ impl MetalAmp {
         let bright = self.cr_bright_hp.process(input) * ((1.0 - g) * 0.44);
 
         // Stage 1: warm asymmetric British input triode
-        let mut x = Self::triode_stage(input * 1.48 + bright, 1.32 + g * 1.72, 0.06);
+        let mut x = self.adaa_s1.triode(input * 1.48 + bright, 1.32 + g * 1.72, 0.06);
         x = self.inter1_lp.process(self.inter1_hp.process(x));
 
         // Stage 2: woody 980 Hz British mid-bark + dynamic cathode-follower compression
         x *= pot;
         x = self.inter2_mid_focus.process(x);
-        x = Self::triode_stage(x, 1.42 + g * 2.48, -0.07 - dyn_bias * 0.36);
+        x = self.adaa_s2.triode(x, 1.42 + g * 2.48, -0.07 - dyn_bias * 0.36);
         x = self.inter3_lp.process(self.stage4_dc.process(x));
         x * 0.78
     }
@@ -670,7 +799,7 @@ impl MetalAmp {
         } else {
             self.clean_env = self.clean_rel * self.clean_env + (1.0 - self.clean_rel) * abs_in;
         }
-        let sustain_lift = 1.42 / (1.0 + self.clean_env * 1.15);
+        let sustain_lift = 1.50 / (1.0 + self.clean_env * 1.25);
 
         let pot = 0.62 + g * 1.55 + g * g * 0.85;
 
@@ -685,22 +814,22 @@ impl MetalAmp {
 
         // Stage 1: hot 5150/SLO input triode (real high-gain voltage gain even at -9 dBFS DI)
         let mut x = self.stage1_bright.process(input * sustain_lift * 2.55);
-        x = Self::triode_stage(x, 2.25 + g * 3.10, 0.08);
+        x = self.adaa_s1.triode(x, 2.25 + g * 3.10, 0.08);
         x = self.inter1_lp.process(self.inter1_hp.process(x));
 
         // Stage 2: aggressive upper-mid pick bite into thick cascaded saturation
         x *= pot;
         x = self.inter2_mid_focus.process(x);
-        x = Self::triode_stage(x, 2.55 + g * 4.35, -0.10 - dyn_bias * 0.45);
+        x = self.adaa_s2.triode(x, 2.55 + g * 4.35, -0.10 - dyn_bias * 0.45);
         x = self.inter2_lp.process(self.inter2_hp.process(x));
 
         // Stage 3: 39k cold-clipper stage (percussive, explosive palm-mute "chug" bounce)
         x *= 1.32 + g * 0.90;
-        x = Self::cold_clipper(x, 2.45 + g * 3.55, dyn_bias);
+        x = self.adaa_s3.cold_clipper(x, 2.45 + g * 3.55, dyn_bias);
         x = self.inter3_lp.process(self.cold_dc.process(x));
 
         // Stage 4: dense cathode-follower saturation for thick harmonic sustain, zero fizz
-        x = Self::triode_stage(x, 1.90 + g * 1.40, 0.06);
+        x = self.adaa_s4.triode(x, 1.90 + g * 1.40, 0.06);
         x = self.stage4_dc.process(x);
         x * 0.56
     }
@@ -717,29 +846,29 @@ impl MetalAmp {
         } else {
             self.clean_env = self.clean_rel * self.clean_env + (1.0 - self.clean_rel) * abs_in;
         }
-        let sustain_lift = 1.48 / (1.0 + self.clean_env * 1.65);
+        let sustain_lift = 1.60 / (1.0 + self.clean_env * 1.90);
 
         let pot = 0.52 + g * 1.15 + g * g * 0.75;
 
         // Stage 1: warm, thick input triode preserving lower-mid fundamental body
         let mut x = self.stage1_bright.process(input * sustain_lift * 1.95);
-        x = Self::triode_stage(x, 2.15 + g * 2.65, 0.06);
+        x = self.adaa_s1.triode(x, 2.15 + g * 2.65, 0.06);
         x = self.inter1_lp.process(self.inter1_hp.process(x));
 
         // Stage 2: singing vocal presence focus (1.75 kHz) into rich asymmetric saturation
         x *= pot;
         x = self.inter2_mid_focus.process(x);
-        x = Self::triode_stage(x, 2.35 + g * 4.10, -0.07);
+        x = self.adaa_s2.triode(x, 2.35 + g * 4.10, -0.07);
         x = self.inter2_lp.process(self.inter2_hp.process(x));
 
         // Stage 3: liquid, violin-like soft-knee lead saturator (no sputtery cold-clipper
         // bias choke — pure fluid harmonic bloom and singing sustain!)
         let s3 = x * (2.30 + g * 3.40);
-        x = s3 / (1.0 + s3 * s3).sqrt();
+        x = self.adaa_s3.alg_clip(s3, 1.0);
         x = self.inter3_lp.process(self.cold_dc.process(x));
 
         // Stage 4: warm cathode-follower harmonic polish
-        x = Self::triode_stage(x, 1.85 + g * 1.45, 0.05);
+        x = self.adaa_s4.triode(x, 1.85 + g * 1.45, 0.05);
         x = self.stage4_dc.process(x);
         // Calibrated for a clean ~+2 dB solo boost over Rhythm (never overcooked)
         x * 0.66
@@ -829,24 +958,34 @@ impl MetalAmp {
         }
 
         if ch_changed {
+            self.adaa_s1.reset();
+            self.adaa_s2.reset();
+            self.adaa_s3.reset();
+            self.adaa_s4.reset();
+            self.adaa_power.reset();
             match ctrl.channel {
                 AmpChannel::Rhythm => {
+                    self.stage1_bright
+                        .set_params(SvfMode::HighShelf, 1800.0, 0.707, 2.5);
                     self.inter2_mid_focus
                         .set_params(SvfMode::Bell, 1780.0, 1.15, 3.2);
                     self.inter3_lp.set_cutoff(self.os_sr, 4250.0);
                     self.power_low_body
-                        .set_params(SvfMode::Bell, 400.0, 0.85, -2.6);
+                        .set_params(SvfMode::Bell, 400.0, 0.85, -1.6);
                     self.power_lp.set_cutoff(self.base_sr, 5200.0);
                 }
                 AmpChannel::Lead => {
-                    // Wide vocal upper-mid bloom (1.75 kHz) instead of nasal 1 kHz megaphone honk,
-                    // with open harmonic top end (4.75 kHz) and clean 360 Hz low-mid focus.
+                    // Creamy Mesa Mark IIC+/SLO liquid lead: warm input shelf, singing
+                    // 1.35 kHz vocal core (zero 2.5-5 kHz ear-spike), tight 3.75 kHz
+                    // inter-stage fizz tame, and fuller low-mid body for soaring high bends.
+                    self.stage1_bright
+                        .set_params(SvfMode::HighShelf, 1800.0, 0.707, 0.8);
                     self.inter2_mid_focus
-                        .set_params(SvfMode::Bell, 1750.0, 0.85, 2.4);
-                    self.inter3_lp.set_cutoff(self.os_sr, 4650.0);
+                        .set_params(SvfMode::Bell, 1350.0, 0.78, 2.6);
+                    self.inter3_lp.set_cutoff(self.os_sr, 3750.0);
                     self.power_low_body
-                        .set_params(SvfMode::Bell, 360.0, 0.85, -2.4);
-                    self.power_lp.set_cutoff(self.base_sr, 5600.0);
+                        .set_params(SvfMode::Bell, 360.0, 0.85, -1.2);
+                    self.power_lp.set_cutoff(self.base_sr, 4750.0);
                 }
                 AmpChannel::Crunch => {
                     // Woody British Laney/Marshall midrange growl (980 Hz), open chime (5.4 kHz),
@@ -901,27 +1040,12 @@ impl MetalAmp {
         self.cache_valid = true;
     }
 
+    /// Nonlinear Class-AB push-pull power stage + dynamic rail sag (runs inside the
+    /// 4x oversampled loop alongside the preamp so power-tube harmonics never fold back
+    /// into the audible speaker passband!).
     #[inline(always)]
-    pub fn process(&mut self, input: f32, ctrl: &AmpControl) -> f32 {
-        self.coeff_tick = self.coeff_tick.wrapping_add(1);
-        if (self.coeff_tick & 7 == 0) || !self.cache_valid || ctrl.oversample != self.last_oversample
-        {
-            self.update_controls(ctrl);
-        }
-
-        // 1. Oversampled nonlinear preamp (+ optional parallel Amp B), zero struct copies!
-        let pre_out = if ctrl.oversample {
-            let mut os_buf = self.oversampler.upsample4(input);
-            for s in &mut os_buf {
-                *s = self.process_preamp_sample(*s, ctrl);
-            }
-            self.oversampler.downsample4(os_buf)
-        } else {
-            self.process_preamp_sample(input, ctrl)
-        };
-
-        // 2. High-headroom Class-AB Push-Pull Power Stage + Subtle Dynamic Sag
-        let mut x = if matches!(ctrl.channel, AmpChannel::Clean | AmpChannel::Acoustic) {
+    fn process_power_nonlinear_sample(&mut self, pre_out: f32, ctrl: &AmpControl) -> f32 {
+        if matches!(ctrl.channel, AmpChannel::Clean | AmpChannel::Acoustic) {
             let gain_scale = if ctrl.channel == AmpChannel::Acoustic {
                 7.6
             } else {
@@ -933,14 +1057,13 @@ impl MetalAmp {
             } else {
                 2.2
             };
-            let lim = if c.abs() > thresh {
+            if c.abs() > thresh {
                 let sgn = c.signum();
-                let over = (c.abs() - thresh) * 0.45;
-                sgn * (thresh + over / (1.0 + over * over).sqrt() * 1.0)
+                let over = c.abs() - thresh;
+                sgn * (thresh + over / (1.0 + over * over).sqrt())
             } else {
                 c
-            };
-            self.power_dc.process(lim)
+            }
         } else {
             let sag_depth = match ctrl.channel {
                 AmpChannel::Crunch => 0.34,
@@ -963,23 +1086,51 @@ impl MetalAmp {
                 AmpChannel::Clean | AmpChannel::Acoustic => 1.0,
             };
             let s = pre_out * power_drive * rail;
-            let mut y = if ctrl.channel == AmpChannel::Crunch {
+            if ctrl.channel == AmpChannel::Crunch {
                 // Push-pull EL34 soft power-tube overdrive + analytical output-transformer
                 // iron-core flux saturation (saturates <320 Hz lows warmly with subtle
                 // magnetic hysteresis while mids/chime stay open and fizz-free)
-                let pt = s / (1.0 + 0.72 * s * s).sqrt();
+                let pt = self.adaa_power.alg_clip(s, 0.72);
                 let low = self.cr_flux_lp.process(pt);
                 let high = pt - low;
                 let flux_in = low * 1.22 + self.cr_flux_state * 0.12;
                 let flux_sat = flux_in / (1.0 + 0.55 * flux_in * flux_in).sqrt();
-                self.cr_flux_state = self.cr_flux_state * 0.72 + flux_sat * 0.28;
+                self.cr_flux_state =
+                    self.cr_flux_state * self.cr_flux_alpha + flux_sat * (1.0 - self.cr_flux_alpha);
                 // Calibrated to match Rhythm/Clean/Lead headroom with zero bus clipping even when boosted
                 ((flux_sat * 0.78 + self.cr_flux_state * 0.12) + high) * 0.62
             } else {
-                s / (1.0 + 0.55 * s * s).sqrt()
-            };
-            y = self.power_low_body.process(self.power_dc.process(y));
-            y
+                self.adaa_power.alg_clip(s, 0.55)
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub fn process(&mut self, input: f32, ctrl: &AmpControl) -> f32 {
+        self.coeff_tick = self.coeff_tick.wrapping_add(1);
+        if (self.coeff_tick & 7 == 0) || !self.cache_valid || ctrl.oversample != self.last_oversample
+        {
+            self.update_controls(ctrl);
+        }
+
+        // 1. Oversampled nonlinear preamp (+ optional parallel Amp B) + power-tube stage!
+        let nl_out = if ctrl.oversample {
+            let mut os_buf = self.oversampler.upsample4(input);
+            for s in &mut os_buf {
+                let pre = self.process_preamp_sample(*s, ctrl);
+                *s = self.process_power_nonlinear_sample(pre, ctrl);
+            }
+            self.oversampler.downsample4(os_buf)
+        } else {
+            let pre = self.process_preamp_sample(input, ctrl);
+            self.process_power_nonlinear_sample(pre, ctrl)
+        };
+
+        // 2. Linear power-stage DC guard & low-mid body voicing (runs at base sample rate)
+        let mut x = if matches!(ctrl.channel, AmpChannel::Clean | AmpChannel::Acoustic) {
+            self.power_dc.process(nl_out)
+        } else {
+            self.power_low_body.process(self.power_dc.process(nl_out))
         };
 
         // 3. Authoritative 3-band Tone Stack (Bass / Mid / Treble)
@@ -994,7 +1145,15 @@ impl MetalAmp {
             x = self.power_lp.process(x);
         }
 
-        // Calibrated output level (~-3 to -1 dBFS peak after cab IR, zero digital clipping)
-        x * 0.44
+        // Per-channel calibrated output trim:
+        // - Rhythm (0.36): keeps heavy low-B Room Thump chugs out of the safety limiter (0 dB GR, full transient punch)
+        // - Lead (0.41): natural ~+1.5 to +1.9 dB solo boost over Rhythm when stepping on Lead live
+        // - Clean / Acoustic / Crunch (0.44): balanced unity headroom
+        let out_trim = match ctrl.channel {
+            AmpChannel::Rhythm => 0.36,
+            AmpChannel::Lead => 0.41,
+            _ => 0.44,
+        };
+        x * out_trim
     }
 }

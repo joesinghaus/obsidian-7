@@ -509,6 +509,7 @@ fn measure_alias_floor_db(samples: &[f32], sr: u32, f0: f32) -> f32 {
     let mut harm_e = 0.0_f64;
     let mut alias_e = 0.0_f64;
     let nyq = sr as f32 * 0.5;
+    let mut top_aliases: Vec<(f32, f32)> = Vec::new();
     for k in 4..=(N / 2 - 4) {
         let freq = k as f32 * bin_hz;
         if freq < 80.0 || freq > nyq - 200.0 {
@@ -521,7 +522,23 @@ fn measure_alias_floor_db(samples: &[f32], sr: u32, f0: f32) -> f32 {
             harm_e += p;
         } else {
             alias_e += p;
+            if p > 1e-18 {
+                top_aliases.push((freq, p as f32));
+            }
         }
+    }
+    if std::env::var("ALIAS_DEBUG").is_ok() && harm_e > 1e-20 {
+        top_aliases.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        let mut shown = Vec::new();
+        for (fr, p) in top_aliases {
+            if shown.iter().all(|(f2, _): &(f32, f32)| (f2 - fr).abs() > 80.0) {
+                shown.push((fr, 10.0 * (p as f64 / harm_e).log10() as f32));
+                if shown.len() >= 8 {
+                    break;
+                }
+            }
+        }
+        eprintln!("  [ALIAS_DEBUG] top non-harmonic peaks (Hz: dB rel harm): {:?}", shown);
     }
     if harm_e <= 1e-20 || alias_e <= 1e-24 {
         -100.0
