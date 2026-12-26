@@ -756,11 +756,11 @@ impl MetalAmp {
     #[inline(always)]
     fn process_crunch_preamp(&mut self, input: f32, gain: f32) -> f32 {
         // Opeth / Laney GH100L / Marshall JMP British progressive crunch:
-        // Only 2 open ECC83 preamp stages + classic gain-dependent bright cap so light picking
-        // stays bell-like and glassy, while digging in drives both preamp and EL34 power stage
-        // into rich, dark, woody midrange harmonic growl.
+        // Cranked 2-stage ECC83 preamp + phase-inverter/EL34 saturation so light picking
+        // stays present, bell-like, and glassy, while digging in compresses naturally into
+        // thick, woody midrange crunch instead of jumping wildly in volume.
         let g = gain.clamp(0.0, 1.0);
-        let pot = 0.56 + g * 1.38 + g * g * 0.62;
+        let pot = 0.72 + g * 1.45 + g * g * 0.70;
 
         let pos = input.max(0.0);
         if pos > self.grid_env {
@@ -769,22 +769,27 @@ impl MetalAmp {
             self.grid_env =
                 self.grid_rel_lead * self.grid_env + (1.0 - self.grid_rel_lead) * pos;
         }
-        let dyn_bias = (self.grid_env * 0.28).min(0.18);
+        let dyn_bias = (self.grid_env * 0.34).min(0.22);
 
         // Classic Marshall bright cap: keeps sparkle & chime alive at low-to-mid gain,
         // naturally tapers off as gain climbs so cranked crunch stays thick and never piercing.
-        let bright = self.cr_bright_hp.process(input) * ((1.0 - g) * 0.44);
+        let bright = self.cr_bright_hp.process(input) * ((1.0 - g) * 0.42);
 
-        // Stage 1: warm asymmetric British input triode
-        let mut x = self.adaa_s1.triode(input * 1.48 + bright, 1.32 + g * 1.72, 0.06);
+        // Stage 1: warm asymmetric British input triode — stays crystal-clean on soft arpeggios,
+        // starts soaking up hard-strum transients cleanly into even-order harmonic warmth.
+        let mut x = self
+            .adaa_s1
+            .triode(input * 2.15 + bright, 1.65 + g * 2.10, 0.06);
         x = self.inter1_lp.process(self.inter1_hp.process(x));
 
         // Stage 2: woody 980 Hz British mid-bark + dynamic cathode-follower compression
         x *= pot;
         x = self.inter2_mid_focus.process(x);
-        x = self.adaa_s2.triode(x, 1.42 + g * 2.48, -0.07 - dyn_bias * 0.36);
+        x = self
+            .adaa_s2
+            .triode(x, 1.85 + g * 2.85, -0.07 - dyn_bias * 0.40);
         x = self.inter3_lp.process(self.stage4_dc.process(x));
-        x * 0.78
+        x * 0.74
     }
 
     #[inline(always)]
@@ -988,14 +993,14 @@ impl MetalAmp {
                     self.power_lp.set_cutoff(self.base_sr, 4750.0);
                 }
                 AmpChannel::Crunch => {
-                    // Woody British Laney/Marshall midrange growl (980 Hz), open chime (5.4 kHz),
-                    // and warm vintage low-mid body (far fuller than Rhythm's -3.5 dB metal scoop!)
+                    // Woody British Laney/Marshall midrange growl (980 Hz), open chime without
+                    // 6-10 kHz power-tube fizz (4.55 kHz / 5.45 kHz), and warm vintage low-mid body.
                     self.inter2_mid_focus
                         .set_params(SvfMode::Bell, 980.0, 0.78, 2.8);
-                    self.inter3_lp.set_cutoff(self.os_sr, 5400.0);
+                    self.inter3_lp.set_cutoff(self.os_sr, 4550.0);
                     self.power_low_body
                         .set_params(SvfMode::Bell, 340.0, 0.80, -0.6);
-                    self.power_lp.set_cutoff(self.base_sr, 7200.0);
+                    self.power_lp.set_cutoff(self.base_sr, 5450.0);
                 }
                 AmpChannel::Clean | AmpChannel::Acoustic => {
                     self.power_low_body
@@ -1066,7 +1071,7 @@ impl MetalAmp {
             }
         } else {
             let sag_depth = match ctrl.channel {
-                AmpChannel::Crunch => 0.34,
+                AmpChannel::Crunch => 0.52,
                 AmpChannel::Rhythm => 0.14,
                 AmpChannel::Lead => 0.16,
                 AmpChannel::Clean | AmpChannel::Acoustic => 0.0,
@@ -1080,7 +1085,7 @@ impl MetalAmp {
             let rail = 1.0 / (1.0 + self.sag_env * sag_depth);
 
             let power_drive = match ctrl.channel {
-                AmpChannel::Crunch => 1.55 + ctrl.gain.clamp(0.0, 1.0) * 0.65,
+                AmpChannel::Crunch => 2.35 + ctrl.gain.clamp(0.0, 1.0) * 1.35,
                 AmpChannel::Rhythm => 1.26,
                 AmpChannel::Lead => 1.12,
                 AmpChannel::Clean | AmpChannel::Acoustic => 1.0,
@@ -1088,17 +1093,17 @@ impl MetalAmp {
             let s = pre_out * power_drive * rail;
             if ctrl.channel == AmpChannel::Crunch {
                 // Push-pull EL34 soft power-tube overdrive + analytical output-transformer
-                // iron-core flux saturation (saturates <320 Hz lows warmly with subtle
-                // magnetic hysteresis while mids/chime stay open and fizz-free)
-                let pt = self.adaa_power.alg_clip(s, 0.72);
+                // iron-core flux saturation: naturally compresses hard strums into rich,
+                // woody crunch while keeping quiet arpeggios open, chimey, and audible!
+                let pt = self.adaa_power.alg_clip(s, 1.35);
                 let low = self.cr_flux_lp.process(pt);
                 let high = pt - low;
-                let flux_in = low * 1.22 + self.cr_flux_state * 0.12;
-                let flux_sat = flux_in / (1.0 + 0.55 * flux_in * flux_in).sqrt();
+                let flux_in = low * 1.30 + self.cr_flux_state * 0.14;
+                let flux_sat = flux_in / (1.0 + 0.72 * flux_in * flux_in).sqrt();
                 self.cr_flux_state =
                     self.cr_flux_state * self.cr_flux_alpha + flux_sat * (1.0 - self.cr_flux_alpha);
-                // Calibrated to match Rhythm/Clean/Lead headroom with zero bus clipping even when boosted
-                ((flux_sat * 0.78 + self.cr_flux_state * 0.12) + high) * 0.62
+                // Calibrated to match Rhythm/Lead headroom with zero bus clipping even when boosted
+                ((flux_sat * 0.80 + self.cr_flux_state * 0.12) + high) * 0.72
             } else {
                 self.adaa_power.alg_clip(s, 0.55)
             }
