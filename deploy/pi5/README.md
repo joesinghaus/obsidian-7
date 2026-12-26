@@ -32,9 +32,18 @@ ssh pi@obsidian-rack.local "cd ~/obsidian-7 && chmod +x deploy/pi5/*.sh && ./dep
 
 ### Every Future Update (One Command from Your Mac)
 ```bash
+# Default: compiles natively for Pi 5 (aarch64 cortex-a76, Debian Bookworm glibc)
+# inside OrbStack/Docker on your Mac and ships ONLY the ~8.5 MB binary to the Pi
+# (zero Pi RAM/swap pressure, zero SD card wear):
 ./deploy/pi5/deploy_from_mac.sh pi@obsidian-rack.local
+
+# Optional: test-build the Pi 5 binary locally without a Pi connected
+./deploy/pi5/deploy_from_mac.sh --build-only
+
+# Optional fallback: rsync source and compile directly on the Pi (-j 2, swap-safe)
+./deploy/pi5/deploy_from_mac.sh --build-on-pi pi@obsidian-rack.local
 ```
-Syncs the latest code, checks that Read-Only Gig Mode isn't active, compiles natively for Pi 5 (`-C target-cpu=native`), installs `/usr/local/bin/obsidian-rack`, restarts `obsidian-rack.service`, and prints the live MOTU M4 + MIDI status.
+Checks that Read-Only Gig Mode isn't active, builds the Pi 5 binary (`target/pi5-aarch64/release/obsidian-rack`), installs `/usr/local/bin/obsidian-rack`, restarts `obsidian-rack.service`, and prints the live MOTU M4 + MIDI status.
 
 What `install.sh` configures automatically:
 - Compiles `obsidian-rack` with Cortex-A76 native SIMD optimizations (`-C target-cpu=native`)
