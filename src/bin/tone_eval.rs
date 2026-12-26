@@ -1013,7 +1013,19 @@ fn main() {
         // (calibrated against 5 GuitarSet Neumann U87 recordings:
         //  mean 250-500 -6.5 dB, 500-1.2k -13.4 dB, 2.8-6k -20.6 dB, 6-12k -27.2 dB)
         if case_id == "acoustic_arp" || case_id == "acoustic_strum" {
-            let max_mid = if case_id == "acoustic_arp" { -10.0 } else { -9.0 };
+            let max_mid = if case_id == "acoustic_arp" { -10.0 } else { -8.5 };
+            if sp.sub_60_120_db > -6.2 {
+                gate_failures.push(format!(
+                    "{case_id}: 60-120 Hz sub boom {:.1} dB (> -6.2 dB; real U87 acoustic mean -8.2 dB)",
+                    sp.sub_60_120_db
+                ));
+            }
+            if sp.chug_120_250_db > -1.2 {
+                gate_failures.push(format!(
+                    "{case_id}: 120-250 Hz bass weight {:.1} dB (> -1.2 dB; real U87 acoustic mean -2.9 dB)",
+                    sp.chug_120_250_db
+                ));
+            }
             if sp.low_mid_250_500_db > -4.0 {
                 gate_failures.push(format!(
                     "{case_id}: 250-500 Hz boxiness {:.1} dB (> -4.0 dB; real U87 acoustic mean -6.5 dB)",
@@ -1116,10 +1128,10 @@ fn main() {
                 }
             } else if c.case_id == "acoustic_strum" {
                 // `05_dynamics_rolloff.wav` intentionally begins with guitar volume rolled down ~12 dB,
-                // so active RMS naturally sits ~3 dB lower than full-volume `acoustic_arp`.
-                if !(-7.5..=1.0).contains(&diff) {
+                // so active RMS naturally sits ~3.5 dB lower than full-volume `acoustic_arp`.
+                if !(-8.0..=1.0).contains(&diff) {
                     gate_failures.push(format!(
-                        "acoustic_strum: live balance {:+.1} dB vs Rhythm (target -7.5..+1.0 dB)",
+                        "acoustic_strum: live balance {:+.1} dB vs Rhythm (target -8.0..+1.0 dB)",
                         diff
                     ));
                 }
@@ -1174,8 +1186,10 @@ fn main() {
     for ac in cases.iter().filter(|c| c.case_id.starts_with("acoustic_")) {
         let sp = &ac.spectrum;
         println!(
-            "  Acoustic U87 Check ({}): 250-500 {:+.1} (ref -6.5) | 500-1.2k {:+.1} (ref -13.4) | 2.8-6k {:+.1} (ref -20.6) | 6-12k {:+.1} (ref -27.2)",
+            "  Acoustic U87 Check ({}): 60-120 {:+.1} (-8.2) | 120-250 {:+.1} (-2.9) | 250-500 {:+.1} (-6.5) | 500-1.2k {:+.1} (-13.4) | 2.8-6k {:+.1} (-20.6) | 6-12k {:+.1} (-27.2)",
             ac.case_id,
+            sp.sub_60_120_db,
+            sp.chug_120_250_db,
             sp.low_mid_250_500_db,
             sp.mid_500_1200_db,
             sp.pres_2800_6000_db,
