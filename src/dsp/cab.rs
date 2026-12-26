@@ -82,13 +82,13 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
         //    rich 98 Hz A0 Helmholtz + 195 Hz spruce top, deep 360-850 Hz de-humbuck scoop,
         //    and crisp 3-14 kHz phosphor-bronze shimmer & condenser air.
         let mut direct_filters = vec![
-            TptSvf::new(sr, SvfMode::HighPass, 94.0, 0.78, 0.0),
-            TptSvf::new(sr, SvfMode::Bell, 98.0, 1.70, 0.0),    // Let physical A0 mode supply Helmholtz bloom
-            TptSvf::new(sr, SvfMode::Bell, 195.0, 1.45, -3.4),  // Balanced spruce top for 7-string neck pickups
-            TptSvf::new(sr, SvfMode::Bell, 340.0, 0.72, -10.5), // Clear electric-pickup boxiness
-            TptSvf::new(sr, SvfMode::Bell, 780.0, 0.72, -11.2), // Scoop magnetic-pickup 500-1.2k honk
-            TptSvf::new(sr, SvfMode::Bell, 2950.0, 0.95, -2.6), // Smooth bronze string articulation (zero brittleness)
-            TptSvf::new(sr, SvfMode::HighShelf, 5200.0, 0.707, 2.6), // U87/KM184 bronze sheen
+            TptSvf::new(sr, SvfMode::HighPass, 83.0, 0.76, 0.0),
+            TptSvf::new(sr, SvfMode::Bell, 98.0, 1.70, 1.5),    // Balanced Helmholtz A0 soundhole warmth
+            TptSvf::new(sr, SvfMode::Bell, 195.0, 1.50, -0.8),  // Balanced spruce top for 7-string neck pickups
+            TptSvf::new(sr, SvfMode::Bell, 340.0, 0.76, -9.5),  // Clear electric-pickup boxiness
+            TptSvf::new(sr, SvfMode::Bell, 780.0, 0.75, -9.6),  // Scoop magnetic-pickup 500-1.2k honk
+            TptSvf::new(sr, SvfMode::Bell, 2950.0, 0.95, -0.8), // Smooth bronze string articulation
+            TptSvf::new(sr, SvfMode::HighShelf, 5200.0, 0.707, 4.2), // U87/KM184 bronze sheen
             TptSvf::new(sr, SvfMode::LowPass, 16500.0, 0.707, 0.0),  // Open condenser mic air
         ];
         for s in &mut ir {
@@ -102,17 +102,17 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
         // 2. Physical damped spruce/rosewood Dreadnought cavity & top-plate modal resonances
         //    (freq_hz, decay_tau_sec, amplitude, phase_rad)
         let modes: &[(f64, f64, f64, f64)] = &[
-            (98.0, 0.018, 0.0055, 0.2),   // A0 Helmholtz soundhole air mode (tight, boom-free)
-            (196.0, 0.017, 0.0055, 1.1),  // T(1,1) main spruce top monopole (balanced for 7-string)
-            (256.0, 0.012, 0.0028, 2.4),  // Back-plate coupled resonance (controlled to avoid boxiness)
-            (388.0, 0.009, 0.0020, 0.7),  // T(2,1) cross-dipole top mode
-            (545.0, 0.007, 0.0018, 1.9),  // Lower-bout X-brace wood mode
-            (740.0, 0.006, 0.0016, 3.1),  // Mid soundboard mode
-            (990.0, 0.005, 0.0020, 0.4),  // Upper-bout wood resonance
-            (1420.0, 0.0040, 0.0026, 2.2),
-            (2150.0, 0.0028, 0.0024, 1.3),
-            (3380.0, 0.0020, 0.0018, 0.8),
-            (4950.0, 0.0015, 0.0014, 2.1), // Treble-bout spruce shimmer mode
+            (98.0, 0.021, 0.0096, 0.2),   // A0 Helmholtz soundhole air mode (warm, controlled)
+            (196.0, 0.018, 0.0076, 1.1),  // T(1,1) main spruce top monopole (balanced for 7-string)
+            (256.0, 0.013, 0.0038, 2.4),  // Back-plate coupled resonance
+            (388.0, 0.0095, 0.0028, 0.7), // T(2,1) cross-dipole top mode
+            (545.0, 0.0075, 0.0026, 1.9), // Lower-bout X-brace wood mode
+            (740.0, 0.0062, 0.0024, 3.1), // Mid soundboard mode
+            (990.0, 0.0052, 0.0028, 0.4), // Upper-bout wood resonance
+            (1420.0, 0.0041, 0.0032, 2.2),
+            (2150.0, 0.0029, 0.0029, 1.3),
+            (3380.0, 0.0021, 0.0023, 0.8),
+            (4950.0, 0.0015, 0.0017, 2.1), // Treble-bout spruce shimmer mode
         ];
         let start_idx = (0.00035 * sr).round() as usize;
         let ramp_samples = (0.0012 * sr).max(1.0);

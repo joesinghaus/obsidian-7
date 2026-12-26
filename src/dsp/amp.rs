@@ -319,8 +319,8 @@ impl MetalAmp {
             clean_env: 0.0,
             clean_scoop: TptSvf::new(os_sr, SvfMode::Bell, 420.0, 0.90, -1.2),
             clean_air: TptSvf::new(os_sr, SvfMode::HighShelf, 4800.0, 0.707, 1.2),
-            ac_dehumbuck: TptSvf::new(os_sr, SvfMode::Bell, 700.0, 0.62, -8.2),
-            ac_brilliance: TptSvf::new(os_sr, SvfMode::HighShelf, 2800.0, 0.707, 3.4),
+            ac_dehumbuck: TptSvf::new(os_sr, SvfMode::Bell, 660.0, 0.64, -7.4),
+            ac_brilliance: TptSvf::new(os_sr, SvfMode::HighShelf, 2800.0, 0.707, 3.6),
             ac_sparkle: TptSvf::new(os_sr, SvfMode::HighShelf, 7000.0, 0.707, 3.0),
             ac_snap_hp: OnePoleHp::new(os_sr, 2600.0),
             ac_snap_lp: OnePoleLp::new(os_sr, 11500.0),
@@ -687,7 +687,7 @@ impl MetalAmp {
         } else {
             self.clean_env = self.ac_comp_rel * self.clean_env + (1.0 - self.ac_comp_rel) * abs_x;
         }
-        let comp = 1.0 / (1.0 + self.clean_env * 19.5);
+        let comp = 1.0 / (1.0 + self.clean_env * 18.8);
 
         // 2. Natural bronze-string pick transient shaper (2.6-11.5 kHz plectrum-on-string snap)
         if abs_x > self.ac_fast_env {
@@ -710,7 +710,7 @@ impl MetalAmp {
         // `gain` knob smoothly sweeps acoustic string air & bronze shimmer (0..10),
         // staying 100% clean and distortion-free at every setting.
         let g = gain.clamp(0.0, 1.0);
-        let leveled = input * comp * 8.20;
+        let leveled = input * comp * 7.90;
 
         // 3. Amplitude-linear phosphor-bronze overtone exciter (runs at 4x oversampling -> zero alias):
         //    Magnetic pickups roll off sharply above 2.5 kHz. Smooth full-wave even-harmonic
@@ -720,10 +720,10 @@ impl MetalAmp {
         let mid_hi = self.ac_exc_bp.process(leveled);
         let eps = 0.010_f32;
         let rect = (mid_hi * mid_hi + eps * eps).sqrt() - eps;
-        let even_harm = self.ac_exc_hp.process(rect) * (0.42 + g * 0.50);
+        let even_harm = self.ac_exc_hp.process(rect) * (0.44 + g * 0.52);
 
         let snap_band = self.ac_snap_lp.process(self.ac_snap_hp.process(leveled));
-        let snap = snap_band * transient * (0.30 + g * 0.40);
+        let snap = snap_band * transient * (0.34 + g * 0.44);
 
         // 4. Musical de-humbuck contour (clears the 500-1100 Hz magnetic pickup hump while
         //    preserving Dreadnought spruce body and opening condenser-mic bronze shimmer)
@@ -733,7 +733,7 @@ impl MetalAmp {
         x = x * (0.50 - g * 0.35) + bright * (0.50 + g * 0.35);
         x = self.ac_sparkle.process(x);
         x = self.stage4_dc.process(x + snap + even_harm);
-        x * 3.25
+        x * 2.90
     }
 
     #[inline(always)]

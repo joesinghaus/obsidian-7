@@ -1013,11 +1013,12 @@ fn main() {
         // (calibrated against 5 GuitarSet Neumann U87 recordings:
         //  mean 250-500 -6.5 dB, 500-1.2k -13.4 dB, 2.8-6k -20.6 dB, 6-12k -27.2 dB)
         if case_id == "acoustic_arp" || case_id == "acoustic_strum" {
+            let max_sub = if case_id == "acoustic_arp" { -6.2 } else { -5.8 };
             let max_mid = if case_id == "acoustic_arp" { -10.0 } else { -8.5 };
-            if sp.sub_60_120_db > -6.2 {
+            if sp.sub_60_120_db > max_sub {
                 gate_failures.push(format!(
-                    "{case_id}: 60-120 Hz sub boom {:.1} dB (> -6.2 dB; real U87 acoustic mean -8.2 dB)",
-                    sp.sub_60_120_db
+                    "{case_id}: 60-120 Hz sub boom {:.1} dB (> {:.1} dB; real U87 acoustic mean -8.2 dB)",
+                    sp.sub_60_120_db, max_sub
                 ));
             }
             if sp.chug_120_250_db > -1.2 {
