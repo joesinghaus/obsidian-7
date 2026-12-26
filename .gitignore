@@ -1,6 +1,7 @@
 /target
 /renders
 /test_samples
+/backups
 /eval/golden_dis/*.wav
 /eval/runs
 .DS_Store

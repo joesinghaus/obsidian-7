@@ -37,13 +37,18 @@ ssh pi@obsidian-rack.local "cd ~/obsidian-7 && chmod +x deploy/pi5/*.sh && ./dep
 # (zero Pi RAM/swap pressure, zero SD card wear):
 ./deploy/pi5/deploy_from_mac.sh pi@obsidian-rack.local
 
+# Also overwrite /etc/systemd/system/obsidian-rack.service & reload systemd when
+# the unit file changes (otherwise local tweaks like --buffer-size 32 are preserved
+# and a diff notice is printed):
+./deploy/pi5/deploy_from_mac.sh --update-service pi@obsidian-rack.local
+
 # Optional: test-build the Pi 5 binary locally without a Pi connected
 ./deploy/pi5/deploy_from_mac.sh --build-only
 
 # Optional fallback: rsync source and compile directly on the Pi (-j 2, swap-safe)
 ./deploy/pi5/deploy_from_mac.sh --build-on-pi pi@obsidian-rack.local
 ```
-Checks that Read-Only Gig Mode isn't active, builds the Pi 5 binary (`target/pi5-aarch64/release/obsidian-rack`), installs `/usr/local/bin/obsidian-rack`, restarts `obsidian-rack.service`, and prints the live MOTU M4 + MIDI status.
+Checks that Read-Only Gig Mode isn't active, builds the Pi 5 binary (`target/pi5-aarch64/release/obsidian-rack`), installs `/usr/local/bin/obsidian-rack`, alerts you if `obsidian-rack.service` has upstream changes (or updates it with `--update-service`), restarts `obsidian-rack.service`, and prints the live MOTU M4 + MIDI status.
 
 What `install.sh` configures automatically:
 - Compiles `obsidian-rack` with Cortex-A76 native SIMD optimizations (`-C target-cpu=native`)
@@ -95,7 +100,26 @@ sudo ~/obsidian-7/deploy/pi5/setup_wired_fallback.sh
 
 ---
 
-## 5. Quick Diagnostics on the Pi
+## 5. Backing Up & Syncing Presets, Setlists & Custom IRs
+
+All runtime user data on the Pi lives in `/var/lib/obsidian-7/` (`last_state.json`, `presets.json`, `setlist.json`, `irs/*.wav`) and survives binary updates untouched.
+
+- **Single presets, setlists & IR uploads:** Use the PWA directly (Presets Export/Import `.json`, Stage Setlist `EXPORT`/`IMPORT`, and Cab A/B `.wav` upload).
+- **Full Pi backup / restore / bulk IR push from your Mac** (stored locally under git-ignored `./backups/pi5-config/`):
+  ```bash
+  # Pull a full backup of presets, setlist & custom IRs from the Pi
+  ./deploy/pi5/sync_data.sh backup pi@obsidian-rack.local
+
+  # Restore a backup back onto the Pi (or onto a spare backup Pi) and restart audio
+  ./deploy/pi5/sync_data.sh restore pi@obsidian-rack.local
+
+  # Bulk-copy custom .wav cab IRs into /var/lib/obsidian-7/irs/
+  ./deploy/pi5/sync_data.sh push-irs pi@obsidian-rack.local ~/path/to/my-irs/
+  ```
+
+---
+
+## 6. Quick Diagnostics on the Pi
 
 ```bash
 # Watch live boot, MOTU M4 lock, and MIDI port status

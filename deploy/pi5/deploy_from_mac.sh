@@ -6,15 +6,17 @@
 # binary + deploy scripts to the Pi (zero Pi RAM/swap pressure, zero SD wear).
 #
 # Usage:
-#   ./deploy/pi5/deploy_from_mac.sh                         # build in OrbStack & deploy to pi@obsidian-rack.local
-#   ./deploy/pi5/deploy_from_mac.sh pi@10.77.0.1            # deploy over hotspot or wired IP
-#   ./deploy/pi5/deploy_from_mac.sh --build-only            # build Pi 5 binary in OrbStack without deploying
-#   ./deploy/pi5/deploy_from_mac.sh --build-on-pi pi@...    # fallback: rsync source & compile directly on Pi
+#   ./deploy/pi5/deploy_from_mac.sh                            # build in OrbStack & deploy to pi@obsidian-rack.local
+#   ./deploy/pi5/deploy_from_mac.sh pi@10.77.0.1               # deploy over hotspot or wired IP
+#   ./deploy/pi5/deploy_from_mac.sh --update-service pi@...    # also update /etc/systemd/system/obsidian-rack.service
+#   ./deploy/pi5/deploy_from_mac.sh --build-only               # build Pi 5 binary in OrbStack without deploying
+#   ./deploy/pi5/deploy_from_mac.sh --build-on-pi pi@...       # fallback: rsync source & compile directly on Pi
 
 set -euo pipefail
 
 MODE="orb"
 BUILD_ONLY=0
+UPDATE_SERVICE=0
 TARGET=""
 
 while [[ $# -gt 0 ]]; do
@@ -32,8 +34,12 @@ while [[ $# -gt 0 ]]; do
       BUILD_ONLY=1
       shift
       ;;
+    --update-service)
+      UPDATE_SERVICE=1
+      shift
+      ;;
     -h|--help)
-      sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -59,6 +65,40 @@ check_pi_writable() {
     echo "  ssh ${TARGET} 'sudo ~/obsidian-7/deploy/pi5/toggle_readonly.sh disable && sudo reboot'" >&2
     exit 1
   fi
+}
+
+install_and_restart_remote() {
+  local remote_bin_path="$1"
+  echo "==> Installing binary & restarting obsidian-rack.service..."
+  ssh "${TARGET}" "REMOTE_BIN='${remote_bin_path}' UPDATE_SERVICE='${UPDATE_SERVICE}' bash -s" <<'EOF'
+set -euo pipefail
+chmod +x ~/obsidian-7/deploy/pi5/*.sh
+sudo install -m 0755 "${REMOTE_BIN}" /usr/local/bin/obsidian-rack
+if [[ "${REMOTE_BIN}" == /tmp/* ]]; then
+  rm -f "${REMOTE_BIN}"
+fi
+
+RENDERED_SVC="$(mktemp)"
+trap 'rm -f "${RENDERED_SVC}"' EXIT
+sed "s/OBSIDIAN_USER/${USER}/g" ~/obsidian-7/deploy/pi5/obsidian-rack.service > "${RENDERED_SVC}"
+
+if [[ "${UPDATE_SERVICE}" == "1" ]]; then
+  echo "==> Updating /etc/systemd/system/obsidian-rack.service & reloading systemd..."
+  sudo install -m 0644 "${RENDERED_SVC}" /etc/systemd/system/obsidian-rack.service
+  sudo systemctl daemon-reload
+elif [[ -f /etc/systemd/system/obsidian-rack.service ]] && ! diff -q "${RENDERED_SVC}" /etc/systemd/system/obsidian-rack.service >/dev/null 2>&1; then
+  echo ""
+  echo "NOTE: /etc/systemd/system/obsidian-rack.service differs from repo's deploy/pi5/obsidian-rack.service:"
+  diff -u /etc/systemd/system/obsidian-rack.service "${RENDERED_SVC}" || true
+  echo "      (Preserved your installed unit file. Re-run with --update-service to overwrite it.)"
+  echo ""
+fi
+
+sudo systemctl restart obsidian-rack.service
+sleep 1
+systemctl is-active --quiet obsidian-rack.service && echo "==> obsidian-rack.service is ACTIVE"
+journalctl -u obsidian-rack.service -n 16 --no-pager
+EOF
 }
 
 if [[ "${MODE}" == "orb" ]]; then
@@ -96,17 +136,7 @@ if [[ "${MODE}" == "orb" ]]; then
   rsync -az "${DEPLOY_DIR}/" "${TARGET}:${REMOTE_DIR}/deploy/pi5/"
   scp -q "${PI_BIN}" "${TARGET}:/tmp/obsidian-rack.new"
 
-  echo "==> Installing binary & restarting obsidian-rack.service..."
-  ssh "${TARGET}" 'bash -s' <<'EOF'
-set -euo pipefail
-chmod +x ~/obsidian-7/deploy/pi5/*.sh
-sudo install -m 0755 /tmp/obsidian-rack.new /usr/local/bin/obsidian-rack
-rm -f /tmp/obsidian-rack.new
-sudo systemctl restart obsidian-rack.service
-sleep 1
-systemctl is-active --quiet obsidian-rack.service && echo "==> obsidian-rack.service is ACTIVE"
-journalctl -u obsidian-rack.service -n 16 --no-pager
-EOF
+  install_and_restart_remote "/tmp/obsidian-rack.new"
 else
   check_pi_writable
 
@@ -117,17 +147,13 @@ else
     --exclude '*.wav' \
     "${REPO_DIR}/" "${TARGET}:${REMOTE_DIR}/"
 
-  echo "==> Building release obsidian-rack on Pi 5 (-j 2, swap-safe) & restarting service..."
+  echo "==> Building release obsidian-rack on Pi 5 (-j 2, swap-safe)..."
   ssh "${TARGET}" 'bash -s' <<'EOF'
 set -euo pipefail
 export PATH="$HOME/.cargo/bin:$PATH"
 cd ~/obsidian-7
-chmod +x deploy/pi5/*.sh
 RUSTFLAGS="-C target-cpu=native" cargo build --release -j 2 --no-default-features --features rack --bin obsidian-rack
-sudo install -m 0755 target/release/obsidian-rack /usr/local/bin/obsidian-rack
-sudo systemctl restart obsidian-rack.service
-sleep 1
-systemctl is-active --quiet obsidian-rack.service && echo "==> obsidian-rack.service is ACTIVE"
-journalctl -u obsidian-rack.service -n 16 --no-pager
 EOF
+
+  install_and_restart_remote "~/obsidian-7/target/release/obsidian-rack"
 fi
