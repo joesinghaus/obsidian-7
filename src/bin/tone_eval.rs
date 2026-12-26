@@ -51,6 +51,8 @@ struct CaseEval {
     sustain_hold_s: f32,
     dynamics_range_db: f32,
     harsh_spike_db: f32,
+    #[serde(default)]
+    cab_texture_db: f32,
     spectrum: SpectralProfile,
     stage_out: StageMetrics,
     rendered_wav: String,
@@ -535,6 +537,65 @@ fn measure_harsh_spikiness_db(samples: &[f32], sr: u32) -> f32 {
     r1(10.0 * (max_p / mean_p).max(1.0).log10() as f32)
 }
 
+/// Measure 1/12-octave fine-band spectral modal texture (RMS deviation in dB from a
+/// half-octave smoothed envelope across 250 Hz – 5 kHz).
+/// Flat parametric-EQ cabs score ~0.7–0.9 dB; physical 12" paper-cone + mic captures
+/// sit around 1.2–1.9 dB.
+fn measure_cab_texture_db(samples: &[f32], sr: u32) -> f32 {
+    const N: usize = 2048;
+    const HOP: usize = 2048;
+    if samples.len() < N {
+        return 0.0;
+    }
+    let win: Vec<f32> = (0..N)
+        .map(|i| 0.5 * (1.0 - (2.0 * PI * i as f32 / N as f32).cos()))
+        .collect();
+    let mut psd = vec![0.0_f64; N / 2 + 1];
+    let mut re = vec![0.0_f32; N];
+    let mut im = vec![0.0_f32; N];
+    let mut frames = 0usize;
+    let mut pos = 0usize;
+    while pos + N <= samples.len() {
+        let fr = &samples[pos..pos + N];
+        let sq: f64 = fr.iter().map(|&s| (s as f64) * (s as f64)).sum();
+        if (sq / N as f64).sqrt() > 0.012 {
+            for i in 0..N {
+                re[i] = fr[i] * win[i];
+                im[i] = 0.0;
+            }
+            fft_radix2(&mut re, &mut im);
+            for k in 0..=N / 2 {
+                psd[k] += (re[k] as f64) * (re[k] as f64) + (im[k] as f64) * (im[k] as f64);
+            }
+            frames += 1;
+        }
+        pos += HOP;
+    }
+    if frames == 0 {
+        return 0.0;
+    }
+    let bin_hz = sr as f64 / N as f64;
+    let mut vals = Vec::with_capacity(54);
+    for k in 0..54 {
+        let fc = 250.0 * 2.0_f64.powf(k as f64 / 12.0);
+        let lo = fc * 2.0_f64.powf(-1.0 / 24.0);
+        let hi = fc * 2.0_f64.powf(1.0 / 24.0);
+        let i0 = ((lo / bin_hz).floor() as usize).clamp(1, N / 2);
+        let i1 = ((hi / bin_hz).ceil() as usize).clamp(i0, N / 2);
+        let mean = psd[i0..=i1].iter().sum::<f64>() / ((i1 - i0 + 1) as f64);
+        vals.push(10.0 * (mean / frames as f64 + 1e-18).log10());
+    }
+    let mut sq_sum = 0.0_f64;
+    for i in 0..vals.len() {
+        let a = i.saturating_sub(3);
+        let b = (i + 4).min(vals.len());
+        let env = vals[a..b].iter().sum::<f64>() / (b - a) as f64;
+        let d = vals[i] - env;
+        sq_sum += d * d;
+    }
+    ((sq_sum / vals.len() as f64).sqrt() * 100.0).round() as f32 / 100.0
+}
+
 /// Pure 3713 Hz sine high-gain aliasing test: measures total non-harmonic aliased energy
 /// relative to fundamental+harmonics on both pre-cab and post-cab outputs.
 fn run_aliasing_test(sr: u32, input_db: f32) -> AliasingEval {
@@ -808,6 +869,7 @@ fn main() {
         let sustain_s = measure_sustain_hold_s(&out_mono, sr);
         let dyn_db = measure_dynamics_range_db(&out_mono, sr);
         let harsh_db = measure_harsh_spikiness_db(&out_mono, sr);
+        let cab_tex_db = measure_cab_texture_db(&out_mono, sr);
 
         // Loudness-match stereo output WAV to exact -14.0 dBFS active RMS (clamped below -1.0 dBFS peak)
         let act_rms = active_rms(&out_mono, sr);
@@ -840,6 +902,63 @@ fn main() {
         }
         if peak_lim > 1.5 {
             gate_failures.push(format!("{case_id}: limiter GR -{:.1} dB (> 1.5 dB)", peak_lim));
+        }
+
+        if case_id == "rhythm_chug" || case_id == "01_chug" {
+            if sp.fizz_ratio_db < -34.0 {
+                gate_failures.push(format!(
+                    "{case_id}: fizz_ratio {:.1} dB (< -34.0 dB — cab/HF blanketed; real V30 target -34..-22 dB)",
+                    sp.fizz_ratio_db
+                ));
+            } else if sp.fizz_ratio_db > -22.0 {
+                gate_failures.push(format!(
+                    "{case_id}: fizz_ratio {:.1} dB (> -22.0 dB — excessive HF fizz; target -34..-22 dB)",
+                    sp.fizz_ratio_db
+                ));
+            }
+            if sp.mud_ratio_db < 3.5 {
+                gate_failures.push(format!(
+                    "{case_id}: low-mid body ratio {:+.1} dB (< +3.5 dB — thin/over-scooped 250-500 Hz vs 4x12 target +3.5..+8.5 dB)",
+                    sp.mud_ratio_db
+                ));
+            } else if sp.mud_ratio_db > 8.5 {
+                gate_failures.push(format!(
+                    "{case_id}: low-mid body ratio {:+.1} dB (> +8.5 dB — muddy/boomy low-mids)",
+                    sp.mud_ratio_db
+                ));
+            }
+            if cab_tex_db < 1.10 {
+                gate_failures.push(format!(
+                    "{case_id}: cab modal texture {:.2} dB (< 1.10 dB — flat EQ cab; real 4x12 target 1.2..1.9 dB)",
+                    cab_tex_db
+                ));
+            }
+            if harsh_db > 10.5 {
+                gate_failures.push(format!(
+                    "{case_id}: harsh resonance spike {:.1} dB (> 10.5 dB)",
+                    harsh_db
+                ));
+            }
+        }
+
+        if case_id == "lead_sustain" {
+            if sp.fizz_ratio_db < -39.0 {
+                gate_failures.push(format!(
+                    "lead_sustain: fizz_ratio {:.1} dB (< -39.0 dB — blanketed lead cab; real ribbon/V30 target -38..-27 dB)",
+                    sp.fizz_ratio_db
+                ));
+            } else if sp.fizz_ratio_db > -26.0 {
+                gate_failures.push(format!(
+                    "lead_sustain: fizz_ratio {:.1} dB (> -26.0 dB — fizzy lead top end)",
+                    sp.fizz_ratio_db
+                ));
+            }
+            if harsh_db > 12.0 {
+                gate_failures.push(format!(
+                    "lead_sustain: harsh resonance spike {:.1} dB (> 12.0 dB — nasal/spiky lead)",
+                    harsh_db
+                ));
+            }
         }
 
         if case_id == "crunch_dyn" {
@@ -888,6 +1007,7 @@ fn main() {
             sustain_hold_s: sustain_s,
             dynamics_range_db: dyn_db,
             harsh_spike_db: harsh_db,
+            cab_texture_db: cab_tex_db,
             spectrum: sp,
             stage_out,
             rendered_wav: wav_path.to_string_lossy().to_string(),
@@ -962,13 +1082,13 @@ fn main() {
     }
     println!("=====================================================================================================================");
     println!(
-        "{:<15} {:<8} {:>6} {:>6} {:>5} {:>6} {:>7} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}",
-        "CASE", "CH", "RMS", "PEAK", "LIM", "CENTR", "FIZZ", "TAILΔ", "MUD", "T20ms", "SUSTs", "DYNdB", "SPIKE"
+        "{:<15} {:<8} {:>6} {:>6} {:>5} {:>6} {:>7} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>5}",
+        "CASE", "CH", "RMS", "PEAK", "LIM", "CENTR", "FIZZ", "TAILΔ", "MUD", "T20ms", "SUSTs", "DYNdB", "SPIKE", "TEX"
     );
-    println!("{}", "-".repeat(117));
+    println!("{}", "-".repeat(123));
     for c in &cases {
         println!(
-            "{:<15} {:<8} {:>6.1} {:>6.1} {:>5.1} {:>6.0} {:>+7.1} {:>+6.1} {:>+6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1}",
+            "{:<15} {:<8} {:>6.1} {:>6.1} {:>5.1} {:>6.0} {:>+7.1} {:>+6.1} {:>+6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>5.2}",
             c.case_id,
             c.channel,
             c.active_rms_dbfs,
@@ -982,6 +1102,7 @@ fn main() {
             c.sustain_hold_s,
             c.dynamics_range_db,
             c.harsh_spike_db,
+            c.cab_texture_db,
         );
     }
     if !gate_failures.is_empty() {

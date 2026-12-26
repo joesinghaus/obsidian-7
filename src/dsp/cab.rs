@@ -144,27 +144,319 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
         return ir;
     }
 
+    // Physical dual-mic + modal paper-cone impulse response synthesizer for ObsidianV30:
+    // Models a closed-back Baltic birch 4x12 loaded with Celestion Vintage 30 12" drivers,
+    // captured via a phase-aligned studio dual-mic blend (on-axis dynamic SM57 cap-edge +
+    // off-axis MD421 cone-edge with realistic 0.035 ms micro-offset), properly damped 12"
+    // paper-cone breakup modes, and short internal birch enclosure reflections.
+    if cab == BuiltinCab::ObsidianV30 {
+        let len = BUILTIN_IR_LEN;
+
+        // 1. Phase-aligned dual-mic impulse paths (SM57 cap-edge @ t=0 + MD421 cone-edge @ 0.035 ms)
+        //    Keep acoustic offset tight (~1.2 cm) like real studio mic alignment so 2.5 kHz stays
+        //    in-phase and punchy instead of comb-cancelling.
+        let mut mic57 = vec![0.0_f32; len];
+        let mut mic421 = vec![0.0_f32; len];
+        mic57[0] = 1.0;
+
+        let d421_samples = 0.000035 * sr;
+        let d421_i = d421_samples.floor() as usize;
+        let d421_frac = (d421_samples - d421_i as f64) as f32;
+        if d421_i + 1 < len {
+            mic421[d421_i] = 1.0 - d421_frac;
+            mic421[d421_i + 1] = d421_frac;
+        }
+
+        // Physical birch 4x12 internal standing-wave & baffle reflections (0.45 - 6.5 ms)
+        let cab_refl: &[(f64, f32)] = &[
+            (0.00046, -0.095),
+            (0.00094, 0.078),
+            (0.00155, -0.062),
+            (0.00235, 0.046),
+            (0.00345, -0.032),
+            (0.00490, 0.020),
+            (0.00660, -0.012),
+        ];
+        for &(delay_sec, amp) in cab_refl {
+            let idx = (delay_sec * sr).round() as usize;
+            if idx > 0 && idx < len {
+                mic57[idx] += amp;
+                let idx2 = (idx + d421_i).min(len - 1);
+                mic421[idx2] += amp * 0.80;
+            }
+        }
+
+        // Mic 1 (SM57 on dust-cap edge): tight low-B punch, authentic V30 1.0-1.6 kHz cone dip,
+        // warm authoritative 250-550 Hz birch chest, and balanced 2.3-4.5 kHz bite (zero ice-pick)
+        let mut f57 = vec![
+            TptSvf::new(sr, SvfMode::HighPass, 68.0, 0.82, 0.0),
+            TptSvf::new(sr, SvfMode::Bell, 320.0, 0.80, 1.8),
+            TptSvf::new(sr, SvfMode::Bell, 1340.0, 0.78, -6.8),
+            TptSvf::new(sr, SvfMode::Bell, 2350.0, 1.05, 1.8),
+            TptSvf::new(sr, SvfMode::Bell, 3600.0, 1.15, 0.6),
+            TptSvf::new(sr, SvfMode::LowPass, 5200.0, 0.78, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 6200.0, 0.707, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 7400.0, 0.707, 0.0),
+        ];
+        for s in &mut mic57 {
+            let mut v = *s;
+            for f in &mut f57 {
+                v = f.process(v);
+            }
+            *s = v;
+        }
+
+        // Mic 2 (MD421 off-axis cone edge): huge closed-back 125-420 Hz birch body, smooth top
+        let mut f421 = vec![
+            TptSvf::new(sr, SvfMode::HighPass, 58.0, 0.80, 0.0),
+            TptSvf::new(sr, SvfMode::Bell, 130.0, 1.15, 1.6),
+            TptSvf::new(sr, SvfMode::Bell, 340.0, 0.75, 2.8),
+            TptSvf::new(sr, SvfMode::Bell, 1460.0, 0.78, -7.4),
+            TptSvf::new(sr, SvfMode::Bell, 2700.0, 1.05, 1.0),
+            TptSvf::new(sr, SvfMode::LowPass, 4700.0, 0.76, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 5800.0, 0.707, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 7000.0, 0.707, 0.0),
+        ];
+        for s in &mut mic421 {
+            let mut v = *s;
+            for f in &mut f421 {
+                v = f.process(v);
+            }
+            *s = v;
+        }
+
+        let mut ir = vec![0.0_f32; len];
+        for i in 0..len {
+            ir[i] = mic57[i] * 0.54 + mic421[i] * 0.46;
+        }
+
+        // 2. Physical damped 12" Celestion V30 paper-cone breakup & baffle modal texture:
+        //    Fast decay constants (0.7 - 2.4 ms) & balanced amplitudes yield authentic
+        //    ~1.35-1.60 dB 1/12-octave paper-cone modal dispersion without narrow spikes or boom.
+        //    (freq_hz, decay_tau_sec, amplitude, phase_rad)
+        let cone_modes: &[(f64, f64, f64, f64)] = &[
+            (315.0, 0.0022, 0.0060, 0.4),   // Closed 4x12 birch baffle coupling
+            (490.0, 0.0020, -0.0055, 1.5),  // Internal enclosure standing wave
+            (720.0, 0.0019, 0.0075, 2.5),   // Lower cone surround mode
+            (1040.0, 0.0017, -0.0080, 0.8), // Cone-edge phase dip
+            (1380.0, 0.0015, -0.0095, 2.1), // V30 cap/cone transition trough
+            (1820.0, 0.0014, 0.0085, 0.6),  // First radial paper-cone breakup
+            (2280.0, 0.0013, 0.0100, 1.9),  // V30 upper-mid bark mode
+            (2880.0, 0.0011, -0.0075, 3.0), // Dust-cap micro-notch
+            (3540.0, 0.0009, 0.0080, 1.1),  // Pick-attack cone-breakup presence
+            (4480.0, 0.0008, 0.0065, 2.3),  // Upper cone-edge air
+        ];
+        let m_start = (0.00020 * sr).round() as usize;
+        let m_ramp = (0.00045 * sr).max(1.0);
+        for i in m_start..len {
+            let t = (i - m_start) as f64 / sr;
+            let atk = ((i - m_start) as f64 / m_ramp).min(1.0);
+            let mut sum = 0.0_f64;
+            for &(freq, tau, amp, phase) in cone_modes {
+                sum += amp * (-t / tau).exp() * (std::f64::consts::TAU * freq * t + phase).sin();
+            }
+            ir[i] += (sum * atk) as f32;
+        }
+
+        // 3. Subtle band-limited diffuse near-field birch cabinet micro-reflections (2.0 - 11 ms)
+        let mut er = vec![0.0_f32; len];
+        let mut seed: u32 = 0x4C12_B30F;
+        let mut next_rand = || -> f32 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((seed >> 8) as f32 / 8_388_608.0) - 1.0
+        };
+        let er_start = (0.0020 * sr).round() as usize;
+        let er_end = ((0.011 * sr).round() as usize).min(len);
+        for i in er_start..er_end {
+            let t = (i - er_start) as f64 / sr;
+            let env = (-t / 0.0038).exp() as f32;
+            er[i] = next_rand() * env * 0.022;
+        }
+        let mut er_hp = TptSvf::new(sr, SvfMode::HighPass, 220.0, 0.707, 0.0);
+        let mut er_lp = TptSvf::new(sr, SvfMode::LowPass, 3400.0, 0.707, 0.0);
+        for i in 0..len {
+            ir[i] += er_lp.process(er_hp.process(er[i]));
+        }
+
+        // 4. Shared closed-back 4x12 subsonic guard & smooth cone rolloff (> 7.0 kHz)
+        let mut post_cab = vec![
+            TptSvf::new(sr, SvfMode::HighPass, 54.0, 0.75, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 7000.0, 0.707, 0.0),
+        ];
+        for s in &mut ir {
+            let mut v = *s;
+            for f in &mut post_cab {
+                v = f.process(v);
+            }
+            *s = v;
+        }
+
+        let fade = 128.min(len);
+        for i in 0..fade {
+            let t = (fade - 1 - i) as f32 / fade as f32;
+            ir[len - fade + i] *= 0.5 * (1.0 - (std::f32::consts::PI * (1.0 - t)).cos());
+        }
+
+        normalize_ir(&mut ir);
+        return ir;
+    }
+
+    // Physical dual-mic + modal paper-cone impulse response synthesizer for ShadowDark:
+    // Models a closed-back Baltic birch 4x12 V30 captured with a phase-aligned Royer R121
+    // ribbon (58%, warm singing 300-550 Hz violin body + silky ribbon rolloff) blended with
+    // an off-axis SM57 (42%, crisp pick articulation without 1-2 kHz nasal honk or 4 kHz choke).
+    if cab == BuiltinCab::ShadowDark {
+        let len = BUILTIN_IR_LEN;
+
+        let mut mic121 = vec![0.0_f32; len];
+        let mut mic57 = vec![0.0_f32; len];
+        mic121[0] = 1.0;
+
+        // Tight studio phase alignment (~1.4 cm off-axis path offset)
+        let d57_samples = 0.000042 * sr;
+        let d57_i = d57_samples.floor() as usize;
+        let d57_frac = (d57_samples - d57_i as f64) as f32;
+        if d57_i + 1 < len {
+            mic57[d57_i] = 1.0 - d57_frac;
+            mic57[d57_i + 1] = d57_frac;
+        }
+
+        // Physical birch 4x12 internal standing-wave & baffle reflections (0.5 - 6.8 ms)
+        let cab_refl: &[(f64, f32)] = &[
+            (0.00050, -0.090),
+            (0.00102, 0.072),
+            (0.00168, -0.056),
+            (0.00255, 0.042),
+            (0.00370, -0.028),
+            (0.00520, 0.018),
+            (0.00690, -0.011),
+        ];
+        for &(delay_sec, amp) in cab_refl {
+            let idx = (delay_sec * sr).round() as usize;
+            if idx > 0 && idx < len {
+                mic121[idx] += amp;
+                let idx2 = (idx + d57_i).min(len - 1);
+                mic57[idx2] += amp * 0.82;
+            }
+        }
+
+        // Mic 1 (Royer R121 Ribbon): fat liquid 300-550 Hz body, deep V30 1.35 kHz cone trough,
+        // velvety ribbon top end (zero nasal honk, zero 4 kHz brick-wall choke)
+        let mut f121 = vec![
+            TptSvf::new(sr, SvfMode::HighPass, 60.0, 0.80, 0.0),
+            TptSvf::new(sr, SvfMode::Bell, 365.0, 0.78, 3.0),
+            TptSvf::new(sr, SvfMode::Bell, 1380.0, 0.72, -8.2),
+            TptSvf::new(sr, SvfMode::Bell, 2200.0, 0.95, -1.0),
+            TptSvf::new(sr, SvfMode::LowPass, 4700.0, 0.76, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 5800.0, 0.707, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 7100.0, 0.707, 0.0),
+        ];
+        for s in &mut mic121 {
+            let mut v = *s;
+            for f in &mut f121 {
+                v = f.process(v);
+            }
+            *s = v;
+        }
+
+        // Mic 2 (Off-Axis SM57): singing pick definition & 3.2-5 kHz liquid air
+        let mut f57 = vec![
+            TptSvf::new(sr, SvfMode::HighPass, 72.0, 0.82, 0.0),
+            TptSvf::new(sr, SvfMode::Bell, 385.0, 0.82, 2.0),
+            TptSvf::new(sr, SvfMode::Bell, 1340.0, 0.74, -7.2),
+            TptSvf::new(sr, SvfMode::Bell, 3300.0, 1.05, 1.6),
+            TptSvf::new(sr, SvfMode::LowPass, 5200.0, 0.76, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 6300.0, 0.707, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 7600.0, 0.707, 0.0),
+        ];
+        for s in &mut mic57 {
+            let mut v = *s;
+            for f in &mut f57 {
+                v = f.process(v);
+            }
+            *s = v;
+        }
+
+        let mut ir = vec![0.0_f32; len];
+        for i in 0..len {
+            ir[i] = mic121[i] * 0.58 + mic57[i] * 0.42;
+        }
+
+        // Physical damped 12" paper-cone breakup & baffle modal texture
+        let cone_modes: &[(f64, f64, f64, f64)] = &[
+            (330.0, 0.0022, 0.0065, 0.5),
+            (510.0, 0.0020, -0.0050, 1.6),
+            (740.0, 0.0018, 0.0070, 2.4),
+            (1080.0, 0.0016, -0.0075, 0.9),
+            (1420.0, 0.0015, -0.0090, 2.2),
+            (1880.0, 0.0014, 0.0075, 0.7),
+            (2360.0, 0.0012, 0.0085, 1.8),
+            (2960.0, 0.0011, -0.0065, 2.9),
+            (3650.0, 0.0009, 0.0075, 1.2),
+            (4550.0, 0.0008, 0.0060, 2.1),
+        ];
+        let m_start = (0.00022 * sr).round() as usize;
+        let m_ramp = (0.00045 * sr).max(1.0);
+        for i in m_start..len {
+            let t = (i - m_start) as f64 / sr;
+            let atk = ((i - m_start) as f64 / m_ramp).min(1.0);
+            let mut sum = 0.0_f64;
+            for &(freq, tau, amp, phase) in cone_modes {
+                sum += amp * (-t / tau).exp() * (std::f64::consts::TAU * freq * t + phase).sin();
+            }
+            ir[i] += (sum * atk) as f32;
+        }
+
+        // Subtle band-limited diffuse near-field cabinet micro-reflections (2.2 - 12 ms)
+        let mut er = vec![0.0_f32; len];
+        let mut seed: u32 = 0x5D0A_121B;
+        let mut next_rand = || -> f32 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((seed >> 8) as f32 / 8_388_608.0) - 1.0
+        };
+        let er_start = (0.0022 * sr).round() as usize;
+        let er_end = ((0.012 * sr).round() as usize).min(len);
+        for i in er_start..er_end {
+            let t = (i - er_start) as f64 / sr;
+            let env = (-t / 0.0040).exp() as f32;
+            er[i] = next_rand() * env * 0.020;
+        }
+        let mut er_hp = TptSvf::new(sr, SvfMode::HighPass, 220.0, 0.707, 0.0);
+        let mut er_lp = TptSvf::new(sr, SvfMode::LowPass, 3200.0, 0.707, 0.0);
+        for i in 0..len {
+            ir[i] += er_lp.process(er_hp.process(er[i]));
+        }
+
+        // Subsonic guard & final smooth ribbon rolloff (> 6.8 kHz)
+        let mut post_cab = vec![
+            TptSvf::new(sr, SvfMode::HighPass, 54.0, 0.75, 0.0),
+            TptSvf::new(sr, SvfMode::LowPass, 6800.0, 0.707, 0.0),
+        ];
+        for s in &mut ir {
+            let mut v = *s;
+            for f in &mut post_cab {
+                v = f.process(v);
+            }
+            *s = v;
+        }
+
+        let fade = 128.min(len);
+        for i in 0..fade {
+            let t = (fade - 1 - i) as f32 / fade as f32;
+            ir[len - fade + i] *= 0.5 * (1.0 - (std::f32::consts::PI * (1.0 - t)).cos());
+        }
+
+        normalize_ir(&mut ir);
+        return ir;
+    }
+
     let len = BUILTIN_IR_LEN;
     let mut ir = vec![0.0_f32; len];
     ir[0] = 1.0;
 
     // Subtle 4x12 birch enclosure reflections (gentle amplitudes avoid harsh HF comb spikes)
     let refl: &[(f64, f32)] = match cab {
-        BuiltinCab::ObsidianV30 => &[
-            (0.00045, -0.10),
-            (0.00095, 0.08),
-            (0.00165, -0.065),
-            (0.00255, 0.045),
-            (0.00380, -0.030),
-            (0.00540, 0.018),
-        ],
-        BuiltinCab::ShadowDark => &[
-            (0.00052, -0.11),
-            (0.00110, 0.085),
-            (0.00190, -0.06),
-            (0.00310, 0.04),
-            (0.00460, -0.025),
-        ],
+        BuiltinCab::ObsidianV30 | BuiltinCab::ShadowDark => unreachable!(),
         BuiltinCab::GlassOpen => &[
             (0.00055, -0.10),
             (0.00125, 0.09),
@@ -194,43 +486,9 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
     // massive tight 105 Hz thump, clean 420 Hz boxiness dip, aggressive 2.1 kHz
     // V30 roar, deep 4.0 kHz fizz notch, and silky steep speaker rolloff above 4.2 kHz.
     let mut filters: Vec<TptSvf> = match cab {
-        BuiltinCab::ObsidianV30 => vec![
-            // Subsonic speaker protection (<50 Hz); studio 78 Hz cut vs live 48 Hz room thump
-            // is switched cleanly in PostCabPolish so low-B (61.7 Hz) stays intact for live play
-            TptSvf::new(sr, SvfMode::HighPass, 52.0, 0.85, 0.0),
-            TptSvf::new(sr, SvfMode::HighPass, 48.0, 0.707, 0.0),
-            TptSvf::new(sr, SvfMode::LowShelf, 145.0, 0.72, 4.8),
-            TptSvf::new(sr, SvfMode::Bell, 108.0, 1.6, 4.2),
-            // Carve cardboard boxiness (390 Hz) without nasal 900 Hz honk
-            TptSvf::new(sr, SvfMode::Bell, 390.0, 1.05, -5.8),
-            TptSvf::new(sr, SvfMode::Bell, 850.0, 1.05, -0.8),
-            // Iconic Celestion Vintage 30 + SM57 upper-mid bark & metallic pick bite (2.45 kHz)
-            TptSvf::new(sr, SvfMode::Bell, 2450.0, 1.25, 5.0),
-            // Studio SM57 fizz notch (~4.25 kHz) kills sandy/static fizz without choking 2.5-3.4 kHz bite
-            TptSvf::new(sr, SvfMode::Bell, 4250.0, 2.3, -9.5),
-            // Authentic 48 dB/oct guitar speaker cone rolloff above 4.6 kHz (crisp pick air, zero fizz)
-            TptSvf::new(sr, SvfMode::LowPass, 4600.0, 0.76, 0.0),
-            TptSvf::new(sr, SvfMode::LowPass, 5050.0, 0.707, 0.0),
-            TptSvf::new(sr, SvfMode::LowPass, 5550.0, 0.707, 0.0),
-            TptSvf::new(sr, SvfMode::LowPass, 6100.0, 0.707, 0.0),
-        ],
-        BuiltinCab::ShadowDark => vec![
-            // Smooth Royer R121 Ribbon + off-axis SM57 on Mesa 4x12 V30:
-            // Fat singing low-mids for high frets, creamy 1.95 kHz vocal presence (zero
-            // 2.5-5 kHz ice-pick spike), deep 3.95 kHz fizz carve, and true ribbon rolloff.
-            TptSvf::new(sr, SvfMode::HighPass, 55.0, 0.85, 0.0),
-            TptSvf::new(sr, SvfMode::HighPass, 50.0, 0.707, 0.0),
-            TptSvf::new(sr, SvfMode::LowShelf, 185.0, 0.72, 4.0),
-            TptSvf::new(sr, SvfMode::Bell, 115.0, 1.4, 2.8),
-            TptSvf::new(sr, SvfMode::Bell, 400.0, 1.05, -3.6),
-            TptSvf::new(sr, SvfMode::Bell, 920.0, 1.0, -1.4),
-            TptSvf::new(sr, SvfMode::Bell, 1950.0, 0.85, 3.0),
-            TptSvf::new(sr, SvfMode::Bell, 3950.0, 2.1, -9.5),
-            TptSvf::new(sr, SvfMode::LowPass, 4200.0, 0.76, 0.0),
-            TptSvf::new(sr, SvfMode::LowPass, 4650.0, 0.707, 0.0),
-            TptSvf::new(sr, SvfMode::LowPass, 5150.0, 0.707, 0.0),
-            TptSvf::new(sr, SvfMode::LowPass, 5700.0, 0.707, 0.0),
-        ],
+        BuiltinCab::ObsidianV30 | BuiltinCab::ShadowDark | BuiltinCab::AcousticDread => {
+            unreachable!()
+        }
         BuiltinCab::GlassOpen => vec![
             // Sparkling open-back 2x12 (JC-120 / Twin style): tight lows, scooped boxiness, chimey highs
             TptSvf::new(sr, SvfMode::HighPass, 68.0, 0.72, 0.0),
@@ -257,7 +515,6 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
             TptSvf::new(sr, SvfMode::LowPass, 5900.0, 0.707, 0.0),
             TptSvf::new(sr, SvfMode::LowPass, 6700.0, 0.707, 0.0),
         ],
-        BuiltinCab::AcousticDread => unreachable!(),
     };
 
     for s in &mut ir {
