@@ -277,6 +277,62 @@
     .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .form-lbl { font-size: 10px; font-weight: 800; color: var(--muted); margin-bottom: 3px; display: block; }
     select.text-in { width: 100%; }
+
+    /* Tone Lab Capture Controls & Count-In Banner */
+    input[type="range"]:disabled { opacity: 0.42; cursor: not-allowed; }
+    .pill:disabled { opacity: 0.45; cursor: not-allowed; }
+    .pill.rec-on {
+      background: #ef4444; color: #ffffff; border-color: #f87171;
+      animation: rec-pulse 1s ease-in-out infinite;
+    }
+    .pill.rec-on:disabled { opacity: 1; cursor: wait; }
+    @keyframes rec-pulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.55); background: #ef4444; }
+      50% { box-shadow: 0 0 12px 2px rgba(239, 68, 68, 0.75); background: #dc2626; }
+    }
+    .cap-controls {
+      display: flex; flex-direction: column; gap: 8px;
+      padding: 9px 10px; margin-bottom: 8px; border-radius: 8px;
+      background: var(--card2); border: 1px solid #242a38;
+    }
+    .cap-opt-row {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; flex-wrap: wrap;
+    }
+    .cap-banner {
+      display: none; flex-direction: column; gap: 6px;
+      padding: 9px 11px; margin-bottom: 8px; border-radius: 8px;
+      background: #141720; border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, monospace;
+    }
+    .cap-banner.show { display: flex; }
+    .cap-banner.countin {
+      background: rgba(245, 145, 72, 0.12); border-color: #f59148; color: #fde68a;
+    }
+    .cap-banner.recording {
+      background: rgba(239, 68, 68, 0.14); border-color: #ef4444; color: #fecaca;
+      animation: rec-border-pulse 1s ease-in-out infinite;
+    }
+    .cap-banner.analyzing {
+      background: rgba(56, 189, 248, 0.12); border-color: #38bdf8; color: #bae6fd;
+    }
+    @keyframes rec-border-pulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.35); }
+      50% { box-shadow: 0 0 12px 1px rgba(239, 68, 68, 0.6); }
+    }
+    .cap-banner-top {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; flex-wrap: wrap; font-size: 12px; font-weight: 800; letter-spacing: 0.03em;
+    }
+    .cap-progress {
+      height: 5px; border-radius: 3px; background: rgba(0, 0, 0, 0.45); overflow: hidden;
+    }
+    .cap-progress-fill {
+      height: 100%; width: 0%; border-radius: 3px;
+      background: #f59148; transition: width 0.25s linear;
+    }
+    .cap-banner.recording .cap-progress-fill { background: #ef4444; }
+    .cap-banner.analyzing .cap-progress-fill { background: #38bdf8; width: 100%; }
   </style>
 </head>
 <body>
@@ -823,9 +879,31 @@
         <div class="card-hd">
           <div class="card-title"><span class="card-pip" style="background:#38bdf8"></span>Tone Lab &amp; Diagnostics (4-Tap)</div>
           <div class="pill-row">
-            <button class="pill fx-on" id="btn-capture" onclick="run4TapCapture(10)">CAPTURE 10s</button>
+            <button class="pill fx-on" id="btn-capture" onclick="run4TapCapture()">CAPTURE 10s</button>
             <button class="pill" id="btn-reamp" onclick="toggleReampDi()">LOOP MY DI</button>
           </div>
+        </div>
+        <div class="cap-controls">
+          <div class="ctrl">
+            <div class="ctrl-top"><span class="ctrl-lbl">CAPTURE LENGTH</span><span class="ctrl-val" id="v-cap-secs">10 s</span></div>
+            <input type="range" id="s-cap-secs" min="2" max="30" step="1" value="10" oninput="setCapSecs(this.value)" />
+          </div>
+          <div class="cap-opt-row">
+            <span class="ctrl-lbl" style="font-size:11px;">COUNT-IN</span>
+            <div class="pill-row">
+              <button class="pill" data-ci="0" onclick="setCapCountIn(0)">OFF</button>
+              <button class="pill warn-on" data-ci="3" onclick="setCapCountIn(3)">3s</button>
+              <button class="pill" data-ci="5" onclick="setCapCountIn(5)">5s</button>
+              <button class="pill ok-on" id="btn-cap-beep" onclick="toggleCapBeep()" title="Audible count-in &amp; completion clicks">BEEP ON</button>
+            </div>
+          </div>
+        </div>
+        <div id="cap-banner" class="cap-banner" aria-live="polite">
+          <div class="cap-banner-top">
+            <span id="cap-banner-txt">GET READY 3...</span>
+            <span id="cap-banner-sub" style="font-size:10px;opacity:0.85;">Hands on guitar • tap button to cancel</span>
+          </div>
+          <div class="cap-progress"><div id="cap-progress-fill" class="cap-progress-fill"></div></div>
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;font-family:ui-monospace,monospace;font-size:11.5px;color:var(--muted);margin-bottom:6px;">
           <span>LIM GR: <strong id="diag-lim-gr" style="color:var(--ok);">0.0 dB</strong></span>
@@ -834,6 +912,16 @@
         </div>
         <div id="tone-lab-report" style="display:none;background:#0b0d12;border:1px solid #262c3a;border-radius:10px;padding:10px;font-family:ui-monospace,monospace;font-size:11px;line-height:1.55;color:#cbd5e1;">
           <div id="tl-stages"></div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px;flex-wrap:wrap;">
+            <span id="tl-spec-lbl" style="font-size:10px;color:#94a3b8;letter-spacing:0.04em;">SPECTRUM: FINAL OUT</span>
+            <div class="pill-row">
+              <button class="pill" data-tl-tap="raw_di" onclick="setToneLabTap('raw_di')">DI</button>
+              <button class="pill" data-tl-tap="pre_cab" onclick="setToneLabTap('pre_cab')">PRE-CAB</button>
+              <button class="pill" data-tl-tap="post_cab" onclick="setToneLabTap('post_cab')">POST-CAB</button>
+              <button class="pill fx-on" data-tl-tap="final_out" onclick="setToneLabTap('final_out')">FINAL OUT</button>
+            </div>
+          </div>
+          <div id="tl-spec-meta" style="color:#94a3b8;margin-top:3px;"></div>
           <div id="tl-bands" style="display:grid;grid-template-columns:repeat(8,1fr);gap:4px;margin:8px 0 4px;align-items:end;height:48px;"></div>
           <div id="tl-band-lbls" style="display:grid;grid-template-columns:repeat(8,1fr);gap:4px;font-size:9px;color:#64748b;text-align:center;">
             <span>60</span><span>120</span><span>250</span><span>500</span><span>1.2k</span><span>2.8k</span><span>6k</span><span>12k</span>
@@ -1655,31 +1743,246 @@
       input.value = '';
     }
 
-    let captureBusy = false;
-    async function run4TapCapture(secs) {
-      if (captureBusy) return;
-      captureBusy = true;
+    const CAP_LS_SECS = 'o7_cap_secs';
+    const CAP_LS_COUNTIN = 'o7_cap_countin';
+    const CAP_LS_BEEP = 'o7_cap_beep';
+
+    function loadCapPref(key, fallback) {
+      try {
+        const v = localStorage.getItem(key);
+        return v === null ? fallback : v;
+      } catch (e) {
+        return fallback;
+      }
+    }
+    function saveCapPref(key, val) {
+      try { localStorage.setItem(key, String(val)); } catch (e) {}
+    }
+
+    let capSecs = Math.max(2, Math.min(30, parseInt(loadCapPref(CAP_LS_SECS, '10'), 10) || 10));
+    let capCountIn = [0, 3, 5].includes(parseInt(loadCapPref(CAP_LS_COUNTIN, '3'), 10))
+      ? parseInt(loadCapPref(CAP_LS_COUNTIN, '3'), 10)
+      : 3;
+    let capBeep = loadCapPref(CAP_LS_BEEP, '1') !== '0';
+    let capPhase = 'idle'; // 'idle' | 'countin' | 'recording' | 'analyzing'
+    let capTimer = null;
+    let capAudioCtx = null;
+
+    function ensureCapAudioCtx() {
+      if (!capBeep) return null;
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        if (!capAudioCtx) capAudioCtx = new AC();
+        if (capAudioCtx.state === 'suspended') capAudioCtx.resume().catch(() => {});
+        return capAudioCtx;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function playCapPip(freqHz, durMs, gainPeak, delaySec) {
+      if (!capBeep) return;
+      const ctx = ensureCapAudioCtx();
+      if (!ctx) return;
+      try {
+        const t0 = ctx.currentTime + (delaySec || 0);
+        const dur = Math.max(0.015, (durMs || 25) / 1000);
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freqHz, t0);
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.linearRampToValueAtTime(gainPeak || 0.18, t0 + 0.003);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t0);
+        osc.stop(t0 + dur + 0.01);
+      } catch (e) {}
+    }
+
+    function playCapDoneBlip() {
+      if (!capBeep) return;
+      playCapPip(880, 35, 0.14, 0.0);
+      playCapPip(1174.66, 55, 0.15, 0.09);
+    }
+
+    function setCapSecs(val) {
+      if (capPhase !== 'idle') return;
+      const n = Math.max(2, Math.min(30, parseInt(val, 10) || 10));
+      capSecs = n;
+      saveCapPref(CAP_LS_SECS, n);
+      renderCaptureControls();
+    }
+
+    function setCapCountIn(secs) {
+      if (capPhase !== 'idle') return;
+      const n = [0, 3, 5].includes(secs) ? secs : 3;
+      capCountIn = n;
+      saveCapPref(CAP_LS_COUNTIN, n);
+      renderCaptureControls();
+    }
+
+    function toggleCapBeep() {
+      capBeep = !capBeep;
+      saveCapPref(CAP_LS_BEEP, capBeep ? '1' : '0');
+      renderCaptureControls();
+      if (capBeep) playCapPip(1046.5, 25, 0.14, 0);
+    }
+
+    function renderCaptureControls() {
+      const busy = capPhase !== 'idle';
+      const slider = document.getElementById('s-cap-secs');
+      if (slider) {
+        if (document.activeElement !== slider) slider.value = capSecs;
+        slider.disabled = busy;
+      }
+      const valEl = document.getElementById('v-cap-secs');
+      if (valEl) valEl.textContent = `${capSecs} s`;
+
+      document.querySelectorAll('[data-ci]').forEach(b => {
+        const v = parseInt(b.dataset.ci, 10);
+        b.className = 'pill ' + (v === capCountIn ? 'warn-on' : '');
+        b.disabled = busy;
+      });
+
+      const beepBtn = document.getElementById('btn-cap-beep');
+      if (beepBtn) {
+        beepBtn.textContent = capBeep ? 'BEEP ON' : 'BEEP OFF';
+        beepBtn.className = 'pill ' + (capBeep ? 'ok-on' : '');
+      }
+
       const btn = document.getElementById('btn-capture');
+      if (btn && !busy) {
+        btn.disabled = false;
+        btn.className = 'pill fx-on';
+        btn.textContent = `CAPTURE ${capSecs}s`;
+      }
+    }
+
+    function setCapBanner(mode, title, sub, pct) {
+      const banner = document.getElementById('cap-banner');
+      if (!banner) return;
+      if (!mode) {
+        banner.className = 'cap-banner';
+        return;
+      }
+      banner.className = `cap-banner show ${mode}`;
+      const tEl = document.getElementById('cap-banner-txt');
+      if (tEl) tEl.textContent = title;
+      const sEl = document.getElementById('cap-banner-sub');
+      if (sEl) sEl.textContent = sub || '';
+      const fEl = document.getElementById('cap-progress-fill');
+      if (fEl && typeof pct === 'number') {
+        fEl.style.width = Math.max(0, Math.min(100, pct)) + '%';
+      }
+    }
+
+    function cancelCountIn() {
+      if (capTimer) { clearInterval(capTimer); capTimer = null; }
+      capPhase = 'idle';
+      setCapBanner(null);
+      renderCaptureControls();
+      showToast('Capture count-in cancelled');
+    }
+
+    async function startCaptureRecording() {
+      if (capTimer) { clearInterval(capTimer); capTimer = null; }
+      capPhase = 'recording';
+      const secs = capSecs;
       let rem = secs;
-      if (btn) { btn.disabled = true; btn.textContent = `REC ${rem}s...`; }
-      const cd = setInterval(() => {
+      renderCaptureControls();
+
+      const btn = document.getElementById('btn-capture');
+      if (btn) {
+        btn.disabled = true;
+        btn.className = 'pill rec-on';
+        btn.textContent = `● REC ${rem}s...`;
+      }
+      setCapBanner('recording', `● REC ${rem}s...`, `Capturing 4-tap audio (${secs}s)`, 0);
+
+      capTimer = setInterval(() => {
         rem = Math.max(0, rem - 1);
-        if (btn) btn.textContent = rem > 0 ? `REC ${rem}s...` : 'ANALYZING...';
+        const pct = ((secs - rem) / secs) * 100;
+        if (rem > 0) {
+          if (btn) btn.textContent = `● REC ${rem}s...`;
+          setCapBanner('recording', `● REC ${rem}s...`, `Capturing 4-tap audio (${secs}s)`, pct);
+        } else {
+          clearInterval(capTimer);
+          capTimer = null;
+          capPhase = 'analyzing';
+          if (btn) {
+            btn.className = 'pill fx-on';
+            btn.textContent = 'ANALYZING...';
+          }
+          setCapBanner('analyzing', 'ANALYZING...', 'Computing 8-band spectra & stage metrics', 100);
+        }
       }, 1000);
+
       try {
         const res = await fetch(`/api/capture?secs=${secs}`, { method: 'POST' });
         const rep = await res.json();
         if (rep.ok) {
           renderToneLabReport(rep);
+          playCapDoneBlip();
         } else {
           showToast('Capture error: ' + (rep.error || 'unknown'));
         }
       } catch (e) {
         showToast('Capture request failed');
       } finally {
-        clearInterval(cd);
-        captureBusy = false;
-        if (btn) { btn.disabled = false; btn.textContent = `CAPTURE ${secs}s`; }
+        if (capTimer) { clearInterval(capTimer); capTimer = null; }
+        capPhase = 'idle';
+        setCapBanner(null);
+        renderCaptureControls();
+      }
+    }
+
+    function run4TapCapture() {
+      if (capPhase === 'countin') {
+        cancelCountIn();
+        return;
+      }
+      if (capPhase === 'recording' || capPhase === 'analyzing') return;
+
+      ensureCapAudioCtx();
+
+      if (capCountIn > 0) {
+        capPhase = 'countin';
+        const total = capCountIn;
+        let rem = total;
+        renderCaptureControls();
+
+        const btn = document.getElementById('btn-capture');
+        const updateCountInUi = () => {
+          if (btn) {
+            btn.disabled = false;
+            btn.className = 'pill warn-on';
+            btn.textContent = `CANCEL (${rem}s)`;
+          }
+          const pct = ((total - rem + 1) / total) * 100;
+          setCapBanner('countin', `GET READY ${rem}...`, 'Hands on guitar • tap button to cancel', pct);
+        };
+
+        updateCountInUi();
+        playCapPip(880, 25, 0.18, 0);
+
+        capTimer = setInterval(() => {
+          rem -= 1;
+          if (rem > 0) {
+            updateCountInUi();
+            playCapPip(880, 25, 0.18, 0);
+          } else {
+            clearInterval(capTimer);
+            capTimer = null;
+            playCapPip(1320, 40, 0.24, 0);
+            startCaptureRecording();
+          }
+        }, 1000);
+      } else {
+        playCapPip(1320, 40, 0.24, 0);
+        startCaptureRecording();
       }
     }
 
@@ -1693,20 +1996,48 @@
       }
     }
 
+    let lastToneLabReport = null;
+    let toneLabTap = 'final_out';
+    const TL_TAP_LABELS = {
+      raw_di: 'RAW DI (PRE-AMP)',
+      pre_cab: 'PRE-CAB (AMP + EQ)',
+      post_cab: 'POST-CAB (CAB + POLISH)',
+      final_out: 'FINAL OUT (POST-CAB + FX)'
+    };
+
+    function setToneLabTap(tap) {
+      toneLabTap = tap;
+      if (lastToneLabReport) renderToneLabReport(lastToneLabReport);
+    }
+
     function renderToneLabReport(rep) {
       if (!rep || !rep.stages || !rep.spectra) return;
+      lastToneLabReport = rep;
       const box = document.getElementById('tone-lab-report');
       if (!box) return;
       box.style.display = 'block';
       const s = rep.stages;
-      const sp = rep.spectra.final_out;
+      const tapKey = rep.spectra[toneLabTap] ? toneLabTap : 'final_out';
+      const sp = rep.spectra[tapKey];
+      const f1 = (v) => Number(v || 0).toFixed(1);
+      const fs1 = (v) => { const n = Number(v || 0); return (n >= 0 ? '+' : '') + n.toFixed(1); };
+
       document.getElementById('tl-stages').innerHTML =
-        `<strong>${rep.duration_s}s @ ${rep.sample_rate}Hz</strong> • ` +
-        `DI <strong>${s.raw_di.peak_dbfs}</strong> • Pre <strong>${s.pre_cab.peak_dbfs}</strong> • ` +
-        `Post <strong>${s.post_cab.peak_dbfs}</strong> • Out <strong>${s.final_out.peak_dbfs} dBFS</strong> • ` +
-        `Lim <strong>-${rep.peak_limiter_gr_db} dB</strong> • ` +
-        `Glitches <strong style="color:${s.final_out.active_zero_glitches ? '#ef4444' : '#4cd982'}">${s.final_out.active_zero_glitches}</strong>` +
-        `<div style="color:#94a3b8;margin-top:2px;">Centroid ${sp.spectral_centroid_hz} Hz • Fizz ${sp.fizz_ratio_db >= 0 ? '+' : ''}${sp.fizz_ratio_db} dB • Mud ${sp.mud_ratio_db >= 0 ? '+' : ''}${sp.mud_ratio_db} dB</div>`;
+        `<strong>${f1(rep.duration_s)}s @ ${rep.sample_rate}Hz</strong> • ` +
+        `DI <strong>${f1(s.raw_di.peak_dbfs)}</strong> • Pre <strong>${f1(s.pre_cab.peak_dbfs)}</strong> • ` +
+        `Post <strong>${f1(s.post_cab.peak_dbfs)}</strong> • Out <strong>${f1(s.final_out.peak_dbfs)} dBFS</strong> • ` +
+        `Lim <strong>-${f1(rep.peak_limiter_gr_db)} dB</strong> • ` +
+        `Glitches <strong style="color:${s.final_out.active_zero_glitches ? '#ef4444' : '#4cd982'}">${s.final_out.active_zero_glitches}</strong>`;
+
+      const lblEl = document.getElementById('tl-spec-lbl');
+      if (lblEl) lblEl.textContent = `SPECTRUM: ${TL_TAP_LABELS[tapKey] || tapKey}`;
+      document.querySelectorAll('[data-tl-tap]').forEach(b => {
+        b.className = 'pill ' + (b.dataset.tlTap === tapKey ? 'fx-on' : '');
+      });
+      const metaEl = document.getElementById('tl-spec-meta');
+      if (metaEl) {
+        metaEl.textContent = `Centroid ${Math.round(sp.spectral_centroid_hz || 0)} Hz • Fizz ${fs1(sp.fizz_ratio_db)} dB • Mud ${fs1(sp.mud_ratio_db)} dB`;
+      }
 
       const vals = [
         sp.sub_60_120_db, sp.chug_120_250_db, sp.low_mid_250_500_db, sp.mid_500_1200_db,
@@ -1718,7 +2049,7 @@
         const col = idx === 6 && sp.fizz_ratio_db > -13 ? '#f59e0b'
                   : idx === 1 && sp.mud_ratio_db > 9 ? '#fb7185'
                   : idx >= 6 ? '#60a5fa' : '#4cd982';
-        return `<div title="${db} dB" style="height:${pct}%;background:${col};border-radius:3px 3px 0 0;opacity:0.9;"></div>`;
+        return `<div title="${f1(db)} dB" style="height:${pct}%;background:${col};border-radius:3px 3px 0 0;opacity:0.9;"></div>`;
       }).join('');
 
       document.getElementById('tl-hints').textContent = (rep.hints || []).join(' • ');
@@ -1734,6 +2065,7 @@
       toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
     }
 
+    renderCaptureControls();
     connectWs();
     // Restore latest Tone Lab capture summary if one already exists in memory
     fetch('/api/diagnostics').then(r => r.json()).then(d => {

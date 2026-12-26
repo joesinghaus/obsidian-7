@@ -459,7 +459,7 @@ async fn api_diagnostics(State(shared): State<Arc<RackShared>>) -> impl IntoResp
         "endpoints": {
             "diagnostics": "GET /api/diagnostics",
             "patch_live": "POST /api/patch (partial RackParams JSON, optional channel_with_defaults / factory_preset)",
-            "capture_4tap": "POST /api/capture?secs=10 (2..20s aligned raw_di/pre_cab/post_cab/final_out WAVs + 8-band spectra)",
+            "capture_4tap": "POST /api/capture?secs=10 (2..30s aligned raw_di/pre_cab/post_cab/final_out WAVs + 8-band spectra)",
             "offline_render": "POST /api/render ({source, label, patch, channel_with_defaults, factory_preset} -> instant offline re-amp + spectral diff)",
             "reamp_toggle": "POST /api/reamp ({enabled?: bool} -> loop last captured DI live through amp)",
         }
@@ -564,7 +564,7 @@ async fn api_offline_render(
     }
 }
 
-/// Synchronized 4-tap live capture (`POST /api/capture?secs=10`, clamped 2..=20s):
+/// Synchronized 4-tap live capture (`POST /api/capture?secs=10`, clamped 2..=30s):
 /// writes `01_raw_di.wav`, `02_pre_cab.wav`, `03_post_cab.wav`, `04_final_out.wav` + `snapshot.json`
 /// with per-stage metrics & 8-band Welch PSD spectra, and caches `01_raw_di` for instant `LOOP MY DI`.
 async fn api_capture_audio(
@@ -572,7 +572,7 @@ async fn api_capture_audio(
     Query(q): Query<CaptureQuery>,
 ) -> impl IntoResponse {
     use std::sync::atomic::Ordering;
-    let secs = q.secs.unwrap_or(10).clamp(2, 20) as usize;
+    let secs = q.secs.unwrap_or(10).clamp(2, 30) as usize;
     let sr = shared
         .telemetry
         .sample_rate

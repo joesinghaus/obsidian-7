@@ -1,0 +1,205 @@
+{
+  "format": "obsidian-7-golden-dis",
+  "version": 1,
+  "sample_rate": 48000,
+  "bit_depth": 24,
+  "channels": 1,
+  "normalized": false,
+  "notes": "Raw Scarlett DI gain levels strictly preserved (no normalization or gain scaling). Gentle cosine fades applied at slice boundaries; 0.15s clean lead-in, 0.25s silence gap between distinct phrases, 0.35s clean tail.",
+  "files": [
+    {
+      "filename": "01_chug_low_b.wav",
+      "category": "chug_low_b",
+      "sources": [
+        {
+          "capture": "cap_1798283936",
+          "slice_s": [
+            1.14,
+            7.32
+          ],
+          "fade_in_ms": 15.0,
+          "fade_out_ms": 15.0
+        },
+        {
+          "capture": "cap_1798283971",
+          "slice_s": [
+            1.19,
+            9.46
+          ],
+          "fade_in_ms": 15.0,
+          "fade_out_ms": 15.0
+        }
+      ],
+      "duration_s": 15.2,
+      "sample_rate": 48000,
+      "bit_depth": 24,
+      "channels": 1,
+      "di_peak_dbfs": -4.38,
+      "di_rms_dbfs": -20.25,
+      "di_active_rms_dbfs": -19.27,
+      "description": "Tight palm-muted low-B metal chugs, syncopated gallops, crisp dead stops, and accented power-chord hits spliced from two clean rhythm takes.",
+      "verification": {
+        "clips": 0,
+        "nans": 0,
+        "max_sample_delta": 0.10148
+      }
+    },
+    {
+      "filename": "02_fast_riff_single_note.wav",
+      "category": "fast_riff_single_note",
+      "sources": [
+        {
+          "capture": "cap_1798284039",
+          "slice_s": [
+            0.96,
+            9.1
+          ],
+          "fade_in_ms": 15.0,
+          "fade_out_ms": 15.0
+        }
+      ],
+      "duration_s": 8.64,
+      "sample_rate": 48000,
+      "bit_depth": 24,
+      "channels": 1,
+      "di_peak_dbfs": -7.94,
+      "di_rms_dbfs": -28.95,
+      "di_active_rms_dbfs": -28.23,
+      "description": "Fast alternate-picked single-note melodic/chromatic metal riff resolving into a sustained high vibrato note, trimmed clean of pre-riff pick noise.",
+      "verification": {
+        "clips": 0,
+        "nans": 0,
+        "max_sample_delta": 0.0388
+      }
+    },
+    {
+      "filename": "03_dense_chords.wav",
+      "category": "dense_chords",
+      "sources": [
+        {
+          "capture": "cap_1798284060",
+          "slice_s": [
+            1.86,
+            5.42
+          ],
+          "fade_in_ms": 15.0,
+          "fade_out_ms": 20.0
+        },
+        {
+          "capture": "cap_1798284060",
+          "slice_s": [
+            6.26,
+            9.96
+          ],
+          "fade_in_ms": 15.0,
+          "fade_out_ms": 250.0
+        },
+        {
+          "capture": "cap_1798284081",
+          "slice_s": [
+            1.55,
+            4.44
+          ],
+          "fade_in_ms": 15.0,
+          "fade_out_ms": 30.0
+        },
+        {
+          "capture": "cap_1798284081",
+          "slice_s": [
+            4.96,
+            9.12
+          ],
+          "fade_in_ms": 15.0,
+          "fade_out_ms": 15.0
+        }
+      ],
+      "duration_s": 15.56,
+      "sample_rate": 48000,
+      "bit_depth": 24,
+      "channels": 1,
+      "di_peak_dbfs": -4.59,
+      "di_rms_dbfs": -26.46,
+      "di_active_rms_dbfs": -25.78,
+      "description": "Dense ringing dissonant / black-metal chords including single sustained voicings, a ringing-to-ringing chord change, and a 4-second full natural decay tail.",
+      "verification": {
+        "clips": 0,
+        "nans": 0,
+        "max_sample_delta": 0.06522
+      }
+    },
+    {
+      "filename": "04_lead_sustain_bends.wav",
+      "category": "lead_sustain_bends",
+      "sources": [
+        {
+          "capture": "cap_1798284135",
+          "slice_s": [
+            1.61,
+            6.12
+          ],
+          "fade_in_ms": 15.0,
+          "fade_out_ms": 40.0
+        },
+        {
+          "capture": "cap_1798284148",
+          "slice_s": [
+            1.01,
+            6.58
+          ],
+          "fade_in_ms": 15.0,
+          "fade_out_ms": 15.0
+        }
+      ],
+      "duration_s": 10.83,
+      "sample_rate": 48000,
+      "bit_depth": 24,
+      "channels": 1,
+      "di_peak_dbfs": -8.07,
+      "di_rms_dbfs": -29.98,
+      "di_active_rms_dbfs": -28.85,
+      "description": "High-register lead runs into soaring full-step and double-step bends with expressive vibrato and long natural sustain tails (fumbled restart removed).",
+      "verification": {
+        "clips": 0,
+        "nans": 0,
+        "max_sample_delta": 0.06985
+      }
+    },
+    {
+      "filename": "05_dynamics_rolloff.wav",
+      "category": "dynamics_rolloff",
+      "sources": [
+        {
+          "capture": "cap_1798284356",
+          "slice_s": [
+            1.36,
+            9.38
+          ],
+          "fade_in_ms": 15.0,
+          "fade_out_ms": 120.0
+        },
+        {
+          "capture": "cap_1798284368",
+          "slice_s": [
+            2.07,
+            4.9
+          ],
+          "fade_in_ms": 15.0,
+          "fade_out_ms": 15.0
+        }
+      ],
+      "duration_s": 11.6,
+      "sample_rate": 48000,
+      "bit_depth": 24,
+      "channels": 1,
+      "di_peak_dbfs": -4.56,
+      "di_rms_dbfs": -25.23,
+      "di_active_rms_dbfs": -24.42,
+      "description": "Multi-stage guitar-volume and pick-attack dynamics progression (~28 dB range): soft rolled-off clean arpeggio (-32 dBFS) -> edge-of-breakup (-25 dBFS) -> medium crunch (-16.8 dBFS) -> full-volume hard crunch chords (-4.6 dBFS).",
+      "verification": {
+        "clips": 0,
+        "nans": 0,
+        "max_sample_delta": 0.08313
+      }
+    }
+  ]
+}

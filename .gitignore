@@ -1,6 +1,7 @@
 /target
 /renders
 /test_samples
+/eval/golden_dis/*.wav
 .DS_Store
 *.swp
 *.swo
