@@ -8,7 +8,7 @@ version = "0.1.0"
 edition = "2024"
 authors = ["Obsidian Audio"]
 license = "MIT"
-description = "3-channel 7-string metal guitar amplifier plugin inspired by tight, musical modern prog-metal tones"
+description = "5-channel 7-string metal guitar amplifier plugin (VST3/CLAP) and standalone Raspberry Pi 5 live rack suite"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

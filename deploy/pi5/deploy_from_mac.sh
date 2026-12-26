@@ -3,12 +3,12 @@
 # Obsidian-7 code onto the Raspberry Pi 5, rebuild natively, and restart audio.
 #
 # Usage:
-#   ./deploy/pi5/deploy_from_mac.sh                     # defaults to jakobo@obsidian-rack.local
+#   ./deploy/pi5/deploy_from_mac.sh                     # defaults to pi@obsidian-rack.local (or $OBSIDIAN_PI_HOST)
 #   ./deploy/pi5/deploy_from_mac.sh pi@10.77.0.1        # over hotspot or wired IP
 
 set -euo pipefail
 
-TARGET="${1:-${OBSIDIAN_PI_HOST:-jakobo@obsidian-rack.local}}"
+TARGET="${1:-${OBSIDIAN_PI_HOST:-pi@obsidian-rack.local}}"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 REMOTE_DIR="~/obsidian-7"
 

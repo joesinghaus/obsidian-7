@@ -9,12 +9,23 @@
 set -euo pipefail
 
 SSID="${OBSIDIAN_SSID:-Obsidian7-Rack}"
-PASS="${OBSIDIAN_PASS:-obsidian7live}"
+PASS="${OBSIDIAN_PASS:-}"
 COUNTRY="${OBSIDIAN_COUNTRY:-CH}"
 CON_NAME="obsidian-ap"
 
 if [[ $EUID -ne 0 ]]; then
-  echo "Run with sudo: sudo $0" >&2
+  echo "Run with sudo: sudo OBSIDIAN_PASS='<8-63 char passphrase>' $0" >&2
+  exit 1
+fi
+
+if [[ -z "${PASS}" ]]; then
+  echo "ERROR: OBSIDIAN_PASS is required (no default passphrase is set for security)." >&2
+  echo "Usage: sudo OBSIDIAN_PASS='<8-63 char passphrase>' $0" >&2
+  exit 1
+fi
+
+if (( ${#PASS} < 8 || ${#PASS} > 63 )); then
+  echo "ERROR: OBSIDIAN_PASS must be between 8 and 63 characters (WPA2-PSK requirement)." >&2
   exit 1
 fi
 
@@ -62,7 +73,7 @@ echo ""
 echo "============================================================"
 echo "  Obsidian-7 RF-Safe Hotspot Active"
 echo "  SSID:    ${SSID}"
-echo "  Pass:    ${PASS}"
+echo "  Pass:    <configured via OBSIDIAN_PASS>"
 echo "  Channel: 5 GHz UNII-1 Ch 36 (5.18 GHz) @ 4 dBm"
 echo "  PWA URL: http://10.77.0.1  or  http://obsidian-rack.local"
 echo "============================================================"

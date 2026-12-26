@@ -1145,7 +1145,7 @@ mod tests {
             p.iem_room_thump = true;
         }
 
-        // Load Song 01 ("Destruction", 142 BPM, D Nat Min), Scene 1
+        // Load Song 01 ("Song 1", 142 BPM, D Nat Min), Scene 1
         shared.recall_song_scene(0, 0, false).unwrap();
         {
             let p = shared.params.read().unwrap();

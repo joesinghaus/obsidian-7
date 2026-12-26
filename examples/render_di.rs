@@ -140,7 +140,9 @@ fn process_mono(
 }
 
 fn main() {
-    let sample_dir = Path::new("/Users/jakobo/guit sample");
+    let sample_dir_str =
+        std::env::var("OBSIDIAN_SAMPLE_DIR").unwrap_or_else(|_| "samples".to_string());
+    let sample_dir = Path::new(&sample_dir_str);
 
     let (di_71, sr_71) = load_wav_mono(&sample_dir.join("71 Record.wav"));
     let (di_73, _) = load_wav_mono(&sample_dir.join("73 Record.wav"));
@@ -192,7 +194,9 @@ fn main() {
         0.0,
     );
     analyze("RENDER 71/73 RHYTHM (Mix Cut)", &l1, sr_71);
-    let renders_dir = Path::new("/Users/jakobo/.gemini/antigravity/scratch/obsidian-7/renders");
+    let renders_dir_str =
+        std::env::var("OBSIDIAN_RENDERS_DIR").unwrap_or_else(|_| "renders".to_string());
+    let renders_dir = Path::new(&renders_dir_str);
     let _ = std::fs::create_dir_all(renders_dir);
     save_wav_stereo(&renders_dir.join("render_71_73_rhythm_mix_cut.wav"), &l1, &r1, sr_71);
 
@@ -354,9 +358,9 @@ fn main() {
     );
 
     // 4. Test real external CLEAN stems (Sample2 & Sample7) + LEAD stem (Sample4)
-    let dry_dir = Path::new(
-        "/Users/jakobo/.gemini/antigravity/scratch/obsidian-7/test_samples/DryGuitarSamples/Samples",
-    );
+    let dry_dir_str = std::env::var("OBSIDIAN_DRY_DIR")
+        .unwrap_or_else(|_| "test_samples/DryGuitarSamples/Samples".to_string());
+    let dry_dir = Path::new(&dry_dir_str);
     if dry_dir.exists() {
         for (fname, out_name) in [
             ("Sample2.wav", "render_clean_chorus_sample2.wav"),

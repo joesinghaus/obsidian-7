@@ -1571,27 +1571,29 @@ fn db_to_gain(db: f32) -> f32 {
 /// peak-normalized cleanly to -9.0 dBFS (dead-center in the -12..-6 dBFS calibration sweet spot).
 pub(crate) fn build_demo_riff(sr: f32) -> Vec<f32> {
     let mut buf: Option<Vec<f32>> = None;
-    let candidate = Path::new("/Users/jakobo/guit sample/131 Record-1.wav");
-    if candidate.exists() {
-        if let Ok(mut reader) = hound::WavReader::open(candidate) {
-            let spec = reader.spec();
-            let ch = spec.channels.max(1) as usize;
-            let raw: Vec<f32> = match spec.sample_format {
-                hound::SampleFormat::Float => {
-                    reader.samples::<f32>().filter_map(Result::ok).collect()
+    if let Ok(demo_path) = std::env::var("OBSIDIAN_DEMO_WAV") {
+        let candidate = Path::new(&demo_path);
+        if candidate.exists() {
+            if let Ok(mut reader) = hound::WavReader::open(candidate) {
+                let spec = reader.spec();
+                let ch = spec.channels.max(1) as usize;
+                let raw: Vec<f32> = match spec.sample_format {
+                    hound::SampleFormat::Float => {
+                        reader.samples::<f32>().filter_map(Result::ok).collect()
+                    }
+                    hound::SampleFormat::Int => {
+                        let max = (1_i64 << (spec.bits_per_sample - 1)) as f32;
+                        reader
+                            .samples::<i32>()
+                            .filter_map(Result::ok)
+                            .map(|s| s as f32 / max)
+                            .collect()
+                    }
+                };
+                let frames = raw.len() / ch;
+                if frames > 1000 {
+                    buf = Some((0..frames).map(|i| raw[i * ch]).collect());
                 }
-                hound::SampleFormat::Int => {
-                    let max = (1_i64 << (spec.bits_per_sample - 1)) as f32;
-                    reader
-                        .samples::<i32>()
-                        .filter_map(Result::ok)
-                        .map(|s| s as f32 / max)
-                        .collect()
-                }
-            };
-            let frames = raw.len() / ch;
-            if frames > 1000 {
-                buf = Some((0..frames).map(|i| raw[i * ch]).collect());
             }
         }
     }

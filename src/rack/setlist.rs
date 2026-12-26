@@ -136,10 +136,10 @@ impl Default for SetlistState {
 
 impl SetlistState {
     pub fn factory_default() -> Self {
-        // Song 01: Destruction (142 BPM, D Natural Minor, Standard 7-string)
+        // Song 01: Song 1 (142 BPM, D Natural Minor, Standard 7-string)
         let mut song1 = SongEntry::new_template(
             "song_01".to_string(),
-            "Destruction".to_string(),
+            "Song 1".to_string(),
             142.0,
             2, // D
             "nat_min",

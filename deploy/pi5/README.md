@@ -11,7 +11,7 @@ Turn a **Raspberry Pi 5** + **MOTU M4** + **ART T8** into an instant-boot, zero-
 3. Click **Edit Settings** before writing:
    - Hostname: `obsidian-rack`
    - Enable **SSH** (password or your Mac SSH key)
-   - User: e.g. `jakobo`
+   - User: e.g. `pi` (or your preferred username)
    - Temporarily enter your home Wi-Fi (only needed once to copy/build the repo).
 4. Boot the Pi 5 with the **MOTU M4** plugged into a USB 3.0 port (and the official **27W USB-C PSU**).
 
@@ -24,15 +24,15 @@ From your Mac, copy the repo and run the turnkey installer once:
 
 ```bash
 rsync -av --exclude target --exclude .git \
-  /Users/jakobo/.gemini/antigravity/scratch/obsidian-7/ \
-  jakobo@obsidian-rack.local:~/obsidian-7/
+  ./ \
+  pi@obsidian-rack.local:~/obsidian-7/
 
-ssh jakobo@obsidian-rack.local "cd ~/obsidian-7 && chmod +x deploy/pi5/*.sh && ./deploy/pi5/install.sh"
+ssh pi@obsidian-rack.local "cd ~/obsidian-7 && chmod +x deploy/pi5/*.sh && ./deploy/pi5/install.sh"
 ```
 
 ### Every Future Update (One Command from Your Mac)
 ```bash
-./deploy/pi5/deploy_from_mac.sh jakobo@obsidian-rack.local
+./deploy/pi5/deploy_from_mac.sh pi@obsidian-rack.local
 ```
 Syncs the latest code, checks that Read-Only Gig Mode isn't active, compiles natively for Pi 5 (`-C target-cpu=native`), installs `/usr/local/bin/obsidian-rack`, restarts `obsidian-rack.service`, and prints the live MOTU M4 + MIDI status.
 
@@ -52,13 +52,14 @@ Once installation finishes, run both network scripts on the Pi 5:
 
 ```bash
 # 1. Lock Wi-Fi hotspot strictly to 5 GHz UNII-1 Ch 36 (5.18 GHz) @ 4 dBm (Shure GLX-D+ safe)
-sudo ~/obsidian-7/deploy/pi5/setup_hotspot.sh
+#    OBSIDIAN_PASS is required (8–63 chars) — there is intentionally no hardcoded default password.
+sudo OBSIDIAN_PASS='<your-strong-passphrase>' ~/obsidian-7/deploy/pi5/setup_hotspot.sh
 
 # 2. Configure zero-RF direct Ethernet fallback (10.77.1.1 / obsidian-rack.local)
 sudo ~/obsidian-7/deploy/pi5/setup_wired_fallback.sh
 ```
 
-- **Hotspot SSID:** `Obsidian7-Rack` (override with `OBSIDIAN_SSID=...`) / **Pass:** `obsidian7live`
+- **Hotspot SSID:** `Obsidian7-Rack` (override with `OBSIDIAN_SSID=...`, country with `OBSIDIAN_COUNTRY=...`) / **Pass:** your chosen `OBSIDIAN_PASS`
 - **Soundcheck Wi-Fi PWA URL:** `http://10.77.0.1` or `http://obsidian-rack.local`
 - **Zero-RF Wired Fallback URL (even during Show Mode):** `http://10.77.1.1` or `http://obsidian-rack.local` (plug your phone/Mac directly into the Pi 5 Ethernet port—no router needed)
 - On Android Chrome: open the URL → tap `⋮` → **Add to Home screen**.
