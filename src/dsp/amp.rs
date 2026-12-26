@@ -661,7 +661,18 @@ impl MetalAmp {
     #[inline(always)]
     fn process_rhythm_preamp(&mut self, input: f32, gain: f32) -> f32 {
         let g = gain.clamp(0.0, 1.0);
-        let pot = 0.36 + g * 1.10 + g * g * 0.65;
+
+        // Subtle sustain-keeping input leveler: preserves explosive palm-mute pick snap
+        // while keeping decaying sustained notes & harmonics saturated like a real 5150/Recto.
+        let abs_in = input.abs();
+        if abs_in > self.clean_env {
+            self.clean_env = self.clean_att * self.clean_env + (1.0 - self.clean_att) * abs_in;
+        } else {
+            self.clean_env = self.clean_rel * self.clean_env + (1.0 - self.clean_rel) * abs_in;
+        }
+        let sustain_lift = 1.42 / (1.0 + self.clean_env * 1.15);
+
+        let pot = 0.62 + g * 1.55 + g * g * 0.85;
 
         let pos = input.max(0.0);
         if pos > self.grid_env {
@@ -670,24 +681,28 @@ impl MetalAmp {
             self.grid_env =
                 self.grid_rel_rhythm * self.grid_env + (1.0 - self.grid_rel_rhythm) * pos;
         }
-        let dyn_bias = (self.grid_env * 0.38).min(0.24);
+        let dyn_bias = (self.grid_env * 0.42).min(0.26);
 
-        let mut x = self.stage1_bright.process(input * 1.75);
-        x = Self::triode_stage(x, 1.65 + g * 2.15, 0.08);
+        // Stage 1: hot 5150/SLO input triode (real high-gain voltage gain even at -9 dBFS DI)
+        let mut x = self.stage1_bright.process(input * sustain_lift * 2.55);
+        x = Self::triode_stage(x, 2.25 + g * 3.10, 0.08);
         x = self.inter1_lp.process(self.inter1_hp.process(x));
 
+        // Stage 2: aggressive upper-mid pick bite into thick cascaded saturation
         x *= pot;
         x = self.inter2_mid_focus.process(x);
-        x = Self::triode_stage(x, 1.85 + g * 3.40, -0.09 - dyn_bias * 0.45);
+        x = Self::triode_stage(x, 2.55 + g * 4.35, -0.10 - dyn_bias * 0.45);
         x = self.inter2_lp.process(self.inter2_hp.process(x));
 
-        x *= 0.95 + g * 0.65;
-        x = Self::cold_clipper(x, 1.85 + g * 2.85, dyn_bias);
+        // Stage 3: 39k cold-clipper stage (percussive, explosive palm-mute "chug" bounce)
+        x *= 1.32 + g * 0.90;
+        x = Self::cold_clipper(x, 2.45 + g * 3.55, dyn_bias);
         x = self.inter3_lp.process(self.cold_dc.process(x));
 
-        x = Self::triode_stage(x, 1.45 + g * 1.05, 0.05);
+        // Stage 4: dense cathode-follower saturation for thick harmonic sustain, zero fizz
+        x = Self::triode_stage(x, 1.90 + g * 1.40, 0.06);
         x = self.stage4_dc.process(x);
-        x * 0.72
+        x * 0.68
     }
 
     #[inline(always)]
@@ -826,10 +841,10 @@ impl MetalAmp {
                 }
                 AmpChannel::Rhythm => {
                     self.inter2_mid_focus
-                        .set_params(SvfMode::Bell, 1850.0, 1.2, 2.8);
-                    self.inter3_lp.set_cutoff(self.os_sr, 4400.0);
+                        .set_params(SvfMode::Bell, 1780.0, 1.15, 3.2);
+                    self.inter3_lp.set_cutoff(self.os_sr, 4450.0);
                     self.power_low_body
-                        .set_params(SvfMode::Bell, 420.0, 0.85, -3.5);
+                        .set_params(SvfMode::Bell, 400.0, 0.85, -2.6);
                 }
                 AmpChannel::Lead => {
                     // Wide vocal upper-mid bloom (1.75 kHz) instead of nasal 1 kHz megaphone honk,
@@ -925,7 +940,7 @@ impl MetalAmp {
         } else {
             let sag_depth = match ctrl.channel {
                 AmpChannel::Crunch => 0.34,
-                AmpChannel::Rhythm => 0.12,
+                AmpChannel::Rhythm => 0.14,
                 AmpChannel::Lead => 0.16,
                 AmpChannel::Clean | AmpChannel::Acoustic => 0.0,
             };
@@ -939,7 +954,7 @@ impl MetalAmp {
 
             let power_drive = match ctrl.channel {
                 AmpChannel::Crunch => 1.55 + ctrl.gain.clamp(0.0, 1.0) * 0.65,
-                AmpChannel::Rhythm => 1.05,
+                AmpChannel::Rhythm => 1.26,
                 AmpChannel::Lead => 1.12,
                 AmpChannel::Clean | AmpChannel::Acoustic => 1.0,
             };

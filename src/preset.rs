@@ -124,8 +124,8 @@ impl Default for ObsidianPreset {
             name: None,
             channel: "rhythm".to_string(),
             input_db: 0.0,
-            gate_thresh_db: -56.0,
-            gate_release_ms: 55.0,
+            gate_thresh_db: -62.0,
+            gate_release_ms: 65.0,
             drop_semitones: 0,
             drop_mix: 1.0,
             wah_enabled: false,
@@ -134,16 +134,16 @@ impl Default for ObsidianPreset {
             wah_q: 0.50,
             boost: true,
             boost_mode: "od808".to_string(),
-            tight_hz: 195.0,
-            gain: 0.58,
+            tight_hz: 155.0,
+            gain: 0.62,
             dual_amp_enabled: false,
             dual_amp_voice: "grind_5150".to_string(),
             dual_amp_blend: 0.35,
-            bass: 0.54,
+            bass: 0.58,
             mid: 0.56,
             treble: 0.56,
-            depth: 0.58,
-            presence: 0.54,
+            depth: 0.64,
+            presence: 0.56,
             oversample_4x: true,
             mark_eq_enabled: false,
             mark_eq_80: 0.0,
@@ -155,7 +155,7 @@ impl Default for ObsidianPreset {
             builtin_cab: "obsidian_v30".to_string(),
             active_ir_name: BuiltinCab::ObsidianV30.name().to_string(),
             custom_ir_path: None,
-            chug_tamer: 0.50,
+            chug_tamer: 0.28,
             room_thump: false,
             doubler_enabled: false,
             doubler_spread_ms: 15.0,
@@ -579,15 +579,15 @@ impl ObsidianPreset {
             }
             _ => {
                 self.boost = true;
-                self.tight_hz = 195.0;
-                self.gain = 0.58;
-                self.bass = 0.54;
+                self.tight_hz = 155.0;
+                self.gain = 0.62;
+                self.bass = 0.58;
                 self.mid = 0.56;
                 self.treble = 0.56;
-                self.depth = 0.58;
-                self.presence = 0.54;
-                self.gate_thresh_db = -56.0;
-                self.chug_tamer = 0.50;
+                self.depth = 0.64;
+                self.presence = 0.56;
+                self.gate_thresh_db = -62.0;
+                self.chug_tamer = 0.28;
                 self.chorus_enabled = false;
                 self.delay_enabled = false;
                 self.reverb_enabled = false;
