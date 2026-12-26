@@ -620,11 +620,13 @@ pub struct ObsidianParams {
     pub editor_state: Arc<EguiEditorState>,
 }
 
+type FloatParserFn = Arc<dyn Fn(&str) -> Option<f32> + Send + Sync>;
+
 fn format_ten_scale() -> Arc<dyn Fn(f32) -> String + Send + Sync> {
     Arc::new(|v| format!("{:.1}", v * 10.0))
 }
 
-fn parse_ten_scale() -> Arc<dyn Fn(&str) -> Option<f32> + Send + Sync> {
+fn parse_ten_scale() -> FloatParserFn {
     Arc::new(|s| s.trim().parse::<f32>().ok().map(|v| (v / 10.0).clamp(0.0, 1.0)))
 }
 

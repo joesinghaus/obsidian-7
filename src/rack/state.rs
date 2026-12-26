@@ -207,7 +207,7 @@ pub struct TelemetrySnapshot {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {
     State {
-        params: RackParams,
+        params: Box<RackParams>,
         presets: Vec<String>,
         setlist: SetlistState,
     },
@@ -340,10 +340,10 @@ impl RackShared {
 
     /// Atomically persist the active rack state to `last_state.json` (power-loss safe).
     pub fn save_last_state(&self) {
-        if let Ok(p) = self.params.read() {
-            if let Ok(json) = serde_json::to_string_pretty(&*p) {
-                let _ = atomic_write_file(&self.last_state_path, json.as_bytes());
-            }
+        if let Ok(p) = self.params.read()
+            && let Ok(json) = serde_json::to_string_pretty(&*p)
+        {
+            let _ = atomic_write_file(&self.last_state_path, json.as_bytes());
         }
     }
 
@@ -510,7 +510,7 @@ impl RackShared {
             .unwrap_or_default();
         let setlist = self.setlist.read().map(|s| s.clone()).unwrap_or_default();
         if let Ok(txt) = serde_json::to_string(&ServerEvent::State {
-            params,
+            params: Box::new(params),
             presets,
             setlist,
         }) {
@@ -724,10 +724,10 @@ impl RackShared {
             )
         };
 
-        if !keep_live_bpm {
-            if let Ok(mut tt) = self.tap_tempo.lock() {
-                tt.reset();
-            }
+        if !keep_live_bpm
+            && let Ok(mut tt) = self.tap_tempo.lock()
+        {
+            tt.reset();
         }
         let _ = live_bpm;
 
@@ -908,6 +908,7 @@ impl RackShared {
         Ok(idx)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_song_meta(
         &self,
         song_idx: usize,
@@ -1025,12 +1026,12 @@ fn default_config_dir() -> PathBuf {
     PathBuf::from(home).join(".config").join("obsidian-7")
 }
 
-fn load_last_state_disk(path: &PathBuf) -> RackParams {
-    if let Ok(txt) = std::fs::read_to_string(path) {
-        if let Ok(mut p) = serde_json::from_str::<RackParams>(&txt) {
-            p.clamp_all();
-            return p;
-        }
+fn load_last_state_disk(path: &Path) -> RackParams {
+    if let Ok(txt) = std::fs::read_to_string(path)
+        && let Ok(mut p) = serde_json::from_str::<RackParams>(&txt)
+    {
+        p.clamp_all();
+        return p;
     }
     RackParams::default()
 }
@@ -1044,11 +1045,11 @@ pub(crate) fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<(), String>
     std::fs::rename(&tmp, path).map_err(|e| format!("Failed atomic rename: {e}"))
 }
 
-fn load_presets_disk(path: &PathBuf) -> BTreeMap<String, RackParams> {
-    if let Ok(txt) = std::fs::read_to_string(path) {
-        if let Ok(map) = serde_json::from_str(&txt) {
-            return map;
-        }
+fn load_presets_disk(path: &Path) -> BTreeMap<String, RackParams> {
+    if let Ok(txt) = std::fs::read_to_string(path)
+        && let Ok(map) = serde_json::from_str(&txt)
+    {
+        return map;
     }
     // Seed 3 factory rack presets out of the box
     let mut defaults = BTreeMap::new();
@@ -1070,7 +1071,7 @@ fn load_presets_disk(path: &PathBuf) -> BTreeMap<String, RackParams> {
     defaults
 }
 
-fn save_presets_disk(path: &PathBuf, map: &BTreeMap<String, RackParams>) -> Result<(), String> {
+fn save_presets_disk(path: &Path, map: &BTreeMap<String, RackParams>) -> Result<(), String> {
     let json = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
     atomic_write_file(path, json.as_bytes())
 }

@@ -148,6 +148,7 @@ impl DuckingStereoDelay {
     ///
     /// Returns `((out_l, out_r), ducking_reduction_db)`.
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     pub fn process(
         &mut self,
         left: f32,

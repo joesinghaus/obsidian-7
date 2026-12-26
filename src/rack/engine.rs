@@ -3,6 +3,7 @@
 //! Runs the exact Obsidian-7 DSP chain with dual independent output buses:
 //! - **Outs 1–2 (FOH PA):** Cab Sim ON + independent `MIX CUT` / `ROOM THUMP`, trim & mute
 //! - **Outs 3–4 (Band IEMs):** Cab Sim ON + independent `ROOM THUMP` / `MIX CUT`, trim & mute
+//!
 //! On a 2-channel stereo device (e.g., MacBook speakers), routes the IEM/monitor bus cleanly.
 
 use crate::dsp::amp::{AmpChannel, AmpControl, MetalAmp};
@@ -215,11 +216,11 @@ impl RackDspProcessor {
         };
 
         let ch = p.amp_channel();
-        if let Some(prev_ch) = self.last_channel {
-            if prev_ch != ch {
-                // Smooth 6 ms raised-cosine ramp prevents sub-bass pops on abrupt channel stomps
-                self.switch_fade_pos = 0;
-            }
+        if let Some(prev_ch) = self.last_channel
+            && prev_ch != ch
+        {
+            // Smooth 6 ms raised-cosine ramp prevents sub-bass pops on abrupt channel stomps
+            self.switch_fade_pos = 0;
         }
         self.last_channel = Some(ch);
 
@@ -304,7 +305,7 @@ impl RackDspProcessor {
             .map(|arc| arc.as_slice())
             .unwrap_or(&[]);
 
-        for i in 0..frames {
+        for (i, &in_sample) in mono_in.iter().take(frames).enumerate() {
             let src = if p.reamp_captured_di && !reamp_slice.is_empty() {
                 if self.reamp_pos >= reamp_slice.len() {
                     self.reamp_pos = 0;
@@ -323,7 +324,7 @@ impl RackDspProcessor {
                 }
                 s
             } else {
-                mono_in[i]
+                in_sample
             };
             self.raw_in_buf[i] = src;
 
@@ -539,25 +540,25 @@ impl RackDspProcessor {
         // Optional zero-alloc 4-tap live capture (`POST /api/capture`) for tone debugging:
         // records aligned `[raw_di, pre_cab, post_cab, out_l, out_r]` frames into pre-allocated capacity.
         let rem = shared.capture_remaining.load(Ordering::Acquire);
-        if rem > 0 {
-            if let Ok(mut buf) = shared.capture_buf.try_lock() {
-                let take = frames.min(rem);
-                for i in 0..take {
-                    let base = i * out_channels;
-                    let ol = out[base];
-                    let or_ = if out_channels >= 2 { out[base + 1] } else { ol };
-                    if buf.len() < buf.capacity() {
-                        buf.push([
-                            self.raw_in_buf[i],
-                            self.pre_cab_buf[i],
-                            self.post_cab_buf[i],
-                            ol,
-                            or_,
-                        ]);
-                    }
+        if rem > 0
+            && let Ok(mut buf) = shared.capture_buf.try_lock()
+        {
+            let take = frames.min(rem);
+            for i in 0..take {
+                let base = i * out_channels;
+                let ol = out[base];
+                let or_ = if out_channels >= 2 { out[base + 1] } else { ol };
+                if buf.len() < buf.capacity() {
+                    buf.push([
+                        self.raw_in_buf[i],
+                        self.pre_cab_buf[i],
+                        self.post_cab_buf[i],
+                        ol,
+                        or_,
+                    ]);
                 }
-                shared.capture_remaining.store(rem - take, Ordering::Release);
             }
+            shared.capture_remaining.store(rem - take, Ordering::Release);
         }
 
         // Update lock-free telemetry
@@ -888,24 +889,25 @@ pub fn start_hardware(
             // --- 1. MIDI hot-plug monitor ---
             if midi_subsystem_available() {
                 let ports = list_midi_port_names();
-                if let Some((ref active_name, _)) = midi {
-                    if !ports.iter().any(|p| p == active_name) {
-                        let lost = active_name.clone();
-                        midi = None;
-                        if let Ok(mut n) = shared.midi_device_name.write() {
-                            *n = "No MIDI controller (watching...)".to_string();
-                        }
-                        eprintln!("MIDI disconnected: {lost} — watching for reconnect");
-                        shared.broadcast_notice("warn", format!("MIDI disconnected: {lost}"));
+                if let Some((ref active_name, _)) = midi
+                    && !ports.iter().any(|p| p == active_name)
+                {
+                    let lost = active_name.clone();
+                    midi = None;
+                    if let Ok(mut n) = shared.midi_device_name.write() {
+                        *n = "No MIDI controller (watching...)".to_string();
                     }
+                    eprintln!("MIDI disconnected: {lost} — watching for reconnect");
+                    shared.broadcast_notice("warn", format!("MIDI disconnected: {lost}"));
                 }
-                if midi.is_none() && !ports.is_empty() {
-                    if let Some((name, conn)) = start_midi_listener(shared.clone()) {
-                        midi = Some((name.clone(), conn));
-                        if !first_pass {
-                            eprintln!("MIDI reconnected: {name}");
-                            shared.broadcast_notice("ok", format!("MIDI connected: {name}"));
-                        }
+                if midi.is_none()
+                    && !ports.is_empty()
+                    && let Some((name, conn)) = start_midi_listener(shared.clone())
+                {
+                    midi = Some((name.clone(), conn));
+                    if !first_pass {
+                        eprintln!("MIDI reconnected: {name}");
+                        shared.broadcast_notice("ok", format!("MIDI connected: {name}"));
                     }
                 }
             }
@@ -1526,10 +1528,11 @@ pub fn sd_notify(state: &str) {
         if let Some(sock_path) = std::env::var_os("NOTIFY_SOCKET") {
             let path_str = sock_path.to_string_lossy();
             // Standard filesystem socket path (systemd sets `/run/systemd/notify`)
-            if !path_str.is_empty() && !path_str.starts_with('@') {
-                if let Ok(sock) = std::os::unix::net::UnixDatagram::unbound() {
-                    let _ = sock.send_to(state.as_bytes(), path_str.as_ref());
-                }
+            if !path_str.is_empty()
+                && !path_str.starts_with('@')
+                && let Ok(sock) = std::os::unix::net::UnixDatagram::unbound()
+            {
+                let _ = sock.send_to(state.as_bytes(), path_str.as_ref());
             }
         }
     }
@@ -1590,27 +1593,27 @@ pub(crate) fn build_demo_riff(sr: f32) -> Vec<f32> {
     let mut buf: Option<Vec<f32>> = None;
     if let Ok(demo_path) = std::env::var("OBSIDIAN_DEMO_WAV") {
         let candidate = Path::new(&demo_path);
-        if candidate.exists() {
-            if let Ok(mut reader) = hound::WavReader::open(candidate) {
-                let spec = reader.spec();
-                let ch = spec.channels.max(1) as usize;
-                let raw: Vec<f32> = match spec.sample_format {
-                    hound::SampleFormat::Float => {
-                        reader.samples::<f32>().filter_map(Result::ok).collect()
-                    }
-                    hound::SampleFormat::Int => {
-                        let max = (1_i64 << (spec.bits_per_sample - 1)) as f32;
-                        reader
-                            .samples::<i32>()
-                            .filter_map(Result::ok)
-                            .map(|s| s as f32 / max)
-                            .collect()
-                    }
-                };
-                let frames = raw.len() / ch;
-                if frames > 1000 {
-                    buf = Some((0..frames).map(|i| raw[i * ch]).collect());
+        if candidate.exists()
+            && let Ok(mut reader) = hound::WavReader::open(candidate)
+        {
+            let spec = reader.spec();
+            let ch = spec.channels.max(1) as usize;
+            let raw: Vec<f32> = match spec.sample_format {
+                hound::SampleFormat::Float => {
+                    reader.samples::<f32>().filter_map(Result::ok).collect()
                 }
+                hound::SampleFormat::Int => {
+                    let max = (1_i64 << (spec.bits_per_sample - 1)) as f32;
+                    reader
+                        .samples::<i32>()
+                        .filter_map(Result::ok)
+                        .map(|s| s as f32 / max)
+                        .collect()
+                }
+            };
+            let frames = raw.len() / ch;
+            if frames > 1000 {
+                buf = Some((0..frames).map(|i| raw[i * ch]).collect());
             }
         }
     }
@@ -1716,8 +1719,13 @@ mod tests {
         let (shared, _rx, _rec) = RackShared::new();
         let ir = shared.build_initial_ir(48_000.0);
         let mut dsp = RackDspProcessor::new(48_000.0, &ir);
-        let mut params = RackParams::default();
-        params.gate_thresh_db = -80.0;
+        let mut params = RackParams {
+            tone: crate::preset::ObsidianPreset {
+                gate_thresh_db: -80.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
 
         let bad_in = vec![f32::NAN, f32::INFINITY, 0.2, -0.2];
         let mut out = vec![0.0_f32; 16];
@@ -1739,11 +1747,15 @@ mod tests {
         let sr = 48_000.0_f32;
         let ir = shared.build_initial_ir(sr as f64);
         let mut dsp = RackDspProcessor::new(sr, &ir);
-        let mut params = RackParams::default();
-        params.tuner_enabled = true;
-        params.tuner_mute = true;
-        // High gate threshold proves tuner reads raw DI *before* the Noise Gate!
-        params.gate_thresh_db = -20.0;
+        let params = RackParams {
+            tuner_enabled: true,
+            tuner_mute: true,
+            tone: crate::preset::ObsidianPreset {
+                gate_thresh_db: -20.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
 
         let mut out = vec![0.0_f32; 512 * 4];
         for blk in 0..16 {
@@ -1770,8 +1782,13 @@ mod tests {
         let sr = 48_000.0_f32;
         let ir = shared.build_initial_ir(sr as f64);
         let mut dsp = RackDspProcessor::new(sr, &ir);
-        let mut params = RackParams::default();
-        params.gate_thresh_db = -80.0;
+        let mut params = RackParams {
+            tone: crate::preset::ObsidianPreset {
+                gate_thresh_db: -80.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         params.output_db = 9.0; // Push into -0.5 dBFS limiter to verify limiter_gr_db telemetry
 
         let di: Vec<f32> = (0..1024)

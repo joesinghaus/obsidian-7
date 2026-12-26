@@ -16,7 +16,7 @@ use obsidian_7::dsp::cab::{align_ir_to_reference, load_wav_ir, synthesize_builti
 use obsidian_7::preset::ObsidianPreset;
 use obsidian_7::rack::diagnostics::{
     SpectralProfile, StageMetrics, analyze_spectrum, analyze_stage_mono, analyze_stage_stereo,
-    lin_to_dbfs,
+    fft_radix2, lin_to_dbfs,
 };
 use obsidian_7::rack::engine::RackDspProcessor;
 use obsidian_7::rack::state::{RackParams, RackShared};
@@ -365,7 +365,7 @@ fn bandpass_low_chug(x: &[f32], sr: f32) -> Vec<f32> {
 
     let w0 = 2.0 * PI * 220.0 / sr;
     let cosw = w0.cos();
-    let alpha = w0.sin() / (2.0 * 0.7071);
+    let alpha = w0.sin() / (2.0 * std::f32::consts::FRAC_1_SQRT_2);
     let b0 = (1.0 - cosw) * 0.5;
     let b1 = 1.0 - cosw;
     let b2 = b0;
@@ -540,11 +540,11 @@ fn measure_harsh_spikiness_db(samples: &[f32], sr: u32) -> f32 {
     let b1 = ((6000.0 / bin_hz).ceil() as usize).clamp(b0 + 1, N / 2);
     let mut max_p = 0.0_f64;
     let mut sum_p = 0.0_f64;
-    for k in b0..=b1 {
-        if psd[k] > max_p {
-            max_p = psd[k];
+    for &p in &psd[b0..=b1] {
+        if p > max_p {
+            max_p = p;
         }
-        sum_p += psd[k];
+        sum_p += p;
     }
     let mean_p = (sum_p / (b1 - b0 + 1) as f64).max(1e-20);
     r1(10.0 * (max_p / mean_p).max(1.0).log10() as f32)
@@ -617,12 +617,17 @@ fn run_aliasing_test(sr: u32, input_db: f32) -> AliasingEval {
     let di: Vec<f32> = (0..len)
         .map(|i| 0.3548 * (2.0 * PI * f0 * i as f32 / sr as f32).sin())
         .collect();
-    let mut p = RackParams::default();
-    p.input_db = input_db;
-    p.gate_thresh_db = -80.0;
-    p.gain = 0.80;
-    p.boost = true;
-    p.oversample_4x = true;
+    let p = RackParams {
+        tone: ObsidianPreset {
+            input_db,
+            gate_thresh_db: -80.0,
+            gain: 0.80,
+            boost: true,
+            oversample_4x: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     let (pre, _post, ol, or_, _, _) = run_dsp(&di, sr, &p);
     let out_mono: Vec<f32> = ol.iter().zip(&or_).map(|(l, r)| 0.5 * (l + r)).collect();
 
@@ -691,48 +696,6 @@ fn measure_alias_floor_db(samples: &[f32], sr: u32, f0: f32) -> f32 {
         -100.0
     } else {
         (10.0 * (alias_e / harm_e).log10() as f32).max(-100.0)
-    }
-}
-
-fn fft_radix2(re: &mut [f32], im: &mut [f32]) {
-    let n = re.len();
-    let mut j = 0usize;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j ^= bit;
-        if i < j {
-            re.swap(i, j);
-            im.swap(i, j);
-        }
-    }
-    let mut len = 2usize;
-    while len <= n {
-        let half = len >> 1;
-        let ang = -2.0 * PI / len as f32;
-        let (wlen_re, wlen_im) = (ang.cos(), ang.sin());
-        let mut i = 0usize;
-        while i < n {
-            let (mut w_re, mut w_im) = (1.0_f32, 0.0_f32);
-            for k in 0..half {
-                let (u_re, u_im) = (re[i + k], im[i + k]);
-                let v_re = re[i + k + half] * w_re - im[i + k + half] * w_im;
-                let v_im = re[i + k + half] * w_im + im[i + k + half] * w_re;
-                re[i + k] = u_re + v_re;
-                im[i + k] = u_im + v_im;
-                re[i + k + half] = u_re - v_re;
-                im[i + k + half] = u_im - v_im;
-                let nr = w_re * wlen_re - w_im * wlen_im;
-                let ni = w_re * wlen_im + w_im * wlen_re;
-                w_re = nr;
-                w_im = ni;
-            }
-            i += len;
-        }
-        len <<= 1;
     }
 }
 
@@ -1229,29 +1192,28 @@ fn main() {
         }
     }
 
-    if let Some(cmp_path) = compare_path {
-        if let Ok(txt) = std::fs::read_to_string(&cmp_path) {
-            if let Ok(base) = serde_json::from_str::<Scorecard>(&txt) {
-                println!("\n=== DIFF vs {} ===", base.run_name);
+    if let Some(cmp_path) = compare_path
+        && let Ok(txt) = std::fs::read_to_string(&cmp_path)
+        && let Ok(base) = serde_json::from_str::<Scorecard>(&txt)
+    {
+        println!("\n=== DIFF vs {} ===", base.run_name);
+        println!(
+            "{:<15} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7}",
+            "CASE", "ΔCENTR", "ΔFIZZ", "ΔTAILΔ", "ΔMUD", "ΔT20ms", "ΔSUSTs", "ΔSPIKE"
+        );
+        for c in &cases {
+            if let Some(b) = base.cases.iter().find(|x| x.case_id == c.case_id) {
                 println!(
-                    "{:<15} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7}",
-                    "CASE", "ΔCENTR", "ΔFIZZ", "ΔTAILΔ", "ΔMUD", "ΔT20ms", "ΔSUSTs", "ΔSPIKE"
+                    "{:<15} {:>+7.0} {:>+7.1} {:>+7.1} {:>+7.1} {:>+7.1} {:>+7.1} {:>+7.1}",
+                    c.case_id,
+                    c.centroid_hz - b.centroid_hz,
+                    c.fizz_ratio_db - b.fizz_ratio_db,
+                    c.tail_fizz_delta_db - b.tail_fizz_delta_db,
+                    c.mud_ratio_db - b.mud_ratio_db,
+                    c.chug_t20_ms - b.chug_t20_ms,
+                    c.sustain_hold_s - b.sustain_hold_s,
+                    c.harsh_spike_db - b.harsh_spike_db,
                 );
-                for c in &cases {
-                    if let Some(b) = base.cases.iter().find(|x| x.case_id == c.case_id) {
-                        println!(
-                            "{:<15} {:>+7.0} {:>+7.1} {:>+7.1} {:>+7.1} {:>+7.1} {:>+7.1} {:>+7.1}",
-                            c.case_id,
-                            c.centroid_hz - b.centroid_hz,
-                            c.fizz_ratio_db - b.fizz_ratio_db,
-                            c.tail_fizz_delta_db - b.tail_fizz_delta_db,
-                            c.mud_ratio_db - b.mud_ratio_db,
-                            c.chug_t20_ms - b.chug_t20_ms,
-                            c.sustain_hold_s - b.sustain_hold_s,
-                            c.harsh_spike_db - b.harsh_spike_db,
-                        );
-                    }
-                }
             }
         }
     }

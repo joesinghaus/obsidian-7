@@ -272,7 +272,7 @@ impl DiatonicHarmonizer {
         }
 
         // Parabolic interpolation around best_tau
-        let tau_f = if best_tau > min_lag && best_tau + 1 <= max_lag {
+        let tau_f = if best_tau > min_lag && best_tau < max_lag {
             let s0 = self.yin_diff[best_tau - 1];
             let s1 = self.yin_diff[best_tau];
             let s2 = self.yin_diff[best_tau + 1];
@@ -322,6 +322,7 @@ impl DiatonicHarmonizer {
     /// Process post-cab stereo audio, blending the diatonic harmony voice with `mix`.
     /// Returns `((left, right), detected_midi_note, active_semitone_shift)`.
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     pub fn process(
         &mut self,
         in_l: f32,

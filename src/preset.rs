@@ -953,21 +953,23 @@ mod tests {
 
     #[test]
     fn vst_preset_json_roundtrip_and_clamping() {
-        let mut preset = ObsidianPreset::default();
-        preset.name = Some("Nevermore Lead".to_string());
-        preset.channel = "lead".to_string();
-        preset.gain = 0.74;
-        preset.mark_eq_enabled = true;
-        preset.mark_eq_750 = -4.5;
-        preset.delay_enabled = true;
-        preset.delay_time_ms = 410.0;
+        let preset = ObsidianPreset {
+            name: Some("Nevermore Lead".to_string()),
+            channel: "lead".to_string(),
+            gain: 0.74,
+            mark_eq_enabled: true,
+            mark_eq_750: -4.5,
+            delay_enabled: true,
+            delay_time_ms: 410.0,
+            ..Default::default()
+        };
 
         let json = preset.to_json_pretty().expect("serialize preset");
         let parsed = ObsidianPreset::from_json(&json).expect("deserialize preset");
         assert_eq!(parsed.channel, "lead");
         assert!((parsed.gain - 0.74).abs() < 1e-6);
         assert!((parsed.mark_eq_750 + 4.5).abs() < 1e-6);
-        assert_eq!(parsed.delay_enabled, true);
+        assert!(parsed.delay_enabled);
         assert!((parsed.delay_time_ms - 410.0).abs() < 1e-6);
     }
 
@@ -977,12 +979,14 @@ mod tests {
         use crate::rack::state::RackParams;
 
         // 1. VST Preset -> RackParams (preserves rack FOH/IEM routing defaults!)
-        let mut vst = ObsidianPreset::default();
-        vst.channel = "lead".to_string();
-        vst.gain = 0.76;
-        vst.mark_eq_enabled = true;
-        vst.mark_eq_2200 = 3.5;
-        vst.builtin_cab = "shadow_dark".to_string();
+        let vst = ObsidianPreset {
+            channel: "lead".to_string(),
+            gain: 0.76,
+            mark_eq_enabled: true,
+            mark_eq_2200: 3.5,
+            builtin_cab: "shadow_dark".to_string(),
+            ..Default::default()
+        };
         let vst_json = vst.to_json_pretty().unwrap();
 
         let rack: RackParams = serde_json::from_str(&vst_json).unwrap();

@@ -1,4 +1,4 @@
-//! Core 3-channel 7-string metal guitar amplifier DSP engine.
+//! Core 5-channel 7-string metal guitar amplifier DSP engine.
 //!
 //! Voiced for crushing, tight, musical 7-string tones (Nevermore / Andy Sneap style):
 //! - **Clean**: Dark, glassy, piano-like cleans with subtle optical leveling

@@ -74,6 +74,7 @@ impl StereoPhaser {
     }
 
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     pub fn process(
         &mut self,
         in_l: f32,

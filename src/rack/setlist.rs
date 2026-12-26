@@ -312,11 +312,11 @@ impl TapTempoTracker {
 }
 
 pub fn load_setlist_disk(path: &Path) -> SetlistState {
-    if let Ok(txt) = std::fs::read_to_string(path) {
-        if let Ok(mut sl) = serde_json::from_str::<SetlistState>(&txt) {
-            sl.sanitize();
-            return sl;
-        }
+    if let Ok(txt) = std::fs::read_to_string(path)
+        && let Ok(mut sl) = serde_json::from_str::<SetlistState>(&txt)
+    {
+        sl.sanitize();
+        return sl;
     }
     SetlistState::factory_default()
 }

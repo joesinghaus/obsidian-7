@@ -104,6 +104,7 @@ fn analyze(label: &str, samples: &[f32], sr: u32) {
     println!();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_mono(
     di: &[f32],
     sr: u32,

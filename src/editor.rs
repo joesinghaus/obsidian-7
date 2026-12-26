@@ -843,17 +843,17 @@ impl NiceEguiApp for ObsidianEguiApp {
                             .width(96.0)
                             .show_ui(ui, |ui| {
                                 for &(id, label) in ObsidianPreset::factory_preset_catalog() {
-                                    if ui.selectable_label(false, label).clicked() {
-                                        if let Some(preset) = ObsidianPreset::factory_preset(id) {
-                                            preset.apply_to_vst_params(&self.params, &setter);
-                                            let cab_preset = preset.cab_preset_param();
-                                            self.last_cab_preset = cab_preset;
-                                            self.apply_builtin_cab(cab_preset);
-                                            if let Ok(mut status) =
-                                                self.telemetry.ir_status_msg.lock()
-                                            {
-                                                *status = format!("Factory preset: {label}");
-                                            }
+                                    if ui.selectable_label(false, label).clicked()
+                                        && let Some(preset) = ObsidianPreset::factory_preset(id)
+                                    {
+                                        preset.apply_to_vst_params(&self.params, &setter);
+                                        let cab_preset = preset.cab_preset_param();
+                                        self.last_cab_preset = cab_preset;
+                                        self.apply_builtin_cab(cab_preset);
+                                        if let Ok(mut status) =
+                                            self.telemetry.ir_status_msg.lock()
+                                        {
+                                            *status = format!("Factory preset: {label}");
                                         }
                                     }
                                 }

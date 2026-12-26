@@ -286,19 +286,19 @@ async fn api_import_preset(
                 *guard = merged.clone();
             }
             if custom_ok {
-                if let Some(p) = merged.custom_ir_path.as_deref() {
-                    if let Ok(bytes) = std::fs::read(p) {
-                        let _ = shared.load_custom_ir_bytes(p, &bytes);
-                    }
+                if let Some(p) = merged.custom_ir_path.as_deref()
+                    && let Ok(bytes) = std::fs::read(p)
+                {
+                    let _ = shared.load_custom_ir_bytes(p, &bytes);
                 }
             } else {
                 shared.load_builtin_cab(merged.builtin_cab_enum());
             }
             if custom_b_ok {
-                if let Some(p) = merged.custom_ir_b_path.as_deref() {
-                    if let Ok(bytes) = std::fs::read(p) {
-                        let _ = shared.load_custom_ir_b_bytes(p, &bytes);
-                    }
+                if let Some(p) = merged.custom_ir_b_path.as_deref()
+                    && let Ok(bytes) = std::fs::read(p)
+                {
+                    let _ = shared.load_custom_ir_b_bytes(p, &bytes);
                 }
             } else {
                 shared.load_builtin_cab_b(merged.builtin_cab_b_enum());
@@ -826,13 +826,12 @@ async fn handle_ws(mut socket: WebSocket, shared: Arc<RackShared>) {
         .unwrap_or_default();
     let init_setlist = shared.setlist.read().map(|s| s.clone()).unwrap_or_default();
     if let Ok(txt) = serde_json::to_string(&ServerEvent::State {
-        params: init_params,
+        params: Box::new(init_params),
         presets: init_presets,
         setlist: init_setlist,
-    }) {
-        if socket.send(Message::Text(txt.into())).await.is_err() {
-            return;
-        }
+    }) && socket.send(Message::Text(txt.into())).await.is_err()
+    {
+        return;
     }
 
     let mut rx = shared.ws_tx.subscribe();
@@ -842,10 +841,10 @@ async fn handle_ws(mut socket: WebSocket, shared: Arc<RackShared>) {
         tokio::select! {
             _ = ticker.tick() => {
                 let snap = shared.telemetry_snapshot();
-                if let Ok(txt) = serde_json::to_string(&ServerEvent::Telemetry(snap)) {
-                    if socket.send(Message::Text(txt.into())).await.is_err() {
-                        break;
-                    }
+                if let Ok(txt) = serde_json::to_string(&ServerEvent::Telemetry(snap))
+                    && socket.send(Message::Text(txt.into())).await.is_err()
+                {
+                    break;
                 }
             }
             Ok(broadcast_msg) = rx.recv() => {

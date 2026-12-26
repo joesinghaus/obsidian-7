@@ -235,6 +235,7 @@ impl StudioReverb {
     /// - `mix`: `0.0..=0.65`
     /// - `shimmer`: `0.0..=1.0` (`0.0` = classic Dattorro hall/plate; `0.4..0.8` = angelic octave halo)
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     pub fn process(
         &mut self,
         in_l: f32,

@@ -25,11 +25,12 @@ fn main() {
     let audio_dur_sec = total_samples as f64 / sr as f64;
     let budget_us = (block as f64 / sr as f64) * 1e6;
 
-    let mut input = vec![0.0_f32; block];
-    for i in 0..block {
-        let t = i as f32 / sr;
-        input[i] = 0.25 * (2.0 * PI * 61.74 * t).sin() + 0.15 * (2.0 * PI * 247.0 * t).sin();
-    }
+    let input: Vec<f32> = (0..block)
+        .map(|i| {
+            let t = i as f32 / sr;
+            0.25 * (2.0 * PI * 61.74 * t).sin() + 0.15 * (2.0 * PI * 247.0 * t).sin()
+        })
+        .collect();
 
     let ir = synthesize_builtin_ir(BuiltinCab::ObsidianV30, sr as f64);
 
@@ -70,8 +71,8 @@ fn main() {
                     bufs[ch][i] = geqs[ch].process(a, all_fx, geq_gains);
                 }
             }
-            for ch in 0..channels {
-                cabs[ch].process_block_in_place(&mut bufs[ch]);
+            for (ch, buf) in bufs.iter_mut().take(channels).enumerate() {
+                cabs[ch].process_block_in_place(buf);
             }
         }
 
@@ -86,13 +87,13 @@ fn main() {
                     bufs[ch][i] = geqs[ch].process(a, all_fx, geq_gains);
                 }
             }
-            for ch in 0..channels {
-                cabs[ch].process_block_in_place(&mut bufs[ch]);
+            for (ch, buf) in bufs.iter_mut().take(channels).enumerate() {
+                cabs[ch].process_block_in_place(buf);
             }
-            for i in 0..block {
-                let (p0, _) = eqs[0].process(bufs[0][i], 0.50, true, true);
+            for (&b0, &b1) in bufs[0].iter().zip(&bufs[1]).take(block) {
+                let (p0, _) = eqs[0].process(b0, 0.50, true, true);
                 let p1 = if channels == 2 {
-                    eqs[1].process(bufs[1][i], 0.50, true, true).0
+                    eqs[1].process(b1, 0.50, true, true).0
                 } else {
                     p0
                 };

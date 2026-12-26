@@ -137,7 +137,7 @@ pub fn analyze_stage_mono(samples: &[f32]) -> StageMetrics {
         if a == 0.0 {
             zero_run += 1;
         } else {
-            if had_active && zero_run >= 8 && zero_run <= 2048 && a > 1e-3 {
+            if had_active && (8..=2048).contains(&zero_run) && a > 1e-3 {
                 glitches += 1;
             }
             zero_run = 0;
@@ -183,7 +183,7 @@ pub fn analyze_stage_stereo(l: &[f32], r: &[f32]) -> StageMetrics {
 }
 
 /// In-place iterative radix-2 Cooley-Tukey FFT (`n` must be a power of two).
-fn fft_radix2(re: &mut [f32], im: &mut [f32]) {
+pub fn fft_radix2(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
     debug_assert!(n.is_power_of_two() && im.len() == n);
 
@@ -311,11 +311,7 @@ pub fn analyze_spectrum(samples: &[f32], sample_rate: u32) -> SpectralProfile {
     let band_energy = |lo_hz: f32, hi_hz: f32| -> f64 {
         let b0 = ((lo_hz / bin_hz).floor() as usize).clamp(1, N / 2);
         let b1 = ((hi_hz / bin_hz).ceil() as usize).clamp(b0, N / 2);
-        let mut e = 0.0_f64;
-        for k in b0..=b1 {
-            e += psd[k];
-        }
-        e
+        psd[b0..=b1].iter().sum()
     };
 
     let total_e = band_energy(40.0, (sr * 0.49).min(20_000.0)).max(1e-20);
@@ -342,8 +338,8 @@ pub fn analyze_spectrum(samples: &[f32], sample_rate: u32) -> SpectralProfile {
     let mut den = 0.0_f64;
     let c0 = ((60.0 / bin_hz).floor() as usize).clamp(1, N / 2);
     let c1 = (((sr * 0.49).min(16_000.0) / bin_hz).ceil() as usize).clamp(c0, N / 2);
-    for k in c0..=c1 {
-        let mag = psd[k].sqrt();
+    for (k, &p) in psd.iter().enumerate().take(c1 + 1).skip(c0) {
+        let mag = p.sqrt();
         num += (k as f64 * bin_hz as f64) * mag;
         den += mag;
     }
@@ -500,6 +496,7 @@ fn load_mono_wav(path: &Path) -> Result<(Vec<f32>, u32), String> {
 }
 
 /// Write 4 sample-aligned 24-bit WAV taps + `snapshot.json` and return a complete `CaptureReport`.
+#[allow(clippy::too_many_arguments)]
 pub fn write_and_analyze_4tap(
     kind: &str,
     frames: &[[f32; 5]],
@@ -669,16 +666,16 @@ pub fn render_offline_reamp(
     if let Some(ref ch) = req.channel_with_defaults {
         cand.apply_channel_defaults(ch);
     }
-    if let Some(ref patch_val) = req.patch {
-        if let Ok(mut cur_val) = serde_json::to_value(&cand) {
-            if let (Some(dst), Some(src)) = (cur_val.as_object_mut(), patch_val.as_object()) {
-                for (k, v) in src {
-                    dst.insert(k.clone(), v.clone());
-                }
+    if let Some(ref patch_val) = req.patch
+        && let Ok(mut cur_val) = serde_json::to_value(&cand)
+    {
+        if let (Some(dst), Some(src)) = (cur_val.as_object_mut(), patch_val.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
             }
-            cand = serde_json::from_value::<RackParams>(cur_val)
-                .map_err(|e| format!("Invalid patch fields: {e}"))?;
         }
+        cand = serde_json::from_value::<RackParams>(cur_val)
+            .map_err(|e| format!("Invalid patch fields: {e}"))?;
     }
     cand.demo_loop = false;
     cand.reamp_captured_di = false;
@@ -812,12 +809,8 @@ mod tests {
         assert_eq!(clean.active_zero_glitches, 0);
 
         // Inject two 64-sample buffer-underrun zero gaps
-        for i in 1000..1064 {
-            sig[i] = 0.0;
-        }
-        for i in 2500..2564 {
-            sig[i] = 0.0;
-        }
+        sig[1000..1064].fill(0.0);
+        sig[2500..2564].fill(0.0);
         let glitched = analyze_stage_mono(&sig);
         assert_eq!(glitched.active_zero_glitches, 2);
     }

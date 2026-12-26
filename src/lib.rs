@@ -145,16 +145,16 @@ impl Obsidian7 {
             .ok()
             .and_then(|p| p.clone());
 
-        if let Some(path_str) = saved_path {
-            if let Ok(loaded) = load_wav_ir(Path::new(&path_str), sample_rate) {
-                if let Ok(mut label) = self.telemetry.active_ir_label.lock() {
-                    *label = loaded.name;
-                }
-                if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
-                    *status = "Custom .WAV IR restored".to_string();
-                }
-                return loaded.samples;
+        if let Some(path_str) = saved_path
+            && let Ok(loaded) = load_wav_ir(Path::new(&path_str), sample_rate)
+        {
+            if let Ok(mut label) = self.telemetry.active_ir_label.lock() {
+                *label = loaded.name;
             }
+            if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                *status = "Custom .WAV IR restored".to_string();
+            }
+            return loaded.samples;
         }
 
         let preset: BuiltinCab = self.params.builtin_cab.value().into();
@@ -416,9 +416,9 @@ impl Plugin for Obsidian7 {
             self.params.phaser_enabled.value(),
             self.params.trem_enabled.value(),
         ];
-        for idx in 0..10 {
-            if param_fx[idx] != self.last_param_fx[idx] {
-                self.last_param_fx[idx] = param_fx[idx];
+        for (idx, &val) in param_fx.iter().enumerate() {
+            if val != self.last_param_fx[idx] {
+                self.last_param_fx[idx] = val;
                 self.midi_fx_override[idx] = None;
             }
         }
@@ -513,8 +513,8 @@ impl Plugin for Obsidian7 {
                     dual_blend,
                 };
 
-                for ch in 0..num_channels {
-                    let dry = channel_slices[ch][offset + i] * in_gain;
+                for (ch, ch_slice) in channel_slices.iter().take(num_channels).enumerate() {
+                    let dry = ch_slice[offset + i] * in_gain;
                     in_peak = in_peak.max(dry.abs());
                     if ch == 0 && tuner_on {
                         // Tap raw clean DI pre-gate and pre-mute for sub-cent tuning precision
@@ -763,7 +763,7 @@ impl Plugin for Obsidian7 {
 impl ClapPlugin for Obsidian7 {
     const CLAP_ID: &'static str = "com.obsidian-audio.obsidian-7";
     const CLAP_DESCRIPTION: Option<&'static str> = Some(
-        "3-channel 7-string metal guitar amp with Mark V 5-band EQ, Wah, Drop-Tune, Cab IR & stereo FX",
+        "5-channel 7-string metal guitar amp with Dual-Cab IR, Mark V 5-band EQ, Wah, Drop-Tune & stereo FX",
     );
     const CLAP_MANUAL_URL: Option<&'static str> = Some(Self::URL);
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
