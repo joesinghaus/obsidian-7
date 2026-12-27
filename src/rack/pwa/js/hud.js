@@ -1,0 +1,386 @@
+// Zero-scroll Stage HUD (portrait & landscape), inline HUD tuner, and Screen Wake Lock.
+
+import {
+  ACCENTS,
+  KEY_LABELS,
+  SCALE_LABELS,
+  calcDelayMs,
+  pad2,
+  peakPct,
+  send,
+  showToast,
+  store,
+} from './state.js';
+
+const WAKE_MODES = ['hud', 'on', 'off'];
+let wakeLockMode = (() => {
+  try {
+    const saved = localStorage.getItem('obsidian7_wake_lock');
+    return WAKE_MODES.includes(saved) ? saved : 'hud';
+  } catch (_) {
+    return 'hud';
+  }
+})();
+let wakeLockSentinel = null;
+let wakeLockPending = false;
+let wakeLockBlockedReason = '';
+
+function wakeLockDesired() {
+  if (wakeLockMode === 'on') return true;
+  if (wakeLockMode === 'hud') return document.body.classList.contains('hud-mode');
+  return false;
+}
+
+export function renderWakeLockUi() {
+  const btn = document.getElementById('btn-wake-lock');
+  const st = document.getElementById('wake-lock-status');
+  const labels = { hud: 'AWAKE: HUD', on: 'AWAKE: ON', off: 'AWAKE: OFF' };
+  const active = !!wakeLockSentinel;
+  if (btn) {
+    btn.textContent = labels[wakeLockMode] || 'AWAKE: HUD';
+    btn.className = 'pill ' + (active ? 'ok-on' : (wakeLockMode === 'on' ? 'fx-on' : ''));
+  }
+  if (st) {
+    if (!('wakeLock' in navigator)) {
+      st.innerHTML = 'Screen Wake Lock: <span style="color:var(--muted);">requires HTTPS or localhost</span>';
+    } else if (active) {
+      st.innerHTML = 'Screen Wake Lock: <strong style="color:var(--ok);">ACTIVE</strong>';
+    } else if (wakeLockMode === 'off') {
+      st.textContent = 'Screen Wake Lock: OFF';
+    } else if (wakeLockBlockedReason) {
+      st.innerHTML = `Screen Wake Lock: <span style="color:var(--eq);">${wakeLockBlockedReason}</span>`;
+    } else {
+      st.textContent = wakeLockMode === 'hud'
+        ? 'Screen Wake Lock: Standby (auto-activates in HUD mode)'
+        : 'Screen Wake Lock: Standby';
+    }
+  }
+}
+
+export async function syncWakeLock() {
+  const want = wakeLockDesired();
+  if (!want || document.visibilityState !== 'visible') {
+    if (wakeLockSentinel) {
+      const s = wakeLockSentinel;
+      wakeLockSentinel = null;
+      try { await s.release(); } catch (_) {}
+    }
+    wakeLockBlockedReason = '';
+    renderWakeLockUi();
+    return;
+  }
+  if (!('wakeLock' in navigator)) {
+    renderWakeLockUi();
+    return;
+  }
+  if (wakeLockSentinel || wakeLockPending) {
+    renderWakeLockUi();
+    return;
+  }
+  wakeLockPending = true;
+  try {
+    const s = await navigator.wakeLock.request('screen');
+    wakeLockPending = false;
+    if (!wakeLockDesired() || document.visibilityState !== 'visible') {
+      try { await s.release(); } catch (_) {}
+      renderWakeLockUi();
+      return;
+    }
+    wakeLockSentinel = s;
+    wakeLockBlockedReason = '';
+    s.addEventListener('release', () => {
+      if (wakeLockSentinel === s) wakeLockSentinel = null;
+      renderWakeLockUi();
+    });
+  } catch (_) {
+    wakeLockPending = false;
+    wakeLockBlockedReason = 'Tap screen once to activate';
+  }
+  renderWakeLockUi();
+}
+
+export function cycleWakeLockMode() {
+  const idx = WAKE_MODES.indexOf(wakeLockMode);
+  wakeLockMode = WAKE_MODES[(idx + 1) % WAKE_MODES.length];
+  try { localStorage.setItem('obsidian7_wake_lock', wakeLockMode); } catch (_) {}
+  const desc = wakeLockMode === 'hud'
+    ? 'Screen Keep-Awake: Auto in HUD'
+    : wakeLockMode === 'on'
+      ? 'Screen Keep-Awake: Always ON'
+      : 'Screen Keep-Awake: OFF';
+  showToast(desc);
+  syncWakeLock();
+}
+
+export function initWakeLockListeners() {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') syncWakeLock();
+  });
+  window.addEventListener('pointerdown', () => {
+    if (wakeLockDesired() && !wakeLockSentinel && !wakeLockPending) syncWakeLock();
+  }, { passive: true });
+}
+
+export function toggleHudMode(force) {
+  const on = typeof force === 'boolean' ? force : !document.body.classList.contains('hud-mode');
+  document.body.classList.toggle('hud-mode', on);
+  const b = document.getElementById('btn-hud-top');
+  if (b) b.className = 'pill ' + (on ? 'fx-on' : '');
+  if (on) renderHudState();
+  syncWakeLock();
+}
+
+export function setHudLed(id, on, label) {
+  const el = document.querySelector(`#hud-chain [data-led="${id}"]`);
+  if (!el) return;
+  el.classList.toggle('on', !!on);
+  if (label) {
+    el.innerHTML = `<span class="dot"></span>${label}`;
+  }
+}
+
+export function renderHudState() {
+  const p = store.params;
+  if (!p.channel) return;
+  const hud = document.getElementById('rack-hud');
+  if (!hud) return;
+
+  const tOn = !!p.tuner_enabled;
+  const tMute = p.tuner_mute !== false;
+  hud.classList.toggle('tuner-open', tOn);
+  const htBtn = document.getElementById('hud-btn-tuner');
+  if (htBtn) htBtn.className = 'pill ' + (tOn ? 'ok-on' : '');
+  const htMute = document.getElementById('hud-tuner-mute');
+  if (htMute) {
+    htMute.textContent = tMute ? 'MUTED' : 'LIVE OUT';
+    htMute.className = 'pill ' + (tMute ? 'warn-on' : '');
+  }
+
+  const chNames = { acoustic: 'ACOUSTIC', clean: 'CLEAN', crunch: 'CRUNCH', rhythm: 'RHYTHM', lead: 'LEAD' };
+  document.getElementById('hud-ch-name').textContent = chNames[p.channel] || p.channel.toUpperCase();
+
+  const cabParts = [];
+  if (p.cab_enabled) {
+    let cabTxt = (p.active_ir_name || '4x12 V30').replace('Obsidian ', '').replace(' Vintage', '').replace('Greenback 4x12', 'Grnbk');
+    if (p.dual_cab_enabled) {
+      const bShort = (p.active_ir_b_name || 'Cab B').replace('Obsidian ', '').replace(' Vintage', '').replace('Greenback 4x12', 'Grnbk');
+      cabTxt += ` + ${bShort} (${Math.round((p.cab_blend ?? 0.5) * 100)}%)`;
+    }
+    cabParts.push(cabTxt);
+  } else {
+    cabParts.push('CAB BYPASS');
+  }
+  if (p.boost) {
+    const bm = { od808: '808', grind33: '33', tc_pre: 'TC', rat_fuzz: 'RAT' }[p.boost_mode] || 'OD';
+    cabParts.push(bm);
+  }
+  if (p.dual_amp_enabled) {
+    const dv = { grind_5150: '5150', recto_modern: 'RECTO', clean_clarity: 'CLN', valvestate_8100: '8100' }[p.dual_amp_voice] || 'DUAL';
+    cabParts.push(`+${dv}`);
+  }
+  document.getElementById('hud-cab-line').textContent = cabParts.join(' • ');
+
+  // 12 Signal Chain LEDs
+  const dt = p.drop_semitones || 0;
+  const bmLbl = { od808: '808', grind33: '33', tc_pre: 'TC', rat_fuzz: 'RAT' }[p.boost_mode] || 'BOOST';
+  setHudLed('gate', (p.gate_thresh_db ?? -56) > -79.5, 'GATE');
+  setHudLed('drop', dt !== 0, dt ? `DROP ${dt}` : 'DROP');
+  setHudLed('wah', !!p.wah_enabled, 'WAH');
+  setHudLed('boost', !!p.boost, p.boost ? bmLbl : 'BOOST');
+  setHudLed('dual', !!p.dual_amp_enabled, 'DUAL');
+  setHudLed('eq', !!p.mark_eq_enabled, 'MARK EQ');
+  setHudLed('cab', !!p.cab_enabled, p.dual_cab_enabled ? 'CAB A+B' : 'CAB');
+  setHudLed('dbl', !!p.doubler_enabled, 'DOUBLER');
+  setHudLed('chor', !!p.chorus_enabled, 'CHORUS');
+  const dSync = p.delay_sync || 'free';
+  setHudLed('dly', !!p.delay_enabled, p.delay_enabled && dSync !== 'free' ? `DLY ${dSync}` : 'DELAY');
+  setHudLed('rev', !!p.reverb_enabled, (p.reverb_shimmer || 0) > 0.05 ? 'SHIM' : 'REVERB');
+  setHudLed('harm', !!p.harm_enabled, 'HARM');
+
+  // Amp Knob Readout Snapshot
+  const setTxt = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
+  setTxt('hk-gain', ((p.gain ?? 0.58) * 10).toFixed(1));
+  setTxt('hk-bass', ((p.bass ?? 0.54) * 10).toFixed(1));
+  setTxt('hk-mid', ((p.mid ?? 0.56) * 10).toFixed(1));
+  setTxt('hk-treble', ((p.treble ?? 0.56) * 10).toFixed(1));
+  setTxt('hk-presence', ((p.presence ?? 0.54) * 10).toFixed(1));
+  const odb = p.output_db ?? 0;
+  setTxt('hk-output_db', (odb >= 0 ? '+' : '') + odb.toFixed(1));
+
+  // Mini 5-Band Mark V EQ Curve
+  const eqSt = document.getElementById('hud-eq-state');
+  if (eqSt) {
+    eqSt.textContent = p.mark_eq_enabled ? 'ON' : 'OFF';
+    eqSt.style.color = p.mark_eq_enabled ? 'var(--eq)' : '#5b6070';
+  }
+  ['mark_eq_80', 'mark_eq_240', 'mark_eq_750', 'mark_eq_2200', 'mark_eq_6600'].forEach((k) => {
+    const bar = document.getElementById('heq-' + k);
+    if (!bar) return;
+    const db = p[k] || 0;
+    const pct = ((12 - db) / 24) * 100;
+    bar.style.top = Math.min(50, pct) + '%';
+    bar.style.height = Math.max(4, Math.abs(pct - 50)) + '%';
+    bar.style.opacity = p.mark_eq_enabled ? '1' : '0.28';
+  });
+
+  // FOH / IEM status tags
+  const fohEl = document.getElementById('hud-v-foh');
+  if (fohEl) {
+    fohEl.textContent = p.foh_mute ? 'MUTED' : (p.foh_room_thump ? 'THUMP' : 'MIX CUT');
+    fohEl.style.color = p.foh_mute ? '#ff4848' : '#d6dae6';
+  }
+  const iemEl = document.getElementById('hud-v-iem');
+  if (iemEl) {
+    iemEl.textContent = p.iem_mute ? 'MUTED' : (p.iem_room_thump ? 'THUMP' : 'MIX CUT');
+    iemEl.style.color = p.iem_mute ? '#ff4848' : '#d6dae6';
+  }
+
+  // Song & 4x1 Scene Blades
+  const sl = store.setlist;
+  const songs = sl.songs || [];
+  if (!songs.length) return;
+  const sIdx = Math.min(sl.active_song_idx || 0, songs.length - 1);
+  const scIdx = Math.min(sl.active_scene_idx || 0, 3);
+  const song = songs[sIdx];
+  const isBank4 = (sl.midi_pc_mode || 'bank4') === 'bank4';
+  const pcStart = isBank4 ? sIdx * 4 : 0;
+
+  setTxt('hud-song-num', `SONG ${pad2(sIdx + 1)} / ${pad2(songs.length)} • PC ${pcStart}–${pcStart + 3}`);
+  setTxt('hud-song-name', song.name);
+  const kLbl = KEY_LABELS[song.harm_key || 0] || 'E';
+  const sLbl = SCALE_LABELS[song.harm_scale] || 'Nat Min';
+  const dLbl = song.drop_semitones ? `Drop ${song.drop_semitones > 0 ? '+' : ''}${song.drop_semitones}st` : 'Std';
+  setTxt('hud-song-meta', `${Math.round(song.bpm)} BPM • ${kLbl} ${sLbl} • ${dLbl}`);
+
+  const activeSc = (song.scenes || [])[scIdx];
+  setTxt('hud-scene-name', `SCENE ${scIdx + 1} • ${(activeSc && activeSc.name) || 'SCENE ' + (scIdx + 1)}`);
+  const nextIdx = (sIdx + 1) % songs.length;
+  const nextSong = songs[nextIdx];
+  setTxt('hud-next-song', `NEXT: ${pad2(nextIdx + 1)}. ${nextSong.name} • ${Math.round(nextSong.bpm)} BPM`);
+  const dlyEl = document.getElementById('hud-dly-chip');
+  if (dlyEl) {
+    if (p.delay_enabled) {
+      const sync = p.delay_sync || 'free';
+      const effMs = calcDelayMs(sync, p.bpm || 120, p.delay_time_ms || 380);
+      dlyEl.textContent = sync === 'free' ? `DLY ${Math.round(effMs)}ms` : `DLY ${sync.toUpperCase()}`;
+      dlyEl.style.display = '';
+    } else {
+      dlyEl.style.display = 'none';
+    }
+  }
+
+  const grid = document.getElementById('hud-scenes');
+  if (grid) {
+    grid.innerHTML = '';
+    (song.scenes || []).forEach((sc, i) => {
+      const btn = document.createElement('button');
+      btn.className = 'scene-pad' + (i === scIdx ? ' active' : '');
+      const ch = (sc.params && sc.params.channel) || 'rhythm';
+      const col = ACCENTS[ch] || '#e82436';
+      const badges = [ch.toUpperCase()];
+      if (sc.params && sc.params.harm_enabled) badges.push('HARM');
+      if (sc.params && sc.params.delay_enabled) badges.push('DLY');
+      if (sc.params && sc.params.reverb_shimmer > 0.05) badges.push('SHIM');
+      if (sc.params && sc.params.trem_enabled) badges.push(sc.params.trem_stereo > 0.5 ? 'PAN' : 'TREM');
+      if (sc.params && sc.params.phaser_enabled) badges.push('PHAS');
+      btn.innerHTML = `
+        <div class="sc-strip" style="background:${col};box-shadow:0 0 10px ${col}"></div>
+        <div class="sc-head"><span>SC ${i + 1}</span><span>PC ${pcStart + i}</span></div>
+        <div class="sc-name"></div>
+        <div class="sc-sub">${badges.join(' • ')}</div>
+      `;
+      btn.querySelector('.sc-name').textContent = sc.name || `SCENE ${i + 1}`;
+      btn.onclick = () => send({ cmd: 'select_song_scene', song_idx: sIdx, scene_idx: i });
+      grid.appendChild(btn);
+    });
+  }
+}
+
+export function renderHudTelemetry(t) {
+  const mIn = document.getElementById('hud-m-in');
+  const mFoh = document.getElementById('hud-m-foh');
+  const mIem = document.getElementById('hud-m-iem');
+  const mGr = document.getElementById('hud-m-gr');
+  if (!mIn) return;
+
+  mIn.style.width = peakPct(t.in_peak) + '%';
+  mIn.classList.toggle('hot', t.in_peak > 0.94);
+  mFoh.style.width = peakPct(t.foh_peak) + '%';
+  mFoh.classList.toggle('hot', t.foh_peak > 0.94);
+  mIem.style.width = peakPct(t.iem_peak) + '%';
+  mIem.classList.toggle('hot', t.iem_peak > 0.94);
+  mGr.style.width = Math.min(100, ((t.chug_gr_db || 0) / 8.5) * 100) + '%';
+
+  const inEl = document.getElementById('hud-v-in');
+  const hold = t.in_peak_hold || t.in_peak || 0;
+  if (hold < 0.0056) {
+    inEl.textContent = '-- dB';
+    inEl.style.color = '#8a8d9b';
+  } else {
+    const db = 20 * Math.log10(Math.max(hold, 1e-5));
+    inEl.textContent = `${db.toFixed(1)} dB`;
+    inEl.style.color = db >= -1.0 ? '#ff4848' : (db > -6.0 ? '#fb923c' : '#4cd982');
+  }
+  document.getElementById('hud-v-gr').textContent = `-${(t.chug_gr_db || 0).toFixed(1)} dB`;
+
+  const dspChip = document.getElementById('hud-dsp-chip');
+  if (dspChip) dspChip.textContent = `DSP ${(t.cpu_pct || 0).toFixed(1)}%`;
+
+  const hChip = document.getElementById('hud-health-chip');
+  if (hChip) {
+    const tStr = t.cpu_temp_c >= 0 ? `${t.cpu_temp_c.toFixed(0)}°C` : 'MAC';
+    const xr = t.xrun_count || 0;
+    hChip.textContent = `${tStr} • ${xr} XRUN`;
+    hChip.className = 'hud-stat-chip ' + ((xr > 0 || t.throttled_or_undervolt || t.cpu_temp_c >= 78) ? 'err' : 'ok');
+  }
+  const roB = document.getElementById('hud-ro-badge');
+  if (roB) roB.style.display = t.readonly_fs ? 'inline-block' : 'none';
+  const alB = document.getElementById('hud-alert-badge');
+  if (alB) {
+    const alerts = [];
+    if (t.throttled_or_undervolt) alerts.push('LOW V');
+    if (t.cpu_temp_c >= 78) alerts.push(`${t.cpu_temp_c.toFixed(0)}°C`);
+    if ((t.xrun_count || 0) > 0) alerts.push(`${t.xrun_count} XRUN`);
+    alB.style.display = alerts.length ? 'inline-block' : 'none';
+    alB.textContent = alerts.join(' • ');
+  }
+
+  if (store.params.tuner_enabled) {
+    const midi = t.tuner_midi ?? -1;
+    const hz = t.tuner_freq_hz || 0;
+    const cents = t.tuner_cents || 0;
+    const locked = midi >= 0 && hz > 0;
+    const inTune = locked && Math.abs(cents) <= 3.0;
+    const close = locked && Math.abs(cents) <= 12.0;
+    const col = !locked ? '#94a3b8' : (inTune ? '#4cd982' : (close ? '#fbbf24' : '#ef4444'));
+    const ov = document.getElementById('hud-tuner-overlay');
+    const noteEl = document.getElementById('hud-tuner-note');
+    const subEl = document.getElementById('hud-tuner-sub');
+    const ndl = document.getElementById('hud-tuner-needle');
+    if (ov) ov.style.borderColor = col;
+    if (noteEl) {
+      noteEl.style.color = col;
+      noteEl.textContent = locked ? (KEY_LABELS[((midi % 12) + 12) % 12] + (Math.floor(midi / 12) - 1)) : '--';
+    }
+    if (subEl) {
+      subEl.textContent = locked ? `${hz.toFixed(1)} Hz • ${cents >= 0 ? '+' : ''}${cents.toFixed(1)} ¢` : 'Listening...';
+    }
+    const dirEl = document.getElementById('hud-tuner-dir');
+    if (dirEl) {
+      if (locked) {
+        dirEl.style.display = 'inline-block';
+        dirEl.textContent = inTune ? 'IN TUNE' : (cents < 0 ? 'FLAT ▲' : '▼ SHARP');
+        dirEl.style.color = col;
+        dirEl.style.borderColor = col;
+        dirEl.style.background = inTune ? 'rgba(60,212,126,0.16)' : (close ? 'rgba(251,191,36,0.16)' : 'rgba(239,68,68,0.16)');
+      } else {
+        dirEl.style.display = 'none';
+      }
+    }
+    if (ndl) {
+      ndl.style.opacity = locked ? '1' : '0';
+      ndl.style.background = col;
+      ndl.style.left = Math.max(4, Math.min(96, 50 + (Math.max(-50, Math.min(50, cents)) / 50) * 46)) + '%';
+    }
+  }
+}

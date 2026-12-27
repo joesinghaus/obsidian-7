@@ -19,6 +19,14 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const INDEX_HTML: &str = include_str!("pwa/index.html");
+const STYLES_CSS: &str = include_str!("pwa/styles.css");
+const HUD_CSS: &str = include_str!("pwa/hud.css");
+const JS_APP: &str = include_str!("pwa/js/app.js");
+const JS_STATE: &str = include_str!("pwa/js/state.js");
+const JS_HUD: &str = include_str!("pwa/js/hud.js");
+const JS_CONTROLS: &str = include_str!("pwa/js/controls.js");
+const JS_SETLIST: &str = include_str!("pwa/js/setlist.js");
+const JS_IO: &str = include_str!("pwa/js/io.js");
 const ICON_192_PNG: &[u8] = include_bytes!("pwa/icon-192.png");
 const ICON_512_PNG: &[u8] = include_bytes!("pwa/icon-512.png");
 const ICON_512_MASKABLE_PNG: &[u8] = include_bytes!("pwa/icon-512-maskable.png");
@@ -63,9 +71,17 @@ const MANIFEST_JSON: &str = r##"{
 }"##;
 
 const SERVICE_WORKER_JS: &str = r#"
-const CACHE = 'obsidian7-pwa-v5';
+const CACHE = 'obsidian7-pwa-v6';
 const ASSETS = [
   '/',
+  '/styles.css',
+  '/hud.css',
+  '/js/app.js',
+  '/js/state.js',
+  '/js/hud.js',
+  '/js/controls.js',
+  '/js/setlist.js',
+  '/js/io.js',
   '/manifest.json',
   '/icon.svg',
   '/icon-192.png',
@@ -157,6 +173,14 @@ enum ClientCommand {
 pub fn build_router(shared: Arc<RackShared>) -> Router {
     Router::new()
         .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route("/styles.css", get(serve_styles_css))
+        .route("/hud.css", get(serve_hud_css))
+        .route("/js/app.js", get(serve_js_app))
+        .route("/js/state.js", get(serve_js_state))
+        .route("/js/hud.js", get(serve_js_hud))
+        .route("/js/controls.js", get(serve_js_controls))
+        .route("/js/setlist.js", get(serve_js_setlist))
+        .route("/js/io.js", get(serve_js_io))
         .route("/manifest.json", get(serve_manifest))
         .route("/sw.js", get(serve_sw))
         .route("/icon.svg", get(serve_icon))
@@ -185,6 +209,50 @@ pub fn build_router(shared: Arc<RackShared>) -> Router {
         .route("/ws", get(ws_upgrade))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024)) // Up to 8 MB .wav IR upload
         .with_state(shared)
+}
+
+async fn serve_styles_css() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        STYLES_CSS,
+    )
+        .into_response()
+}
+
+async fn serve_hud_css() -> Response {
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], HUD_CSS).into_response()
+}
+
+fn js_response(src: &'static str) -> Response {
+    (
+        [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+        src,
+    )
+        .into_response()
+}
+
+async fn serve_js_app() -> Response {
+    js_response(JS_APP)
+}
+
+async fn serve_js_state() -> Response {
+    js_response(JS_STATE)
+}
+
+async fn serve_js_hud() -> Response {
+    js_response(JS_HUD)
+}
+
+async fn serve_js_controls() -> Response {
+    js_response(JS_CONTROLS)
+}
+
+async fn serve_js_setlist() -> Response {
+    js_response(JS_SETLIST)
+}
+
+async fn serve_js_io() -> Response {
+    js_response(JS_IO)
 }
 
 async fn serve_manifest() -> Response {
@@ -1378,5 +1446,40 @@ mod tests {
         assert!(has_192_png, "missing 192x192 PNG icon");
         assert!(has_512_png, "missing 512x512 PNG icon");
         assert!(has_maskable, "missing 512x512 maskable PNG icon");
+    }
+
+    #[test]
+    fn pwa_split_assets_are_embedded_and_precached_by_service_worker() {
+        for (name, content) in [
+            ("index.html", INDEX_HTML),
+            ("styles.css", STYLES_CSS),
+            ("hud.css", HUD_CSS),
+            ("js/app.js", JS_APP),
+            ("js/state.js", JS_STATE),
+            ("js/hud.js", JS_HUD),
+            ("js/controls.js", JS_CONTROLS),
+            ("js/setlist.js", JS_SETLIST),
+            ("js/io.js", JS_IO),
+        ] {
+            assert!(!content.trim().is_empty(), "{name} should not be empty");
+        }
+        assert!(INDEX_HTML.contains(r#"href="/styles.css""#));
+        assert!(INDEX_HTML.contains(r#"href="/hud.css""#));
+        assert!(INDEX_HTML.contains(r#"type="module" src="/js/app.js""#));
+        for asset in [
+            "'/styles.css'",
+            "'/hud.css'",
+            "'/js/app.js'",
+            "'/js/state.js'",
+            "'/js/hud.js'",
+            "'/js/controls.js'",
+            "'/js/setlist.js'",
+            "'/js/io.js'",
+        ] {
+            assert!(
+                SERVICE_WORKER_JS.contains(asset),
+                "sw.js ASSETS missing {asset}"
+            );
+        }
     }
 }

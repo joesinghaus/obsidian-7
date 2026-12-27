@@ -1,0 +1,463 @@
+// I/O & Rig: MIDI Map, Show Mode, Custom Cab IR A/B uploads, and Tone Lab 4-Tap Capture.
+
+import { showToast, store } from './state.js';
+
+const MIDI_ACTION_LABELS = {
+  wah: 'Wah',
+  volume_swell: 'Swell',
+  boost: 'Boost',
+  mark_eq: 'Mark EQ',
+  doubler: 'Doubler',
+  chorus: 'Chorus',
+  delay: 'Delay',
+  reverb: 'Reverb',
+  room_thump: 'Room Thump',
+  harmonizer: 'Harmonizer',
+  phaser: 'Phaser',
+  tremolo: 'Tremolo',
+  prev_song: 'Prev Song',
+  next_song: 'Next Song',
+  tap_tempo: 'Tap Tempo',
+  tuner: 'Tuner',
+};
+
+export function renderMidiMap() {
+  const metaEl = document.getElementById('midi-map-meta');
+  const bodyEl = document.getElementById('midi-map-body');
+  const midiMap = store.midiMap;
+  if (!metaEl || !bodyEl || !midiMap) return;
+
+  const chTxt = midiMap.midi_channel ? `Ch ${midiMap.midi_channel}` : 'Omni (All Ch)';
+  const thrTxt = `Toggle >= ${midiMap.toggle_threshold ?? 64}`;
+  const inv = [];
+  if (midiMap.invert_wah) inv.push('Inv Wah');
+  if (midiMap.invert_swell) inv.push('Inv Swell');
+  metaEl.textContent = [chTxt, thrTxt, ...inv].join(' • ');
+
+  const lines = [];
+  const pcEntries = Object.entries(midiMap.program_channels || {})
+    .sort((a, b) => Number(a[0]) - Number(b[0]));
+  if (pcEntries.length) {
+    const pcHtml = pcEntries
+      .map(([pc, ch]) => `<code>PC ${Number(pc)}</code> ${String(ch).toUpperCase()}`)
+      .join(' • ');
+    lines.push(`<div><strong style="color:var(--muted);">Preset PC:</strong> ${pcHtml}</div>`);
+  }
+
+  const ccEntries = Object.entries(midiMap.cc || {})
+    .sort((a, b) => Number(a[0]) - Number(b[0]));
+  if (ccEntries.length) {
+    const ccHtml = ccEntries
+      .map(([cc, act]) => `<code>CC ${Number(cc)}</code> ${MIDI_ACTION_LABELS[act] || act}`)
+      .join(' • ');
+    lines.push(`<div style="margin-top:3px;"><strong style="color:var(--muted);">CC:</strong> ${ccHtml}</div>`);
+  } else {
+    lines.push('<div style="color:var(--muted);">No CC bindings configured.</div>');
+  }
+  bodyEl.innerHTML = lines.join('');
+}
+
+export function exportMidiMapJson() {
+  window.location.href = '/api/midi_map/export';
+  showToast('Exported MIDI map (obsidian7_midi_map.json)');
+}
+
+export async function importMidiMapJson(input) {
+  if (!input.files || !input.files[0]) return;
+  const fd = new FormData();
+  fd.append('file', input.files[0]);
+  try {
+    const res = await fetch('/api/midi_map/import', { method: 'POST', body: fd });
+    const data = await res.json();
+    if (data.ok) {
+      if (data.midi_map) {
+        store.midiMap = data.midi_map;
+        renderMidiMap();
+      }
+      showToast('Imported MIDI map (live)');
+    } else {
+      showToast(`Error: ${data.error}`);
+    }
+  } catch (e) {
+    showToast('MIDI map import failed');
+  }
+  input.value = '';
+}
+
+export async function resetMidiMap() {
+  if (!confirm('Reset MIDI map back to default Behringer FCB1010 mapping?')) return;
+  try {
+    const res = await fetch('/api/midi_map/reset', { method: 'POST' });
+    const data = await res.json();
+    if (data.ok) {
+      if (data.midi_map) {
+        store.midiMap = data.midi_map;
+        renderMidiMap();
+      }
+      showToast('MIDI map reset to FCB1010 defaults');
+    } else {
+      showToast(`Error: ${data.error}`);
+    }
+  } catch (e) {
+    showToast('MIDI map reset failed');
+  }
+}
+
+export async function triggerShowMode() {
+  const ok = confirm(
+    'Enable SHOW MODE (Radio Silence)?\n\n' +
+    'This shuts off the Raspberry Pi Wi-Fi radio for zero RF interference with your Shure GLX-D+.\n' +
+    'Audio, FCB1010 MIDI, and wired Ethernet/USB-C stay active. Power-cycling the rack re-enables Wi-Fi.'
+  );
+  if (!ok) return;
+  try {
+    const res = await fetch('/api/radio/silence', { method: 'POST' });
+    const data = await res.json();
+    showToast(data.message || 'Show Mode enabled');
+  } catch (e) {
+    showToast('Show Mode command sent');
+  }
+}
+
+export async function uploadIr(input) {
+  if (!input.files || !input.files[0]) return;
+  const fd = new FormData();
+  fd.append('file', input.files[0]);
+  try {
+    const res = await fetch('/api/ir', { method: 'POST', body: fd });
+    const data = await res.json();
+    showToast(data.ok ? `Loaded IR A: ${data.name}` : `Error: ${data.error}`);
+  } catch (e) {
+    showToast('Upload failed');
+  }
+  input.value = '';
+}
+
+export async function uploadIrB(input) {
+  if (!input.files || !input.files[0]) return;
+  const fd = new FormData();
+  fd.append('file', input.files[0]);
+  try {
+    const res = await fetch('/api/ir_b', { method: 'POST', body: fd });
+    const data = await res.json();
+    showToast(data.ok ? `Loaded IR B: ${data.name}` : `Error: ${data.error}`);
+  } catch (e) {
+    showToast('Upload B failed');
+  }
+  input.value = '';
+}
+
+// ── Tone Lab 4-Tap Capture & Re-amp ──
+const CAP_LS_SECS = 'o7_cap_secs';
+const CAP_LS_COUNTIN = 'o7_cap_countin';
+const CAP_LS_BEEP = 'o7_cap_beep';
+
+function loadCapPref(key, fallback) {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? fallback : v;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function saveCapPref(key, val) {
+  try { localStorage.setItem(key, String(val)); } catch (e) {}
+}
+
+let capSecs = Math.max(2, Math.min(30, parseInt(loadCapPref(CAP_LS_SECS, '10'), 10) || 10));
+let capCountIn = [0, 3, 5].includes(parseInt(loadCapPref(CAP_LS_COUNTIN, '3'), 10))
+  ? parseInt(loadCapPref(CAP_LS_COUNTIN, '3'), 10)
+  : 3;
+let capBeep = loadCapPref(CAP_LS_BEEP, '1') !== '0';
+let capPhase = 'idle'; // 'idle' | 'countin' | 'recording' | 'analyzing'
+let capTimer = null;
+let capAudioCtx = null;
+
+function ensureCapAudioCtx() {
+  if (!capBeep) return null;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!capAudioCtx) capAudioCtx = new AC();
+    if (capAudioCtx.state === 'suspended') capAudioCtx.resume().catch(() => {});
+    return capAudioCtx;
+  } catch (e) {
+    return null;
+  }
+}
+
+function playCapPip(freqHz, durMs, gainPeak, delaySec) {
+  if (!capBeep) return;
+  const ctx = ensureCapAudioCtx();
+  if (!ctx) return;
+  try {
+    const t0 = ctx.currentTime + (delaySec || 0);
+    const dur = Math.max(0.015, (durMs || 25) / 1000);
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freqHz, t0);
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(gainPeak || 0.18, t0 + 0.003);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.01);
+  } catch (e) {}
+}
+
+function playCapDoneBlip() {
+  if (!capBeep) return;
+  playCapPip(880, 35, 0.14, 0.0);
+  playCapPip(1174.66, 55, 0.15, 0.09);
+}
+
+export function setCapSecs(val) {
+  if (capPhase !== 'idle') return;
+  const n = Math.max(2, Math.min(30, parseInt(val, 10) || 10));
+  capSecs = n;
+  saveCapPref(CAP_LS_SECS, n);
+  renderCaptureControls();
+}
+
+export function setCapCountIn(secs) {
+  if (capPhase !== 'idle') return;
+  const n = [0, 3, 5].includes(secs) ? secs : 3;
+  capCountIn = n;
+  saveCapPref(CAP_LS_COUNTIN, n);
+  renderCaptureControls();
+}
+
+export function toggleCapBeep() {
+  capBeep = !capBeep;
+  saveCapPref(CAP_LS_BEEP, capBeep ? '1' : '0');
+  renderCaptureControls();
+  if (capBeep) playCapPip(1046.5, 25, 0.14, 0);
+}
+
+export function renderCaptureControls() {
+  const busy = capPhase !== 'idle';
+  const slider = document.getElementById('s-cap-secs');
+  if (slider) {
+    if (document.activeElement !== slider) slider.value = capSecs;
+    slider.disabled = busy;
+  }
+  const valEl = document.getElementById('v-cap-secs');
+  if (valEl) valEl.textContent = `${capSecs} s`;
+
+  document.querySelectorAll('[data-ci]').forEach((b) => {
+    const v = parseInt(b.dataset.ci, 10);
+    b.className = 'pill ' + (v === capCountIn ? 'warn-on' : '');
+    b.disabled = busy;
+  });
+
+  const beepBtn = document.getElementById('btn-cap-beep');
+  if (beepBtn) {
+    beepBtn.textContent = capBeep ? 'BEEP ON' : 'BEEP OFF';
+    beepBtn.className = 'pill ' + (capBeep ? 'ok-on' : '');
+  }
+
+  const btn = document.getElementById('btn-capture');
+  if (btn && !busy) {
+    btn.disabled = false;
+    btn.className = 'pill fx-on';
+    btn.textContent = `CAPTURE ${capSecs}s`;
+  }
+}
+
+function setCapBanner(mode, title, sub, pct) {
+  const banner = document.getElementById('cap-banner');
+  if (!banner) return;
+  if (!mode) {
+    banner.className = 'cap-banner';
+    return;
+  }
+  banner.className = `cap-banner show ${mode}`;
+  const tEl = document.getElementById('cap-banner-txt');
+  if (tEl) tEl.textContent = title;
+  const sEl = document.getElementById('cap-banner-sub');
+  if (sEl) sEl.textContent = sub || '';
+  const fEl = document.getElementById('cap-progress-fill');
+  if (fEl && typeof pct === 'number') {
+    fEl.style.width = Math.max(0, Math.min(100, pct)) + '%';
+  }
+}
+
+export function cancelCountIn() {
+  if (capTimer) { clearInterval(capTimer); capTimer = null; }
+  capPhase = 'idle';
+  setCapBanner(null);
+  renderCaptureControls();
+  showToast('Capture count-in cancelled');
+}
+
+async function startCaptureRecording() {
+  if (capTimer) { clearInterval(capTimer); capTimer = null; }
+  capPhase = 'recording';
+  const secs = capSecs;
+  let rem = secs;
+  renderCaptureControls();
+
+  const btn = document.getElementById('btn-capture');
+  if (btn) {
+    btn.disabled = true;
+    btn.className = 'pill rec-on';
+    btn.textContent = `● REC ${rem}s...`;
+  }
+  setCapBanner('recording', `● REC ${rem}s...`, `Capturing 4-tap audio (${secs}s)`, 0);
+
+  capTimer = setInterval(() => {
+    rem = Math.max(0, rem - 1);
+    const pct = ((secs - rem) / secs) * 100;
+    if (rem > 0) {
+      if (btn) btn.textContent = `● REC ${rem}s...`;
+      setCapBanner('recording', `● REC ${rem}s...`, `Capturing 4-tap audio (${secs}s)`, pct);
+    } else {
+      clearInterval(capTimer);
+      capTimer = null;
+      capPhase = 'analyzing';
+      if (btn) {
+        btn.className = 'pill fx-on';
+        btn.textContent = 'ANALYZING...';
+      }
+      setCapBanner('analyzing', 'ANALYZING...', 'Computing 8-band spectra & stage metrics', 100);
+    }
+  }, 1000);
+
+  try {
+    const res = await fetch(`/api/capture?secs=${secs}`, { method: 'POST' });
+    const rep = await res.json();
+    if (rep.ok) {
+      renderToneLabReport(rep);
+      playCapDoneBlip();
+    } else {
+      showToast('Capture error: ' + (rep.error || 'unknown'));
+    }
+  } catch (e) {
+    showToast('Capture request failed');
+  } finally {
+    if (capTimer) { clearInterval(capTimer); capTimer = null; }
+    capPhase = 'idle';
+    setCapBanner(null);
+    renderCaptureControls();
+  }
+}
+
+export function run4TapCapture() {
+  if (capPhase === 'countin') {
+    cancelCountIn();
+    return;
+  }
+  if (capPhase === 'recording' || capPhase === 'analyzing') return;
+
+  ensureCapAudioCtx();
+
+  if (capCountIn > 0) {
+    capPhase = 'countin';
+    const total = capCountIn;
+    let rem = total;
+    renderCaptureControls();
+
+    const btn = document.getElementById('btn-capture');
+    const updateCountInUi = () => {
+      if (btn) {
+        btn.disabled = false;
+        btn.className = 'pill warn-on';
+        btn.textContent = `CANCEL (${rem}s)`;
+      }
+      const pct = ((total - rem + 1) / total) * 100;
+      setCapBanner('countin', `GET READY ${rem}...`, 'Hands on guitar • tap button to cancel', pct);
+    };
+
+    updateCountInUi();
+    playCapPip(880, 25, 0.18, 0);
+
+    capTimer = setInterval(() => {
+      rem -= 1;
+      if (rem > 0) {
+        updateCountInUi();
+        playCapPip(880, 25, 0.18, 0);
+      } else {
+        clearInterval(capTimer);
+        capTimer = null;
+        playCapPip(1320, 40, 0.24, 0);
+        startCaptureRecording();
+      }
+    }, 1000);
+  } else {
+    playCapPip(1320, 40, 0.24, 0);
+    startCaptureRecording();
+  }
+}
+
+export async function toggleReampDi() {
+  try {
+    const res = await fetch('/api/reamp', { method: 'POST' });
+    const data = await res.json();
+    if (!data.ok) showToast(data.error || 'Capture a DI first');
+  } catch (e) {
+    showToast('Re-amp toggle failed');
+  }
+}
+
+let lastToneLabReport = null;
+let toneLabTap = 'final_out';
+const TL_TAP_LABELS = {
+  raw_di: 'RAW DI (PRE-AMP)',
+  pre_cab: 'PRE-CAB (AMP + EQ)',
+  post_cab: 'POST-CAB (CAB + POLISH)',
+  final_out: 'FINAL OUT (POST-CAB + FX)',
+};
+
+export function setToneLabTap(tap) {
+  toneLabTap = tap;
+  if (lastToneLabReport) renderToneLabReport(lastToneLabReport);
+}
+
+export function renderToneLabReport(rep) {
+  if (!rep || !rep.stages || !rep.spectra) return;
+  lastToneLabReport = rep;
+  const box = document.getElementById('tone-lab-report');
+  if (!box) return;
+  box.style.display = 'block';
+  const s = rep.stages;
+  const tapKey = rep.spectra[toneLabTap] ? toneLabTap : 'final_out';
+  const sp = rep.spectra[tapKey];
+  const f1 = (v) => Number(v || 0).toFixed(1);
+  const fs1 = (v) => { const n = Number(v || 0); return (n >= 0 ? '+' : '') + n.toFixed(1); };
+
+  document.getElementById('tl-stages').innerHTML =
+    `<strong>${f1(rep.duration_s)}s @ ${rep.sample_rate}Hz</strong> • ` +
+    `DI <strong>${f1(s.raw_di.peak_dbfs)}</strong> • Pre <strong>${f1(s.pre_cab.peak_dbfs)}</strong> • ` +
+    `Post <strong>${f1(s.post_cab.peak_dbfs)}</strong> • Out <strong>${f1(s.final_out.peak_dbfs)} dBFS</strong> • ` +
+    `Lim <strong>-${f1(rep.peak_limiter_gr_db)} dB</strong> • ` +
+    `Glitches <strong style="color:${s.final_out.active_zero_glitches ? '#ef4444' : '#4cd982'}">${s.final_out.active_zero_glitches}</strong>`;
+
+  const lblEl = document.getElementById('tl-spec-lbl');
+  if (lblEl) lblEl.textContent = `SPECTRUM: ${TL_TAP_LABELS[tapKey] || tapKey}`;
+  document.querySelectorAll('[data-tl-tap]').forEach((b) => {
+    b.className = 'pill ' + (b.dataset.tlTap === tapKey ? 'fx-on' : '');
+  });
+  const metaEl = document.getElementById('tl-spec-meta');
+  if (metaEl) {
+    metaEl.textContent = `Centroid ${Math.round(sp.spectral_centroid_hz || 0)} Hz • Fizz ${fs1(sp.fizz_ratio_db)} dB • Mud ${fs1(sp.mud_ratio_db)} dB`;
+  }
+
+  const vals = [
+    sp.sub_60_120_db, sp.chug_120_250_db, sp.low_mid_250_500_db, sp.mid_500_1200_db,
+    sp.upper_mid_1200_2800_db, sp.pres_2800_6000_db, sp.fizz_6000_12000_db, sp.air_12000_20000_db,
+  ];
+  const bandsEl = document.getElementById('tl-bands');
+  bandsEl.innerHTML = vals.map((db, idx) => {
+    const pct = Math.max(6, Math.min(100, ((db + 42) / 42) * 100));
+    const col = idx === 6 && sp.fizz_ratio_db > -13 ? '#f59e0b'
+      : idx === 1 && sp.mud_ratio_db > 9 ? '#fb7185'
+      : idx >= 6 ? '#60a5fa' : '#4cd982';
+    return `<div title="${f1(db)} dB" style="height:${pct}%;background:${col};border-radius:3px 3px 0 0;opacity:0.9;"></div>`;
+  }).join('');
+
+  document.getElementById('tl-hints').textContent = (rep.hints || []).join(' • ');
+  document.getElementById('tl-path').textContent = rep.files ? `Latest: ${rep.files.latest_dir}` : '';
+}
