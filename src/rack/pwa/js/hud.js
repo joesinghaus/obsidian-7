@@ -238,24 +238,25 @@ export function renderHudState() {
     iemEl.style.color = p.iem_mute ? '#ff4848' : '#d6dae6';
   }
 
-  // Song & 4x1 Scene Blades
+  // Song & Dynamic Scene Blades (1..10 per song, PC 0..N-1)
   const sl = store.setlist;
   const songs = sl.songs || [];
   if (!songs.length) return;
   const sIdx = Math.min(sl.active_song_idx || 0, songs.length - 1);
-  const scIdx = Math.min(sl.active_scene_idx || 0, 3);
   const song = songs[sIdx];
-  const isBank4 = (sl.midi_pc_mode || 'bank4') === 'bank4';
-  const pcStart = isBank4 ? sIdx * 4 : 0;
+  const scenes = song.scenes || [];
+  const scCount = Math.max(1, scenes.length);
+  const scIdx = Math.min(sl.active_scene_idx || 0, scCount - 1);
+  const pcRange = scCount <= 1 ? 'PC 0' : `PC 0–${scCount - 1}`;
 
-  setTxt('hud-song-num', `SONG ${pad2(sIdx + 1)} / ${pad2(songs.length)} • PC ${pcStart}–${pcStart + 3}`);
+  setTxt('hud-song-num', `SONG ${pad2(sIdx + 1)} / ${pad2(songs.length)} • ${pcRange}`);
   setTxt('hud-song-name', song.name);
   const kLbl = KEY_LABELS[song.harm_key || 0] || 'E';
   const sLbl = SCALE_LABELS[song.harm_scale] || 'Nat Min';
   const dLbl = song.drop_semitones ? `Drop ${song.drop_semitones > 0 ? '+' : ''}${song.drop_semitones}st` : 'Std';
   setTxt('hud-song-meta', `${Math.round(song.bpm)} BPM • ${kLbl} ${sLbl} • ${dLbl}`);
 
-  const activeSc = (song.scenes || [])[scIdx];
+  const activeSc = scenes[scIdx];
   setTxt('hud-scene-name', `SCENE ${scIdx + 1} • ${(activeSc && activeSc.name) || 'SCENE ' + (scIdx + 1)}`);
   const nextIdx = (sIdx + 1) % songs.length;
   const nextSong = songs[nextIdx];
@@ -274,8 +275,13 @@ export function renderHudState() {
 
   const grid = document.getElementById('hud-scenes');
   if (grid) {
+    const tier = scCount <= 4 ? 'normal' : (scCount <= 8 ? 'compact' : 'scroll');
+    const hudCols = scCount <= 4 ? scCount : (scCount <= 6 ? 3 : 4);
+    grid.dataset.scTier = tier;
+    grid.dataset.scCount = String(scCount);
+    grid.style.setProperty('--hud-cols', String(hudCols));
     grid.innerHTML = '';
-    (song.scenes || []).forEach((sc, i) => {
+    scenes.forEach((sc, i) => {
       const btn = document.createElement('button');
       btn.className = 'scene-pad' + (i === scIdx ? ' active' : '');
       const ch = (sc.params && sc.params.channel) || 'rhythm';
@@ -288,7 +294,7 @@ export function renderHudState() {
       if (sc.params && sc.params.phaser_enabled) badges.push('PHAS');
       btn.innerHTML = `
         <div class="sc-strip" style="background:${col};box-shadow:0 0 10px ${col}"></div>
-        <div class="sc-head"><span>SC ${i + 1}</span><span>PC ${pcStart + i}</span></div>
+        <div class="sc-head"><span>SC ${i + 1}</span><span>PC ${i}</span></div>
         <div class="sc-name"></div>
         <div class="sc-sub">${badges.join(' • ')}</div>
       `;

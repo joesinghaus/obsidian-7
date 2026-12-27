@@ -8,9 +8,10 @@ use crate::dsp::cab::{
 use crate::midi_map::{
     CompiledMidiMap, MidiCcAction, MidiMap, channel_name, default_config_dir,
 };
-use crate::preset::ObsidianPreset;
+use crate::preset::{ChannelBank, ObsidianPreset};
 use crate::rack::setlist::{
-    SetlistState, SongEntry, TapTempoTracker, load_setlist_disk, save_setlist_disk,
+    MAX_SCENES_PER_SONG, SceneSlot, SetlistState, SongEntry, TapTempoTracker, load_setlist_disk,
+    save_setlist_disk,
 };
 use atomic_float::AtomicF32;
 use serde::{Deserialize, Serialize};
@@ -29,7 +30,8 @@ pub struct RackParams {
     #[serde(flatten)]
     pub tone: ObsidianPreset,
 
-    pub auto_eq: bool,
+    /// Per-channel Amp + EQ & Cab memory bank persisted across switches and reboots.
+    pub channel_bank: ChannelBank,
     pub bpm: f32,
 
     // 4-Output FOH / IEM Independent Routing & Live Performance Controls
@@ -54,7 +56,7 @@ impl Default for RackParams {
     fn default() -> Self {
         Self {
             tone: ObsidianPreset::default(),
-            auto_eq: true,
+            channel_bank: ChannelBank::default(),
             bpm: 120.0,
             swell_pedal: 1.0,
             foh_trim_db: 0.0,
@@ -93,18 +95,17 @@ impl RackParams {
             .delay_ms(self.bpm, self.tone.delay_time_ms)
     }
 
-    /// Apply curated channel defaults when switching channels with `auto_eq = true`.
-    /// Returns `Some(BuiltinCab)` if the built-in cab IR should be hot-swapped.
-    pub fn apply_channel_defaults(&mut self, channel: &str) -> Option<BuiltinCab> {
-        self.tone.channel = channel.to_string();
-        if !self.auto_eq {
-            return None;
-        }
-        Some(self.tone.apply_channel_defaults(channel))
+    /// Apply curated starter defaults (Amp/Cab + starter FX) for presets, scenes, or benchmarks.
+    /// Returns the matching built-in cabinet preset.
+    pub fn apply_channel_defaults(&mut self, channel: &str) -> BuiltinCab {
+        let cab = self.tone.apply_channel_defaults(channel);
+        *self.channel_bank.get_mut(&self.tone.channel) = self.tone.capture_channel_strip();
+        cab
     }
 
     pub fn clamp_all(&mut self) {
         self.tone.clamp_all();
+        self.channel_bank.clamp_all();
         self.bpm = self.bpm.clamp(40.0, 260.0);
         self.swell_pedal = self.swell_pedal.clamp(0.0, 1.0);
         self.foh_trim_db = self.foh_trim_db.clamp(-24.0, 12.0);
@@ -673,7 +674,12 @@ impl RackShared {
         let cab_b = loaded.builtin_cab_b_enum();
         let custom_ir_b = loaded.custom_ir_b_path.clone();
         if let Ok(mut p) = self.params.write() {
-            *p = loaded;
+            let mut preserved_bank = p.channel_bank.clone();
+            let mut next = loaded;
+            next.clamp_all();
+            *preserved_bank.get_mut(&next.tone.channel) = next.tone.capture_channel_strip();
+            next.channel_bank = preserved_bank;
+            *p = next;
         }
         let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
         if let Some(ref path_str) = custom_ir {
@@ -708,23 +714,133 @@ impl RackShared {
         Ok(())
     }
 
+    /// Switch amp channel with per-channel Amp + EQ & Cab memory:
+    /// saves the outgoing channel's strip into `channel_bank`, recalls the target channel's
+    /// strip, preserves shared rig switches & all FX pedals, and only hot-swaps cab IRs
+    /// that actually changed.
+    pub fn switch_channel(&self, channel: &str) {
+        let next = ChannelBank::canonical_channel(channel);
+        let swap = {
+            let Ok(mut p) = self.params.write() else {
+                return;
+            };
+            let prev = ChannelBank::canonical_channel(&p.tone.channel);
+            if prev == next {
+                return;
+            }
+            let prev_strip = p.tone.capture_channel_strip();
+            *p.channel_bank.get_mut(prev) = prev_strip.clone();
+
+            let next_strip = p.channel_bank.get(next).clone();
+            p.tone.channel = next.to_string();
+            p.tone.apply_channel_strip(&next_strip);
+            p.clamp_all();
+
+            let cab_a_changed = next_strip.builtin_cab != prev_strip.builtin_cab
+                || next_strip.custom_ir_path != prev_strip.custom_ir_path;
+            let cab_b_changed = next_strip.builtin_cab_b != prev_strip.builtin_cab_b
+                || next_strip.custom_ir_b_path != prev_strip.custom_ir_b_path;
+            let align_changed = next_strip.cab_auto_align != prev_strip.cab_auto_align;
+
+            let cab_a_enum = next_strip.builtin_cab_enum();
+            let cab_b_enum = next_strip.builtin_cab_b_enum();
+
+            (
+                cab_a_changed,
+                cab_a_enum,
+                next_strip.custom_ir_path,
+                cab_b_changed,
+                cab_b_enum,
+                next_strip.custom_ir_b_path,
+                align_changed,
+            )
+        };
+
+        let (
+            cab_a_changed,
+            cab_a_enum,
+            custom_ir_a,
+            cab_b_changed,
+            cab_b_enum,
+            custom_ir_b,
+            align_changed,
+        ) = swap;
+        let sr = self
+            .telemetry
+            .sample_rate
+            .load(Ordering::Relaxed)
+            .max(8000.0) as f64;
+
+        if cab_a_changed {
+            if let Some(ref path_str) = custom_ir_a {
+                if let Ok(ir) = load_wav_ir(std::path::Path::new(path_str), sr) {
+                    self.push_ir(ir.samples);
+                } else {
+                    self.load_builtin_cab(cab_a_enum);
+                }
+            } else {
+                self.load_builtin_cab(cab_a_enum);
+            }
+        }
+        if cab_b_changed {
+            if let Some(ref path_str) = custom_ir_b {
+                if let Ok(ir_b) = load_wav_ir(std::path::Path::new(path_str), sr) {
+                    self.push_ir_b(ir_b.samples);
+                } else {
+                    self.load_builtin_cab_b(cab_b_enum);
+                }
+            } else {
+                self.load_builtin_cab_b(cab_b_enum);
+            }
+        } else if align_changed {
+            self.realign_cab_b();
+        }
+
+        self.save_last_state();
+        self.broadcast_state();
+    }
+
     /// Load one of the curated built-in factory presets while preserving live FOH/IEM routing & trims.
     pub fn load_factory_preset(&self, id: &str) -> Result<String, String> {
         let preset = ObsidianPreset::factory_preset(id)
             .ok_or_else(|| format!("Unknown factory preset '{id}'"))?;
         let label = preset.name.clone().unwrap_or_else(|| id.to_string());
         let cab = preset.builtin_cab_enum();
+        let cab_b = preset.builtin_cab_b_enum();
         if let Ok(mut p) = self.params.write() {
             p.tone = preset;
             p.clamp_all();
+            let strip = p.tone.capture_channel_strip();
+            let ch = p.tone.channel.clone();
+            *p.channel_bank.get_mut(&ch) = strip;
         }
         self.load_builtin_cab(cab);
+        self.load_builtin_cab_b(cab_b);
         self.save_last_state();
         self.broadcast_state();
         Ok(label)
     }
 
-    /// Recall a Song & Scene (`0..3`) with 0 ms glitch-free switching:
+    /// Reset the active tone, all 5 channel memory slots, and cab IRs back to factory default
+    /// while preserving soundcheck FOH/IEM routing & trims, setlist, user presets, and MIDI map.
+    pub fn reset_to_default(&self) {
+        let default_tone = ObsidianPreset::default();
+        let cab = default_tone.builtin_cab_enum();
+        let cab_b = default_tone.builtin_cab_b_enum();
+        if let Ok(mut p) = self.params.write() {
+            p.tone = default_tone;
+            p.channel_bank = ChannelBank::default();
+            p.bpm = 120.0;
+            p.swell_pedal = 1.0;
+            p.clamp_all();
+        }
+        self.load_builtin_cab(cab);
+        self.load_builtin_cab_b(cab_b);
+        self.save_last_state();
+        self.broadcast_state();
+    }
+
+    /// Recall a Song & Scene (`0..song.scenes.len()`) with 0 ms glitch-free switching:
     /// - Preserves rack-local FOH/IEM output trims, mutes, Room Thump/Mix Cut routing, and demo loop.
     /// - Enforces song-wide globals (`harm_key`, `harm_scale`, `drop_semitones`, and `bpm` unless
     ///   `keep_live_bpm` is true while staying inside the same song after a live Tap Tempo).
@@ -735,12 +851,16 @@ impl RackShared {
         scene_idx: usize,
         keep_live_bpm: bool,
     ) -> Result<(String, String), String> {
-        let sc_idx = scene_idx.min(3);
         let (song_name, scene_name, mut target, song_bpm, song_key, song_scale, song_drop) = {
             let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
             if song_idx >= sl.songs.len() {
                 return Err("Song index out of range".to_string());
             }
+            let song = &sl.songs[song_idx];
+            if song.scenes.is_empty() {
+                return Err("Song has no scenes".to_string());
+            }
+            let sc_idx = scene_idx.min(song.scenes.len() - 1);
             sl.active_song_idx = song_idx;
             sl.active_scene_idx = sc_idx;
             let song = &sl.songs[song_idx];
@@ -785,6 +905,9 @@ impl RackShared {
             target.harm_scale = song_scale;
             target.drop_semitones = song_drop;
             target.clamp_all();
+            let mut preserved_bank = p.channel_bank.clone();
+            *preserved_bank.get_mut(&target.tone.channel) = target.tone.capture_channel_strip();
+            target.channel_bank = preserved_bank;
             *p = target.clone();
             (
                 prev_cab,
@@ -871,16 +994,7 @@ impl RackShared {
             return;
         };
         let ch = channel_name(amp_ch);
-        let cab_swap = self
-            .params
-            .write()
-            .ok()
-            .and_then(|mut p| p.apply_channel_defaults(ch));
-        if let Some(cab) = cab_swap {
-            self.load_builtin_cab(cab);
-        }
-        self.save_last_state();
-        self.broadcast_state();
+        self.switch_channel(ch);
     }
 
     /// Dispatch a raw MIDI byte packet (`0xC0` PC or `0xB0` CC) using the live compiled
@@ -991,31 +1105,23 @@ impl RackShared {
         Some(bpm)
     }
 
-    pub fn set_song_mode(&self, enabled: Option<bool>, midi_pc_mode: Option<String>) {
+    pub fn set_song_mode(&self, enabled: Option<bool>) {
         if let Ok(mut sl) = self.setlist.write() {
             if let Some(en) = enabled {
                 sl.song_mode_enabled = en;
-            }
-            if let Some(mode) = midi_pc_mode {
-                sl.midi_pc_mode = if mode == "scenes4" {
-                    "scenes4".to_string()
-                } else {
-                    "bank4".to_string()
-                };
             }
             let _ = save_setlist_disk(&self.setlist_path, &sl);
         }
         self.broadcast_state();
     }
 
-    /// Capture the current live tone (`RackParams`) into a song's scene slot (`0..3`).
+    /// Capture the current live tone (`RackParams`) into a song's scene slot.
     pub fn capture_current_to_scene(
         &self,
         song_idx: usize,
         scene_idx: usize,
         new_name: Option<String>,
     ) -> Result<String, String> {
-        let sc_idx = scene_idx.min(3);
         let snap = self.params.read().map(|p| p.clone()).unwrap_or_default();
         let label = {
             let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
@@ -1023,6 +1129,10 @@ impl RackShared {
                 return Err("Song index out of range".to_string());
             }
             let song = &mut sl.songs[song_idx];
+            if song.scenes.is_empty() {
+                return Err("Song has no scenes".to_string());
+            }
+            let sc_idx = scene_idx.min(song.scenes.len() - 1);
             if let Some(n) = new_name {
                 let clean = n.trim();
                 if !clean.is_empty() {
@@ -1036,6 +1146,124 @@ impl RackShared {
         };
         self.broadcast_state();
         Ok(label)
+    }
+
+    /// Append a new scene (up to `MAX_SCENES_PER_SONG = 10`) to a song, capturing the current live tone.
+    pub fn add_scene(&self, song_idx: usize, name: Option<String>) -> Result<String, String> {
+        let mut snap = self.params.read().map(|p| p.clone()).unwrap_or_default();
+        let label = {
+            let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
+            if song_idx >= sl.songs.len() {
+                return Err("Song index out of range".to_string());
+            }
+            let is_active = sl.active_song_idx == song_idx;
+            let song = &mut sl.songs[song_idx];
+            if song.scenes.len() >= MAX_SCENES_PER_SONG {
+                return Err(format!("Maximum {MAX_SCENES_PER_SONG} scenes per song"));
+            }
+            let next_num = song.scenes.len() + 1;
+            let sc_name = name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("SCENE {next_num}"));
+            snap.bpm = song.bpm;
+            snap.harm_key = song.harm_key;
+            snap.harm_scale = song.harm_scale.clone();
+            snap.drop_semitones = song.drop_semitones;
+            snap.clamp_all();
+            song.scenes.push(SceneSlot {
+                name: sc_name.clone(),
+                params: snap,
+            });
+            let new_idx = song.scenes.len() - 1;
+            let song_name = song.name.clone();
+            if is_active {
+                sl.active_scene_idx = new_idx;
+            }
+            save_setlist_disk(&self.setlist_path, &sl)?;
+            format!("{song_name} — Added Scene {next_num}: {sc_name}")
+        };
+        self.broadcast_state();
+        Ok(label)
+    }
+
+    /// Delete a scene from a song (always keeping at least 1 scene).
+    pub fn delete_scene(&self, song_idx: usize, scene_idx: usize) -> Result<String, String> {
+        let (label, recall_active) = {
+            let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
+            if song_idx >= sl.songs.len() {
+                return Err("Song index out of range".to_string());
+            }
+            let is_active = sl.active_song_idx == song_idx;
+            let prev_active_scene = sl.active_scene_idx;
+            let song = &mut sl.songs[song_idx];
+            if song.scenes.len() <= 1 {
+                return Err("Song must contain at least 1 scene".to_string());
+            }
+            if scene_idx >= song.scenes.len() {
+                return Err("Scene index out of range".to_string());
+            }
+            let removed = song.scenes.remove(scene_idx);
+            let new_len = song.scenes.len();
+            let mut needs_recall = None;
+            if is_active {
+                if prev_active_scene == scene_idx {
+                    sl.active_scene_idx = scene_idx.min(new_len - 1);
+                    needs_recall = Some((song_idx, sl.active_scene_idx));
+                } else if prev_active_scene > scene_idx {
+                    sl.active_scene_idx = prev_active_scene - 1;
+                }
+            }
+            save_setlist_disk(&self.setlist_path, &sl)?;
+            (format!("Removed scene '{}'", removed.name), needs_recall)
+        };
+        if let Some((s_idx, sc_idx)) = recall_active {
+            let _ = self.recall_song_scene(s_idx, sc_idx, true);
+        } else {
+            self.broadcast_state();
+        }
+        Ok(label)
+    }
+
+    /// Reorder a scene inside a song (updating `active_scene_idx` if needed).
+    pub fn move_scene(
+        &self,
+        song_idx: usize,
+        from_idx: usize,
+        to_idx: usize,
+    ) -> Result<(), String> {
+        {
+            let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
+            if song_idx >= sl.songs.len() {
+                return Err("Song index out of range".to_string());
+            }
+            let is_active = sl.active_song_idx == song_idx;
+            let prev_active = sl.active_scene_idx;
+            let song = &mut sl.songs[song_idx];
+            if from_idx >= song.scenes.len() || to_idx >= song.scenes.len() {
+                return Err("Scene index out of range".to_string());
+            }
+            if from_idx != to_idx {
+                let item = song.scenes.remove(from_idx);
+                song.scenes.insert(to_idx, item);
+                if is_active {
+                    sl.active_scene_idx = if prev_active == from_idx {
+                        to_idx
+                    } else if from_idx < prev_active && prev_active <= to_idx {
+                        prev_active - 1
+                    } else if to_idx <= prev_active && prev_active < from_idx {
+                        prev_active + 1
+                    } else {
+                        prev_active
+                    };
+                }
+                save_setlist_disk(&self.setlist_path, &sl)?;
+            }
+        }
+        self.broadcast_state();
+        Ok(())
     }
 
     pub fn add_song(
@@ -1085,7 +1313,7 @@ impl RackShared {
         harm_key: i32,
         harm_scale: String,
         drop_semitones: i32,
-        scene_names: Option<[String; 4]>,
+        scene_names: Option<Vec<String>>,
     ) -> Result<(), String> {
         let is_active = {
             let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
@@ -1103,7 +1331,7 @@ impl RackShared {
             song.harm_scale = harm_scale.clone();
             song.drop_semitones = drop_semitones.clamp(-12, 12);
             if let Some(names) = scene_names {
-                for (i, n) in names.into_iter().enumerate() {
+                for (i, n) in names.into_iter().enumerate().take(song.scenes.len()) {
                     let c = n.trim();
                     if !c.is_empty() {
                         song.scenes[i].name = c.to_string();
@@ -1326,8 +1554,8 @@ mod tests {
             assert!((p.foh_trim_db + 3.5).abs() < 1e-3);
         }
 
-        // Advance to Song 02 ("Drop-A Crusher", 118 BPM, Drop -2) via MIDI PC 4 (Bank 2, Scene 1)
-        shared.handle_midi_pc(4);
+        // Advance to Song 02 ("Drop-A Crusher", 118 BPM, Drop -2) via step_song(+1)
+        shared.step_song(1).unwrap();
         {
             let p = shared.params.read().unwrap();
             assert!((p.bpm - 118.0).abs() < 1e-3, "New song must restore its own saved BPM");
@@ -1336,6 +1564,34 @@ mod tests {
             assert!((p.foh_trim_db + 3.5).abs() < 1e-3);
             assert!((p.iem_trim_db - 2.0).abs() < 1e-3);
         }
+
+        // Dynamic scenes: add up to 10 scenes, reorder, delete, and verify PC 0..N-1 recall
+        for i in 5..=10 {
+            shared
+                .add_scene(1, Some(format!("EXTRA {i}")))
+                .expect("add scene up to 10");
+        }
+        assert!(shared.add_scene(1, Some("OVERFLOW".to_string())).is_err());
+        assert_eq!(shared.setlist.read().unwrap().songs[1].scenes.len(), 10);
+
+        // Recall 10th scene via MIDI PC 9
+        shared.handle_midi_pc(9);
+        assert_eq!(shared.setlist.read().unwrap().active_scene_idx, 9);
+
+        // Move scene 9 to index 0 -> active_scene_idx follows to 0
+        shared.move_scene(1, 9, 0).unwrap();
+        {
+            let sl = shared.setlist.read().unwrap();
+            assert_eq!(sl.active_scene_idx, 0);
+            assert_eq!(sl.songs[1].scenes[0].name, "EXTRA 10");
+        }
+
+        // Delete down to 1 scene, then verify 1-scene floor is enforced
+        for _ in 0..9 {
+            shared.delete_scene(1, 0).unwrap();
+        }
+        assert_eq!(shared.setlist.read().unwrap().songs[1].scenes.len(), 1);
+        assert!(shared.delete_scene(1, 0).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1352,7 +1608,7 @@ mod tests {
             assert_eq!(shared.get_midi_map(), MidiMap::default());
 
             // Disable Song Mode so PC uses program_channels
-            shared.set_song_mode(Some(false), None);
+            shared.set_song_mode(Some(false));
 
             // Replace MIDI map live (Channel 2 only, inverted Wah on CC 1, Boost on CC 50 >= 100, PC 9 -> lead)
             let mut custom = MidiMap {
@@ -1415,6 +1671,185 @@ mod tests {
             // Reset restores default FCB1010 map
             restarted.reset_midi_map().unwrap();
             assert_eq!(restarted.get_midi_map(), MidiMap::default());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_to_default_restores_factory_tone_and_preserves_routing() {
+        let dir = std::env::temp_dir().join("obsidian7_reset_default_test");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        {
+            let (shared, mut ir_rx, _tx) = RackShared::new_in_dir(dir.clone());
+            {
+                let mut p = shared.params.write().unwrap();
+                p.channel = "lead".to_string();
+                p.gain = 0.91;
+                p.comp_enabled = true;
+                p.dual_amp_enabled = true;
+                p.dual_cab_enabled = true;
+                p.mark_eq_enabled = true;
+                p.custom_ir_path = Some("/tmp/fake_a.wav".to_string());
+                p.custom_ir_b_path = Some("/tmp/fake_b.wav".to_string());
+                p.channel_bank.clean.gain = 0.85;
+                p.bpm = 175.0;
+                p.swell_pedal = 0.25;
+                // Soundcheck routing that must be preserved
+                p.foh_trim_db = -4.5;
+                p.foh_room_thump = true;
+                p.iem_trim_db = 3.0;
+                p.iem_mute = true;
+            }
+            shared.save_user_preset("My Saved Tone").unwrap();
+
+            shared.reset_to_default();
+
+            let p = shared.params.read().unwrap();
+            let def = ObsidianPreset::default();
+            assert_eq!(p.channel, def.channel);
+            assert!((p.gain - def.gain).abs() < 1e-5);
+            assert!(!p.comp_enabled);
+            assert!(!p.dual_amp_enabled);
+            assert!(!p.dual_cab_enabled);
+            assert!(!p.mark_eq_enabled);
+            assert!(p.custom_ir_path.is_none());
+            assert!(p.custom_ir_b_path.is_none());
+            assert_eq!(p.channel_bank, ChannelBank::default());
+            assert!((p.bpm - 120.0).abs() < 1e-5);
+            assert!((p.swell_pedal - 1.0).abs() < 1e-5);
+            // Preserved routing & saved presets
+            assert!((p.foh_trim_db + 4.5).abs() < 1e-5);
+            assert!(p.foh_room_thump);
+            assert!((p.iem_trim_db - 3.0).abs() < 1e-5);
+            assert!(p.iem_mute);
+            assert!(shared.presets.read().unwrap().contains_key("My Saved Tone"));
+
+            // Both Cab A (slot 0) and Cab B (slot 1) IR packets pushed
+            let mut saw_a = false;
+            let mut saw_b = false;
+            while let Ok(pkt) = ir_rx.pop() {
+                if pkt.slot == 0 {
+                    saw_a = true;
+                }
+                if pkt.slot == 1 {
+                    saw_b = true;
+                }
+            }
+            assert!(saw_a && saw_b, "Both Cab A and Cab B IRs must reset");
+        }
+
+        // Verify persisted last_state.json reflects the reset across restart
+        {
+            let (restarted, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+            let p = restarted.params.read().unwrap();
+            assert_eq!(p.channel, ObsidianPreset::default().channel);
+            assert!((p.foh_trim_db + 4.5).abs() < 1e-5);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn per_channel_memory_saves_and_restores_amp_eq_cab_across_switches_and_reboot() {
+        let dir = std::env::temp_dir().join("obsidian7_channel_memory_test");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        {
+            let (shared, mut ir_rx, _tx) = RackShared::new_in_dir(dir.clone());
+            // Configure shared rig switches & FX, plus Rhythm-specific Amp/EQ/Cab tweaks
+            {
+                let mut p = shared.params.write().unwrap();
+                p.input_db = 3.5;
+                p.output_db = -2.0;
+                p.oversample_4x = false;
+                p.cab_enabled = false;
+                p.delay_enabled = true;
+                p.delay_time_ms = 430.0;
+                p.reverb_enabled = true;
+
+                p.gain = 0.86;
+                p.comp_enabled = true;
+                p.dual_amp_enabled = true;
+                p.mark_eq_enabled = true;
+                p.mark_eq_750 = -5.5;
+                p.dual_cab_enabled = true;
+                p.builtin_cab_b = "shadow_dark".to_string();
+                p.chug_tamer = 0.72;
+                p.gate_thresh_db = -49.0;
+            }
+
+            // Switch Rhythm -> Clean: saves Rhythm, loads Clean defaults, keeps FX & rig switches
+            shared.switch_channel("clean");
+            {
+                let p = shared.params.read().unwrap();
+                assert_eq!(p.channel, "clean");
+                assert!((p.gain - 0.38).abs() < 1e-5);
+                assert!(!p.comp_enabled);
+                assert!(!p.dual_amp_enabled);
+                assert!(!p.mark_eq_enabled);
+                assert!(!p.dual_cab_enabled);
+                assert_eq!(p.builtin_cab, "glass_open");
+                // Shared FX & rig switches untouched
+                assert!((p.input_db - 3.5).abs() < 1e-5);
+                assert!((p.output_db + 2.0).abs() < 1e-5);
+                assert!(!p.oversample_4x);
+                assert!(!p.cab_enabled);
+                assert!(p.delay_enabled);
+                assert!((p.delay_time_ms - 430.0).abs() < 1e-5);
+                assert!(p.reverb_enabled);
+            }
+
+            // Customize Clean's compressor & treble
+            {
+                let mut p = shared.params.write().unwrap();
+                p.comp_enabled = true;
+                p.comp_amount = 0.66;
+                p.treble = 0.78;
+            }
+
+            // Drain IR queue, then switch back to Rhythm -> Rhythm tweaks & Cab B restored!
+            while ir_rx.pop().is_ok() {}
+            shared.switch_channel("rhythm");
+            {
+                let p = shared.params.read().unwrap();
+                assert_eq!(p.channel, "rhythm");
+                assert!((p.gain - 0.86).abs() < 1e-5);
+                assert!(p.comp_enabled);
+                assert!(p.dual_amp_enabled);
+                assert!(p.mark_eq_enabled);
+                assert!((p.mark_eq_750 + 5.5).abs() < 1e-5);
+                assert!(p.dual_cab_enabled);
+                assert_eq!(p.builtin_cab_b, "shadow_dark");
+                assert!((p.chug_tamer - 0.72).abs() < 1e-5);
+                assert!((p.gate_thresh_db + 49.0).abs() < 1e-5);
+                // Shared FX still intact
+                assert!(p.delay_enabled);
+                assert!(p.reverb_enabled);
+            }
+            let mut saw_a = false;
+            let mut saw_b = false;
+            while let Ok(pkt) = ir_rx.pop() {
+                if pkt.slot == 0 {
+                    saw_a = true;
+                }
+                if pkt.slot == 1 {
+                    saw_b = true;
+                }
+            }
+            assert!(saw_a && saw_b, "Both Cab A and Cab B should hot-swap back for Rhythm");
+        }
+
+        // Reboot persistence: Clean's custom strip must survive across restart in last_state.json
+        {
+            let (restarted, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+            restarted.switch_channel("clean");
+            let p = restarted.params.read().unwrap();
+            assert_eq!(p.channel, "clean");
+            assert!(p.comp_enabled);
+            assert!((p.comp_amount - 0.66).abs() < 1e-5);
+            assert!((p.treble - 0.78).abs() < 1e-5);
         }
 
         let _ = std::fs::remove_dir_all(&dir);

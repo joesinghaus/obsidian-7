@@ -86,6 +86,7 @@ flowchart TD
 - **Crunch (`Greenback 4x12 Vintage`):** Touch-responsive British progressive crunch (ECC83 + EL34 transformer flux) paired with a KM184/M160 1960AX G12M-25 4×12.
 - **Rhythm (`Obsidian 4x12 V30`):** Tight 7-string high-gain rhythm paired with a phase-aligned SM57/MD421 Baltic birch 4×12 V30.
 - **Lead (`Shadow 4x12 Dark`):** Creamy liquid solo channel paired with a Royer R121 ribbon + off-axis SM57 4×12.
+- **Per-Channel Memory:** Every channel remembers its own **AMP** and **EQ & CAB** settings (Preamp/Boost, DI Gate, Pre-Amp Compressor, Dual-Amp, Tone Stack, Mark V 5-Band EQ, Cab A/B + Dual-Cab, and Chug Tamer) when switching channels and persists them across restarts (DAW project state in VST3/CLAP, `last_state.json` in `obsidian-rack`), while rig-level switches (`INPUT`, `MASTER`, `4x OS`, `CAB ON/OFF`), all `FX` pedals, and `I/O & RIG` routing stay shared. Use **RESET DEFAULT** under `I/O & RIG → Factory Presets` in the PWA to restore the live tone and all 5 channels to factory defaults without touching FOH/IEM trims, setlists, or saved presets.
 - **Dual-Cab Engine:** Enable Cab B to blend any two built-in or custom `.wav` IRs in mono or stereo pan spread (`PAN 0–100%`) with off-thread cross-correlation phase/polarity alignment and true-stereo Live Doubler integration (`0%` extra CPU when off).
 
 ## MIDI Control (`midi_map.json`)
@@ -116,7 +117,7 @@ Prebuilt **macOS Universal (`arm64` + `x86_64`)**, **Windows x64**, and **Linux 
 
 ### macOS
 ```bash
-# Run unit tests (44 DSP, rack, MIDI map, preset, PWA, and diagnostics tests)
+# Run unit tests (52 DSP, rack, MIDI map, preset, PWA, and diagnostics tests)
 cargo test --features rack
 
 # Benchmark real-time 128-sample @ 48 kHz DSP load
@@ -163,7 +164,7 @@ cargo run --release --features rack --bin obsidian-rack -- --port 8080
 > **Windows latency note:** The standalone Windows binary (`obsidian-rack.exe`) uses **WASAPI** (Steinberg ASIO is not included), so audio round-trip latency is higher than on macOS CoreAudio, Linux ALSA, or Raspberry Pi 5. For low-latency live playing on Windows, load the **VST3 / CLAP plugin** inside an ASIO-capable DAW or host instead.
 
 - **Live 4-Out Split:** Independent FOH (`Outs 1–2`, `Mix Cut`) and IEM (`Outs 3–4`, `Room Thump`) polish/FX buses, safety limiter, auto input-device guard (blocks laptop/Bluetooth mics), and 4-tap live diagnostic capture (`/api/capture`).
-- **Zero-Scroll Stage HUD (`/?hud=1`):** Tap **HUD** in the top bar (in portrait or landscape) or bookmark `http://<rack-ip>/?hud=1` for a zero-scroll stage faceplate with live meters, 12 signal-chain LEDs, mini Mark V EQ curve, 4 scene blades, and an inline stage tuner via MIDI.
+- **Zero-Scroll Stage HUD (`/?hud=1`):** Tap **HUD** in the top bar (in portrait or landscape) or bookmark `http://<rack-ip>/?hud=1` for a zero-scroll stage faceplate with live meters, 12 signal-chain LEDs, mini Mark V EQ curve, 1–10 per-song scene blades (`PC 0..N-1`, auto-compressed for 5–8 and scrollable for 9–10), and an inline stage tuner via MIDI.
 - **Raspberry Pi 5 Turnkey Deployment:** See [deploy/pi5/README.md](deploy/pi5/README.md) for headless systemd setup, `SCHED_FIFO` real-time audio priority, RF-safe 5 GHz UNII-1 hotspot, wired Ethernet fallback, and power-cut-safe Read-Only Gig Mode.
 
 ## Offline Tone Evaluation (`tone-eval`)

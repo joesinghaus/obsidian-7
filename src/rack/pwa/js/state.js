@@ -5,7 +5,6 @@ export const store = {
   presets: [],
   setlist: {
     song_mode_enabled: true,
-    midi_pc_mode: 'bank4',
     active_song_idx: 0,
     active_scene_idx: 0,
     songs: [],

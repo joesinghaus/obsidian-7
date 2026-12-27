@@ -4,6 +4,7 @@ use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
 use crate::dsp::cab::{BuiltinCab, IrSwapPacket, align_ir_to_reference};
 use crate::dsp::delay::DelaySubdivision;
 use crate::dsp::harmonizer::{HarmInterval, HarmScale};
+use crate::preset::ChannelBank;
 use nice_plug::prelude::*;
 use nice_plug_egui::EguiEditorState;
 use std::sync::atomic::{AtomicBool, AtomicI32};
@@ -629,6 +630,10 @@ pub struct ObsidianParams {
     #[persist = "custom_ir_b_path"]
     pub custom_ir_b_path: Arc<Mutex<Option<String>>>,
 
+    /// Persisted per-channel Amp + EQ & Cab memory bank across all 5 channels.
+    #[persist = "channel_bank"]
+    pub channel_bank: Arc<Mutex<ChannelBank>>,
+
     /// Editor window sizing/open state (not serialized as a DAW param).
     pub editor_state: Arc<EguiEditorState>,
 }
@@ -1108,6 +1113,7 @@ impl Default for ObsidianParams {
 
             custom_ir_path: Arc::new(Mutex::new(None)),
             custom_ir_b_path: Arc::new(Mutex::new(None)),
+            channel_bank: Arc::new(Mutex::new(ChannelBank::default())),
             editor_state: EguiEditorState::from_size(
                 nice_plug::editor::dpi::LogicalSize::new(880.0_f32, 586.0_f32),
                 1.0,

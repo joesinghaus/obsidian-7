@@ -103,7 +103,6 @@ export function renderState() {
   document.querySelectorAll('.ch-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.ch === p.channel);
   });
-  document.getElementById('btn-auto-eq').classList.toggle('on', !!p.auto_eq);
 
   // Amp controls
   const btnBoost = document.getElementById('btn-boost');
@@ -451,6 +450,11 @@ export function savePreset() {
   if (!name) return showToast('Enter a preset name first');
   send({ cmd: 'save_preset', name });
   inp.value = '';
+}
+
+export function resetDefaultTone() {
+  if (!confirm('Reset current tone to factory default? (FOH/IEM trims, setlist, and saved presets are preserved.)')) return;
+  send({ cmd: 'reset_default' });
 }
 
 export function exportPresetJson() {

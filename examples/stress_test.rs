@@ -128,10 +128,9 @@ fn main() {
         let mut sample_cursor = 0usize;
 
         for &ch in &channels {
-            if let Some(cab) = p.apply_channel_defaults(ch) {
-                let ir = synthesize_builtin_ir(cab, SR as f64);
-                dsp.set_ir_realtime(&ir);
-            }
+            let cab = p.apply_channel_defaults(ch);
+            let ir = synthesize_builtin_ir(cab, SR as f64);
+            dsp.set_ir_realtime(&ir);
             p.tone.delay_enabled = true;
             p.tone.reverb_enabled = true;
             p.tone.gate_thresh_db = -80.0;
@@ -150,9 +149,8 @@ fn main() {
                 if from == to {
                     continue;
                 }
-                if let Some(cab) = p.apply_channel_defaults(from) {
-                    dsp.set_ir_realtime(&synthesize_builtin_ir(cab, SR as f64));
-                }
+                let cab = p.apply_channel_defaults(from);
+                dsp.set_ir_realtime(&synthesize_builtin_ir(cab, SR as f64));
                 p.tone.delay_enabled = true;
                 p.tone.reverb_enabled = true;
                 p.tone.gate_thresh_db = -80.0;
@@ -162,9 +160,8 @@ fn main() {
                 total_nan += nf1;
 
                 // Switch channel (including its default cab!)
-                if let Some(cab) = p.apply_channel_defaults(to) {
-                    dsp.set_ir_realtime(&synthesize_builtin_ir(cab, SR as f64));
-                }
+                let cab = p.apply_channel_defaults(to);
+                dsp.set_ir_realtime(&synthesize_builtin_ir(cab, SR as f64));
                 p.tone.delay_enabled = true;
                 p.tone.reverb_enabled = true;
                 p.tone.gate_thresh_db = -80.0;
@@ -551,9 +548,8 @@ fn main() {
         for ch in ["acoustic", "clean", "crunch", "rhythm"] {
             let (shared, mut dsp, mut ir_rx, mut ir_rec) = new_test_rig();
             let mut p = RackParams::default();
-            if let Some(cab) = p.apply_channel_defaults(ch) {
-                dsp.set_ir_realtime(&synthesize_builtin_ir(cab, SR as f64));
-            }
+            let cab = p.apply_channel_defaults(ch);
+            dsp.set_ir_realtime(&synthesize_builtin_ir(cab, SR as f64));
             p.tone.delay_enabled = false;
             p.tone.reverb_enabled = false;
             let mut row = format!("  {ch:<9}");

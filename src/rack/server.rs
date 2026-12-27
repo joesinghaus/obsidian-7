@@ -71,7 +71,7 @@ const MANIFEST_JSON: &str = r##"{
 }"##;
 
 const SERVICE_WORKER_JS: &str = r#"
-const CACHE = 'obsidian7-pwa-v7';
+const CACHE = 'obsidian7-pwa-v9';
 const ASSETS = [
   '/',
   '/styles.css',
@@ -135,6 +135,7 @@ enum ClientCommand {
     SavePreset { name: String },
     LoadPreset { name: String },
     LoadFactoryPreset { id: String },
+    ResetDefault,
     DeletePreset { name: String },
     ResetPeakHold,
     // Song Mode, Setlist & Live Tap Tempo
@@ -143,12 +144,24 @@ enum ClientCommand {
     TapTempo,
     SetSongMode {
         enabled: Option<bool>,
-        midi_pc_mode: Option<String>,
     },
     CaptureScene {
         song_idx: usize,
         scene_idx: usize,
         name: Option<String>,
+    },
+    AddScene {
+        song_idx: usize,
+        name: Option<String>,
+    },
+    DeleteScene {
+        song_idx: usize,
+        scene_idx: usize,
+    },
+    MoveScene {
+        song_idx: usize,
+        from_idx: usize,
+        to_idx: usize,
     },
     AddSong {
         name: String,
@@ -164,7 +177,7 @@ enum ClientCommand {
         harm_key: i32,
         harm_scale: String,
         drop_semitones: i32,
-        scene_names: Option<[String; 4]>,
+        scene_names: Option<Vec<String>>,
     },
     MoveSong { from_idx: usize, to_idx: usize },
     DeleteSong { song_idx: usize },
@@ -403,6 +416,7 @@ async fn api_import_preset(
             let iem_thump = merged.iem_room_thump;
             let iem_mute = merged.iem_mute;
             let demo_loop = merged.demo_loop;
+            let mut preserved_bank = merged.channel_bank.clone();
 
             if let Ok(mut parsed) = serde_json::from_value::<RackParams>(incoming_val.clone()) {
                 // Only preserve rack routing if the imported JSON came from the VST (didn't specify FOH/IEM)
@@ -417,6 +431,11 @@ async fn api_import_preset(
                     parsed.demo_loop = demo_loop;
                 }
                 parsed.clamp_all();
+                if obj.and_then(|o| o.get("channel_bank")).is_none() {
+                    *preserved_bank.get_mut(&parsed.tone.channel) =
+                        parsed.tone.capture_channel_strip();
+                    parsed.channel_bank = preserved_bank;
+                }
                 merged = parsed;
             } else {
                 return (
@@ -1160,13 +1179,13 @@ fn apply_params_patch(
         shared.load_factory_preset(fid)?;
     }
     if let Some(ch) = src.get("channel_with_defaults").and_then(|v| v.as_str()) {
-        let cab_swap = shared
-            .params
-            .write()
-            .ok()
-            .and_then(|mut p| p.apply_channel_defaults(ch));
-        if let Some(cab) = cab_swap {
+        let cab_swap = shared.params.write().ok().map(|mut p| {
+            let cab = p.apply_channel_defaults(ch);
+            (cab, p.builtin_cab_b_enum())
+        });
+        if let Some((cab, cab_b)) = cab_swap {
             shared.load_builtin_cab(cab);
+            shared.load_builtin_cab_b(cab_b);
         }
     }
 
@@ -1251,16 +1270,7 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             }
         }
         ClientCommand::SelectChannel { channel } => {
-            let cab_swap = shared
-                .params
-                .write()
-                .ok()
-                .and_then(|mut p| p.apply_channel_defaults(&channel));
-            if let Some(cab) = cab_swap {
-                shared.load_builtin_cab(cab);
-            }
-            shared.save_last_state();
-            shared.broadcast_state();
+            shared.switch_channel(&channel);
         }
         ClientCommand::SelectCab { cab } => {
             let builtin = match cab.as_str() {
@@ -1316,6 +1326,10 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             Ok(label) => shared.broadcast_notice("ok", format!("Factory: {label}")),
             Err(e) => shared.broadcast_notice("err", e),
         },
+        ClientCommand::ResetDefault => {
+            shared.reset_to_default();
+            shared.broadcast_notice("ok", "Reset tone to factory default");
+        }
         ClientCommand::DeletePreset { name } => match shared.delete_user_preset(&name) {
             Ok(()) => shared.broadcast_notice("ok", format!("Deleted '{name}'")),
             Err(e) => shared.broadcast_notice("err", e),
@@ -1348,11 +1362,8 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
                 shared.broadcast_notice("ok", format!("Tap Tempo: {bpm:.1} BPM"));
             }
         }
-        ClientCommand::SetSongMode {
-            enabled,
-            midi_pc_mode,
-        } => {
-            shared.set_song_mode(enabled, midi_pc_mode);
+        ClientCommand::SetSongMode { enabled } => {
+            shared.set_song_mode(enabled);
         }
         ClientCommand::CaptureScene {
             song_idx,
@@ -1362,6 +1373,26 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             Ok(lbl) => shared.broadcast_notice("ok", format!("Saved tone to {lbl}")),
             Err(e) => shared.broadcast_notice("err", e),
         },
+        ClientCommand::AddScene { song_idx, name } => match shared.add_scene(song_idx, name) {
+            Ok(lbl) => shared.broadcast_notice("ok", lbl),
+            Err(e) => shared.broadcast_notice("err", e),
+        },
+        ClientCommand::DeleteScene {
+            song_idx,
+            scene_idx,
+        } => match shared.delete_scene(song_idx, scene_idx) {
+            Ok(lbl) => shared.broadcast_notice("ok", lbl),
+            Err(e) => shared.broadcast_notice("err", e),
+        },
+        ClientCommand::MoveScene {
+            song_idx,
+            from_idx,
+            to_idx,
+        } => {
+            if let Err(e) = shared.move_scene(song_idx, from_idx, to_idx) {
+                shared.broadcast_notice("err", e);
+            }
+        }
         ClientCommand::AddSong {
             name,
             bpm,
