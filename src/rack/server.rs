@@ -27,8 +27,8 @@ const MANIFEST_JSON: &str = r##"{
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#0f1116",
-  "theme_color": "#0f1116",
+  "background_color": "#08080b",
+  "theme_color": "#08080b",
   "icons": [
     {
       "src": "/icon.svg",
@@ -40,7 +40,7 @@ const MANIFEST_JSON: &str = r##"{
 }"##;
 
 const SERVICE_WORKER_JS: &str = r#"
-const CACHE = 'obsidian7-pwa-v1';
+const CACHE = 'obsidian7-pwa-v2';
 const ASSETS = ['/', '/manifest.json', '/icon.svg'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
@@ -55,10 +55,22 @@ self.addEventListener('fetch', e => {
 "#;
 
 const ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
-  <rect width="192" height="192" rx="38" fill="#0f1116"/>
-  <rect x="10" y="10" width="172" height="172" rx="30" fill="#171a22" stroke="#e63946" stroke-width="6"/>
-  <text x="96" y="114" text-anchor="middle" font-family="system-ui,sans-serif" font-size="76" font-weight="900" fill="#f1f5f9">O7</text>
-  <rect x="44" y="138" width="104" height="8" rx="4" fill="#e63946"/>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#17181f"/>
+      <stop offset="100%" stop-color="#070709"/>
+    </linearGradient>
+    <linearGradient id="blade" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ff3b4e"/>
+      <stop offset="100%" stop-color="#9e0e1e"/>
+    </linearGradient>
+  </defs>
+  <rect width="192" height="192" rx="28" fill="url(#bg)"/>
+  <polygon points="96,14 170,56 170,136 96,178 22,136 22,56" fill="#0d0e12" stroke="#2c2e38" stroke-width="5"/>
+  <polygon points="96,24 160,60 160,132 96,168 32,132 32,60" fill="none" stroke="url(#blade)" stroke-width="3.5"/>
+  <polygon points="96,36 106,52 96,62 86,52" fill="#ff3b4e"/>
+  <text x="96" y="122" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="68" font-weight="900" letter-spacing="2" fill="#f2f3f7">O7</text>
+  <rect x="52" y="138" width="88" height="5" fill="url(#blade)"/>
 </svg>"##;
 
 #[derive(Debug, Deserialize)]

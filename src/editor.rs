@@ -114,11 +114,11 @@ impl ObsidianEguiApp {
 
     fn channel_accent(&self) -> Color32 {
         match self.params.channel.value() {
-            ChannelParam::Acoustic => Color32::from_rgb(218, 178, 108), // Warm Spruce Gold
-            ChannelParam::Clean => Color32::from_rgb(78, 205, 196),
-            ChannelParam::Crunch => Color32::from_rgb(124, 201, 92),    // Vintage British Emerald
-            ChannelParam::Rhythm => Color32::from_rgb(230, 57, 70),
-            ChannelParam::Lead => Color32::from_rgb(244, 162, 97),
+            ChannelParam::Acoustic => Color32::from_rgb(216, 163, 84), // Burnished Spruce Bronze
+            ChannelParam::Clean => Color32::from_rgb(56, 201, 224),    // Cold Ice-Steel
+            ChannelParam::Crunch => Color32::from_rgb(142, 212, 76),   // Acid Overdrive
+            ChannelParam::Rhythm => Color32::from_rgb(232, 36, 54),    // Molten Blood-Crimson
+            ChannelParam::Lead => Color32::from_rgb(245, 147, 38),     // Volcanic Amber
         }
     }
 
@@ -355,17 +355,17 @@ impl NiceEguiApp for ObsidianEguiApp {
         _frame: &mut Frame,
     ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
         let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(16, 18, 23);
-        visuals.window_fill = Color32::from_rgb(16, 18, 23);
-        visuals.override_text_color = Some(Color32::from_rgb(228, 232, 240));
+        visuals.panel_fill = Color32::from_rgb(9, 9, 12);
+        visuals.window_fill = Color32::from_rgb(9, 9, 12);
+        visuals.override_text_color = Some(Color32::from_rgb(236, 238, 244));
         // Disable egui's default +1px button hover expansion so buttons never jump on hover
         visuals.widgets.noninteractive.expansion = 0.0;
         visuals.widgets.inactive.expansion = 0.0;
         visuals.widgets.hovered.expansion = 0.0;
         visuals.widgets.active.expansion = 0.0;
         visuals.widgets.open.expansion = 0.0;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(95, 108, 132));
-        visuals.widgets.active.bg_stroke = Stroke::new(1.0, Color32::from_rgb(130, 145, 175));
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(104, 108, 124));
+        visuals.widgets.active.bg_stroke = Stroke::new(1.0, Color32::from_rgb(152, 156, 174));
         egui_ctx.set_visuals(visuals);
 
         self.gui_ctx = Some(nice_gui_ctx);
@@ -458,9 +458,7 @@ impl NiceEguiApp for ObsidianEguiApp {
         }
 
         let bg_rect = ui.max_rect();
-        ui.painter().rect_filled(bg_rect, 0.0, Color32::from_rgb(15, 17, 22));
-        let top_bar = Rect::from_min_size(bg_rect.min, vec2(bg_rect.width(), 3.0));
-        ui.painter().rect_filled(top_bar, 0.0, accent);
+        paint_obsidian_chassis(ui.painter(), bg_rect, accent);
 
         ui.add_space(9.0);
 
@@ -469,37 +467,56 @@ impl NiceEguiApp for ObsidianEguiApp {
             .show(ui, |ui| {
                 // === ROW 1: HEADER + CHANNEL FOOTSWITCHES + METERS (848 px inner) ===
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    draw_obsidian_crest(ui, accent);
                     ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(
                             egui::RichText::new("OBSIDIAN-7")
-                                .font(FontId::proportional(23.0))
+                                .font(FontId::proportional(20.0))
                                 .strong()
-                                .color(Color32::from_rgb(240, 244, 250)),
+                                .color(Color32::from_rgb(245, 246, 250)),
                         );
                         ui.label(
-                            egui::RichText::new("7-STRING METAL AMP & RACK")
-                                .font(FontId::proportional(9.5))
-                                .color(Color32::from_rgb(132, 140, 158)),
+                            egui::RichText::new("7-STRING TUBE RACK")
+                                .font(FontId::proportional(8.5))
+                                .strong()
+                                .color(Color32::from_rgb(122, 126, 140)),
                         );
                     });
 
-                    ui.add_space(12.0);
-
+                    ui.add_space(3.0);
+                    draw_pilot_jewel(ui, accent);
                     let active_ch = self.params.channel.value();
+                    let ch_heat = match active_ch {
+                        ChannelParam::Lead => 1.0,
+                        ChannelParam::Rhythm => 0.95,
+                        ChannelParam::Crunch => 0.72,
+                        ChannelParam::Clean | ChannelParam::Acoustic => 0.42,
+                    };
+                    let tube_glow = (0.25 + self.params.gain.value() * 0.75 * ch_heat).clamp(0.25, 1.0);
+                    let tube_tint = match active_ch {
+                        ChannelParam::Rhythm | ChannelParam::Lead => Color32::from_rgb(255, 76, 26),
+                        _ => Color32::from_rgb(255, 152, 56),
+                    };
+                    draw_tube_bank(ui, tube_glow, tube_tint);
+
+                    ui.add_space(6.0);
+
                     for (ch, label, color) in [
                         (
                             ChannelParam::Acoustic,
                             "ACOUST",
-                            Color32::from_rgb(218, 178, 108),
+                            Color32::from_rgb(216, 163, 84),
                         ),
-                        (ChannelParam::Clean, "CLEAN", Color32::from_rgb(78, 205, 196)),
+                        (ChannelParam::Clean, "CLEAN", Color32::from_rgb(56, 201, 224)),
                         (
                             ChannelParam::Crunch,
                             "CRUNCH",
-                            Color32::from_rgb(124, 201, 92),
+                            Color32::from_rgb(142, 212, 76),
                         ),
-                        (ChannelParam::Rhythm, "RHYTHM", Color32::from_rgb(230, 57, 70)),
-                        (ChannelParam::Lead, "LEAD", Color32::from_rgb(244, 162, 97)),
+                        (ChannelParam::Rhythm, "RHYTHM", Color32::from_rgb(232, 36, 54)),
+                        (ChannelParam::Lead, "LEAD", Color32::from_rgb(245, 147, 38)),
                     ] {
                         if channel_switch(ui, label, active_ch == ch, color) {
                             self.set_param(&setter, &self.params.channel, ch);
@@ -509,28 +526,28 @@ impl NiceEguiApp for ObsidianEguiApp {
                         }
                     }
 
-                    ui.add_space(4.0);
+                    ui.add_space(3.0);
                     if pill_toggle(
                         ui,
                         "AUTO EQ",
                         self.link_channel_presets,
-                        Color32::from_rgb(138, 152, 185),
+                        Color32::from_rgb(148, 156, 178),
                     ) {
                         self.link_channel_presets = !self.link_channel_presets;
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let os_on = self.params.oversample_4x.value();
-                        if pill_toggle(ui, "4x OS", os_on, Color32::from_rgb(120, 175, 255)) {
+                        if pill_toggle(ui, "4x OS", os_on, Color32::from_rgb(76, 201, 240)) {
                             self.set_param(&setter, &self.params.oversample_4x, !os_on);
                         }
 
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
                         let in_pk = self.telemetry.input_peak.load(Ordering::Relaxed);
                         let in_hold = self.telemetry.input_peak_hold.load(Ordering::Relaxed);
                         let out_pk = self.telemetry.output_peak.load(Ordering::Relaxed);
                         draw_level_meter(ui, "OUT", out_pk, accent);
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
                         if draw_input_cal_meter(ui, in_pk, in_hold) {
                             self.telemetry.input_peak_hold.store(0.0, Ordering::Relaxed);
                         }
@@ -903,9 +920,9 @@ impl ObsidianEguiApp {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 egui::Frame::NONE
-                    .fill(Color32::from_rgb(13, 16, 23))
+                    .fill(Color32::from_rgb(10, 10, 13))
                     .stroke(Stroke::new(2.0, status_col))
-                    .corner_radius(CornerRadius::same(10))
+                    .corner_radius(CornerRadius::same(4))
                     .inner_margin(egui::Margin::symmetric(22, 16))
                     .show(ui, |ui| {
                         ui.set_min_width(420.0);
@@ -1778,7 +1795,191 @@ impl ObsidianEguiApp {
     }
 }
 
-/// Framed gunmetal section panel.
+/// Paint the volcanic obsidian chassis, brushed dark-steel striations,
+/// perforated amp-grille header strip, top laser accent, and outer corner hex bolts.
+fn paint_obsidian_chassis(painter: &egui::Painter, bg: Rect, accent: Color32) {
+    // Deep volcanic obsidian base
+    painter.rect_filled(bg, 0.0, Color32::from_rgb(8, 8, 11));
+
+    // Subtle horizontal brushed-metal micro-grain across the chassis
+    let grain = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 4));
+    let mut y = bg.top() + 58.0;
+    while y < bg.bottom() {
+        painter.line_segment([pos2(bg.left(), y), pos2(bg.right(), y)], grain);
+        y += 4.0;
+    }
+
+    // Header amp-grille faceplate band
+    let header_rect = Rect::from_min_max(pos2(bg.left(), bg.top() + 3.0), pos2(bg.right(), bg.top() + 54.0));
+    painter.rect_filled(header_rect, 0.0, Color32::from_rgb(14, 15, 19));
+
+    // Perforated diamond steel mesh across header
+    let mesh_col = Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 7));
+    let step = 8.0;
+    let h = header_rect.height();
+    let mut x = header_rect.left() - h;
+    while x < header_rect.right() + h {
+        let p0 = pos2(x.clamp(header_rect.left(), header_rect.right()), header_rect.top());
+        let p1 = pos2((x + h).clamp(header_rect.left(), header_rect.right()), header_rect.bottom());
+        painter.line_segment([p0, p1], mesh_col);
+        let q0 = pos2((x + h).clamp(header_rect.left(), header_rect.right()), header_rect.top());
+        let q1 = pos2(x.clamp(header_rect.left(), header_rect.right()), header_rect.bottom());
+        painter.line_segment([q0, q1], mesh_col);
+        x += step;
+    }
+
+    // Metallic bevel divider below header
+    painter.line_segment(
+        [pos2(bg.left(), header_rect.bottom()), pos2(bg.right(), header_rect.bottom())],
+        Stroke::new(1.0, Color32::from_rgb(54, 57, 70)),
+    );
+    painter.line_segment(
+        [
+            pos2(bg.left(), header_rect.bottom() + 1.0),
+            pos2(bg.right(), header_rect.bottom() + 1.0),
+        ],
+        Stroke::new(1.0, Color32::from_rgb(4, 4, 6)),
+    );
+
+    // Glowing channel top accent bar + soft downward bleed
+    let top_bar = Rect::from_min_size(bg.min, vec2(bg.width(), 3.0));
+    painter.rect_filled(top_bar, 0.0, accent);
+    let glow_bar = Rect::from_min_size(pos2(bg.left(), bg.top() + 3.0), vec2(bg.width(), 4.0));
+    painter.rect_filled(
+        glow_bar,
+        0.0,
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 34),
+    );
+
+    // 4 machined rack-mount corner hex bolts
+    let inset = 8.0;
+    for pt in [
+        pos2(bg.left() + inset, bg.top() + 11.0),
+        pos2(bg.right() - inset, bg.top() + 11.0),
+        pos2(bg.left() + inset, bg.bottom() - inset),
+        pos2(bg.right() - inset, bg.bottom() - inset),
+    ] {
+        draw_hex_bolt(painter, pt, 3.2);
+    }
+}
+
+/// Tiny machined steel hex chassis bolt.
+fn draw_hex_bolt(painter: &egui::Painter, center: Pos2, radius: f32) {
+    painter.circle_filled(center, radius, Color32::from_rgb(38, 40, 48));
+    painter.circle_stroke(center, radius, Stroke::new(0.8, Color32::from_rgb(76, 80, 94)));
+    painter.circle_filled(center, radius * 0.48, Color32::from_rgb(14, 15, 19));
+}
+
+/// Angular hexagonal Obsidian-7 forged crest.
+fn draw_obsidian_crest(ui: &mut Ui, accent: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+    let p = ui.painter();
+    let c = rect.center();
+    let hex = |r: f32| -> Vec<Pos2> {
+        (0..6)
+            .map(|i| {
+                let a = (i as f32) * (PI / 3.0) - PI * 0.5;
+                pos2(c.x + r * a.cos(), c.y + r * a.sin())
+            })
+            .collect()
+    };
+    p.add(egui::Shape::convex_polygon(
+        hex(12.2),
+        Color32::from_rgb(10, 11, 14),
+        Stroke::new(1.3, Color32::from_rgb(70, 74, 88)),
+    ));
+    p.add(egui::Shape::convex_polygon(
+        hex(9.0),
+        Color32::TRANSPARENT,
+        Stroke::new(1.1, accent),
+    ));
+    // Faceted inner obsidian shard diamond
+    let shard = vec![
+        pos2(c.x, c.y - 6.0),
+        pos2(c.x + 4.2, c.y),
+        pos2(c.x, c.y + 6.0),
+        pos2(c.x - 4.2, c.y),
+    ];
+    p.add(egui::Shape::convex_polygon(shard, accent, Stroke::NONE));
+}
+
+/// Faceted glass amplifier pilot jewel lamp illuminated in the active channel color.
+fn draw_pilot_jewel(ui: &mut Ui, accent: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+    let p = ui.painter();
+    let c = rect.center();
+    // Soft bloom halo
+    p.circle_filled(
+        c,
+        7.0,
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 44),
+    );
+    // Steel bezel ring
+    p.circle_filled(c, 5.4, Color32::from_rgb(38, 40, 48));
+    // Faceted jewel body
+    p.circle_filled(c, 4.2, accent);
+    // Crisp specular glass glint
+    p.circle_filled(
+        pos2(c.x - 1.3, c.y - 1.3),
+        1.5,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 210),
+    );
+}
+
+/// Compact 4-tube EL34/6L6 glowing filament window whose ember intensity scales with gain.
+fn draw_tube_bank(ui: &mut Ui, glow: f32, tint: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(44.0, 22.0), Sense::hover());
+    let p = ui.painter();
+    p.rect(
+        rect,
+        CornerRadius::same(2),
+        Color32::from_rgb(5, 5, 7),
+        Stroke::new(1.0, Color32::from_rgb(42, 44, 54)),
+        StrokeKind::Inside,
+    );
+    let glow_a = (glow * 215.0).clamp(40.0, 235.0) as u8;
+    let halo_a = (glow * 70.0).clamp(15.0, 90.0) as u8;
+    for i in 0..4 {
+        let tx = rect.left() + 4.0 + i as f32 * 9.5;
+        let t_rect = Rect::from_min_size(pos2(tx, rect.top() + 3.0), vec2(7.0, 16.0));
+        // Glass envelope
+        p.rect(
+            t_rect,
+            CornerRadius::same(2),
+            Color32::from_rgb(18, 19, 24),
+            Stroke::new(0.8, Color32::from_rgb(46, 48, 60)),
+            StrokeKind::Inside,
+        );
+        // Outer warm tube halo
+        p.circle_filled(
+            pos2(t_rect.center().x, t_rect.center().y + 1.5),
+            4.5,
+            Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), halo_a),
+        );
+        // Glowing heater filament core
+        let fil = Rect::from_center_size(
+            pos2(t_rect.center().x, t_rect.center().y + 1.0),
+            vec2(3.2, 8.5),
+        );
+        p.rect_filled(
+            fil,
+            1.0,
+            Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), glow_a),
+        );
+        p.line_segment(
+            [
+                pos2(t_rect.center().x, fil.top() + 1.5),
+                pos2(t_rect.center().x, fil.bottom() - 1.5),
+            ],
+            Stroke::new(
+                1.1,
+                Color32::from_rgba_unmultiplied(255, 240, 200, (glow * 200.0) as u8),
+            ),
+        );
+    }
+}
+
+/// Framed brushed dark-gunmetal hardware section panel with top specular bevel & corner bolts.
 fn section_panel(
     ui: &mut Ui,
     title: &str,
@@ -1787,32 +1988,50 @@ fn section_panel(
     accent: Color32,
     add_contents: impl FnOnce(&mut Ui),
 ) {
-    egui::Frame::NONE
-        .fill(Color32::from_rgb(23, 26, 33))
-        .stroke(Stroke::new(1.0, Color32::from_rgb(44, 50, 62)))
-        .corner_radius(CornerRadius::same(6))
+    let resp = egui::Frame::NONE
+        .fill(Color32::from_rgb(18, 19, 24))
+        .stroke(Stroke::new(1.0, Color32::from_rgb(44, 46, 56)))
+        .corner_radius(CornerRadius::same(3))
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_min_size(vec2(width - 24.0, height - 20.0));
             ui.set_max_size(vec2(width - 24.0, height - 20.0));
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
-                    let (dot_rect, _) = ui.allocate_exact_size(vec2(5.0, 11.0), Sense::hover());
-                    ui.painter().rect_filled(dot_rect, 1.5, accent);
+                    let (dot_rect, _) = ui.allocate_exact_size(vec2(4.0, 11.0), Sense::hover());
+                    ui.painter().rect_filled(
+                        dot_rect.expand(1.2),
+                        1.5,
+                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 42),
+                    );
+                    ui.painter().rect_filled(dot_rect, 1.0, accent);
                     ui.label(
                         egui::RichText::new(title)
-                            .font(FontId::proportional(10.0))
+                            .font(FontId::proportional(9.8))
                             .strong()
-                            .color(Color32::from_rgb(172, 180, 198)),
+                            .color(Color32::from_rgb(198, 202, 214)),
                     );
                 });
                 ui.add_space(6.0);
                 add_contents(ui);
             });
         });
+
+    let r = resp.response.rect;
+    let p = ui.painter();
+    // Metallic top bevel highlight + etched header rule
+    p.line_segment(
+        [pos2(r.left() + 2.0, r.top() + 1.0), pos2(r.right() - 2.0, r.top() + 1.0)],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+    );
+    p.line_segment(
+        [pos2(r.left() + 10.0, r.top() + 26.0), pos2(r.right() - 10.0, r.top() + 26.0)],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 12)),
+    );
+    draw_hex_bolt(p, pos2(r.right() - 7.0, r.top() + 7.0), 2.1);
 }
 
-/// Compact FX rack module with an illuminated ON/OFF pill right in its header bar.
+/// Compact FX rack module with an illuminated ON/OFF switch right in its header bar.
 fn fx_panel_with_toggle(
     ui: &mut Ui,
     title: &str,
@@ -1824,35 +2043,42 @@ fn fx_panel_with_toggle(
 ) -> bool {
     let mut toggled = false;
     let border_col = if active {
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 110)
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 140)
     } else {
-        Color32::from_rgb(44, 50, 62)
+        Color32::from_rgb(44, 46, 56)
     };
-    egui::Frame::NONE
-        .fill(Color32::from_rgb(23, 26, 33))
+    let resp = egui::Frame::NONE
+        .fill(Color32::from_rgb(18, 19, 24))
         .stroke(Stroke::new(1.0, border_col))
-        .corner_radius(CornerRadius::same(6))
+        .corner_radius(CornerRadius::same(3))
         .inner_margin(egui::Margin::symmetric(10, 9))
         .show(ui, |ui| {
             ui.set_min_size(vec2(width - 20.0, height - 18.0));
             ui.set_max_size(vec2(width - 20.0, height - 18.0));
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
-                    let (dot_rect, _) = ui.allocate_exact_size(vec2(5.0, 11.0), Sense::hover());
+                    let (dot_rect, _) = ui.allocate_exact_size(vec2(4.0, 11.0), Sense::hover());
+                    if active {
+                        ui.painter().rect_filled(
+                            dot_rect.expand(1.2),
+                            1.5,
+                            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 50),
+                        );
+                    }
                     ui.painter().rect_filled(
                         dot_rect,
-                        1.5,
+                        1.0,
                         if active {
                             accent
                         } else {
-                            Color32::from_rgb(70, 76, 90)
+                            Color32::from_rgb(64, 67, 78)
                         },
                     );
                     ui.label(
                         egui::RichText::new(title)
                             .font(FontId::proportional(9.5))
                             .strong()
-                            .color(Color32::from_rgb(172, 180, 198)),
+                            .color(Color32::from_rgb(196, 200, 212)),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if mini_pill(ui, if active { "ON" } else { "OFF" }, active, accent) {
@@ -1864,10 +2090,22 @@ fn fx_panel_with_toggle(
                 add_contents(ui);
             });
         });
+    let r = resp.response.rect;
+    ui.painter().line_segment(
+        [pos2(r.left() + 2.0, r.top() + 1.0), pos2(r.right() - 2.0, r.top() + 1.0)],
+        Stroke::new(
+            1.0,
+            if active {
+                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 90)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+            },
+        ),
+    );
     toggled
 }
 
-/// Rack tab selector button with live activity LED.
+/// Industrial metal rack tab selector button with glowing top bar & live activity LED.
 fn rack_tab_button(
     ui: &mut Ui,
     label: &str,
@@ -1879,40 +2117,54 @@ fn rack_tab_button(
     let desired = vec2(width, 26.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
     let bg = if selected {
-        Color32::from_rgb(31, 36, 46)
+        Color32::from_rgb(26, 28, 35)
     } else if response.hovered() {
-        Color32::from_rgb(24, 28, 36)
+        Color32::from_rgb(21, 22, 28)
     } else {
-        Color32::from_rgb(18, 21, 27)
+        Color32::from_rgb(14, 15, 19)
     };
     let border = if selected {
-        Stroke::new(1.3, accent)
+        Stroke::new(1.2, accent)
     } else {
-        Stroke::new(1.0, Color32::from_rgb(44, 50, 62))
+        Stroke::new(1.0, Color32::from_rgb(44, 46, 56))
     };
-    ui.painter()
-        .rect(rect, CornerRadius::same(4), bg, border, StrokeKind::Inside);
+    let p = ui.painter();
+    p.rect(rect, CornerRadius::same(3), bg, border, StrokeKind::Inside);
 
-    if has_active {
-        ui.painter()
-            .circle_filled(pos2(rect.left() + 12.0, rect.center().y), 3.0, accent);
+    if selected {
+        p.rect_filled(
+            Rect::from_min_size(rect.min, vec2(rect.width(), 2.5)),
+            0.0,
+            accent,
+        );
     }
 
-    ui.painter().text(
-        pos2(rect.center().x + 4.0, rect.center().y),
+    if has_active {
+        let led = pos2(rect.left() + 12.0, rect.center().y);
+        p.circle_filled(
+            led,
+            5.0,
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 52),
+        );
+        p.circle_filled(led, 2.8, accent);
+    }
+
+    p.text(
+        pos2(rect.center().x + 4.0, rect.center().y + 0.5),
         egui::Align2::CENTER_CENTER,
         label,
-        FontId::proportional(10.0),
+        FontId::proportional(9.8),
         if selected {
             Color32::WHITE
         } else {
-            Color32::from_rgb(148, 156, 174)
+            Color32::from_rgb(146, 150, 164)
         },
     );
     response.clicked()
 }
 
-/// Authentic Mesa Boogie Mark V vertical graphic EQ fader (`-12 dB .. +12 dB`).
+/// Authentic Mesa Boogie Mark V vertical graphic EQ fader (`-12 dB .. +12 dB`)
+/// with engraved faceplate calibration ticks and 3D beveled Mesa fader cap.
 fn draw_geq_fader(
     ui: &mut Ui,
     param: &FloatParam,
@@ -1923,7 +2175,7 @@ fn draw_geq_fader(
     ui.vertical(|ui| {
         ui.set_width(50.0);
         let track_h = 152.0;
-        let track_w = 24.0;
+        let track_w = 28.0;
 
         ui.vertical_centered(|ui| {
             let (rect, response) =
@@ -1956,48 +2208,70 @@ fn draw_geq_fader(
             let bot = rect.bottom() - 8.0;
             let mid_y = 0.5 * (top + bot);
 
-            // Recessed fader slot
-            let slot = Rect::from_min_max(pos2(cx - 3.0, top), pos2(cx + 3.0, bot));
-            painter.rect_filled(slot, 2.0, Color32::from_rgb(10, 12, 16));
+            // Recessed dark faceplate channel housing
+            painter.rect(
+                rect,
+                CornerRadius::same(2),
+                Color32::from_rgb(9, 10, 13),
+                Stroke::new(1.0, Color32::from_rgb(34, 36, 44)),
+                StrokeKind::Inside,
+            );
 
-            // Center 0 dB tick marks
-            painter.line_segment(
-                [pos2(cx - 10.0, mid_y), pos2(cx - 4.0, mid_y)],
-                Stroke::new(1.0, Color32::from_rgb(78, 86, 102)),
-            );
-            painter.line_segment(
-                [pos2(cx + 4.0, mid_y), pos2(cx + 10.0, mid_y)],
-                Stroke::new(1.0, Color32::from_rgb(78, 86, 102)),
-            );
+            // Engraved scale calibration ticks (+12, +6, 0, -6, -12)
+            for (frac, major) in [(0.0, false), (0.25, false), (0.5, true), (0.75, false), (1.0, false)] {
+                let ty = top + frac * (bot - top);
+                let col = if major {
+                    Color32::from_rgb(104, 108, 124)
+                } else {
+                    Color32::from_rgb(56, 58, 70)
+                };
+                let span = if major { 11.5 } else { 9.0 };
+                painter.line_segment([pos2(cx - span, ty), pos2(cx - 4.5, ty)], Stroke::new(1.0, col));
+                painter.line_segment([pos2(cx + 4.5, ty), pos2(cx + span, ty)], Stroke::new(1.0, col));
+            }
+
+            // Deep fader slot
+            let slot = Rect::from_min_max(pos2(cx - 3.0, top), pos2(cx + 3.0, bot));
+            painter.rect_filled(slot, 1.5, Color32::from_rgb(3, 3, 5));
 
             let norm = param.modulated_normalized_value();
             let thumb_y = bot - norm * (bot - top);
 
-            // Glowing fill from 0 dB center to fader position
+            // Glowing amber-gold fill from 0 dB center to fader position
             let fill_min = thumb_y.min(mid_y);
             let fill_max = thumb_y.max(mid_y);
             if (fill_max - fill_min) > 1.0 {
-                let fill = Rect::from_min_max(pos2(cx - 2.5, fill_min), pos2(cx + 2.5, fill_max));
-                painter.rect_filled(fill, 1.5, accent);
+                let halo = Rect::from_min_max(pos2(cx - 4.0, fill_min), pos2(cx + 4.0, fill_max));
+                painter.rect_filled(
+                    halo,
+                    2.0,
+                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 44),
+                );
+                let fill = Rect::from_min_max(pos2(cx - 2.2, fill_min), pos2(cx + 2.2, fill_max));
+                painter.rect_filled(fill, 1.0, accent);
             }
 
-            // Machined Mesa fader cap
-            let cap = Rect::from_center_size(pos2(cx, thumb_y), vec2(20.0, 12.0));
+            // Machined 3D beveled Mesa fader cap
+            let cap = Rect::from_center_size(pos2(cx, thumb_y), vec2(22.0, 13.0));
             let cap_col = if response.dragged() || response.hovered() {
-                Color32::from_rgb(64, 70, 84)
+                Color32::from_rgb(62, 65, 78)
             } else {
-                Color32::from_rgb(44, 49, 60)
+                Color32::from_rgb(40, 42, 52)
             };
             painter.rect(
                 cap,
                 CornerRadius::same(2),
                 cap_col,
-                Stroke::new(1.0, Color32::from_rgb(95, 104, 122)),
+                Stroke::new(1.0, Color32::from_rgb(108, 112, 128)),
                 StrokeKind::Inside,
             );
             painter.line_segment(
+                [pos2(cap.left() + 2.0, cap.top() + 1.5), pos2(cap.right() - 2.0, cap.top() + 1.5)],
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 45)),
+            );
+            painter.line_segment(
                 [pos2(cap.left() + 3.0, thumb_y), pos2(cap.right() - 3.0, thumb_y)],
-                Stroke::new(1.8, Color32::from_rgb(245, 248, 255)),
+                Stroke::new(2.0, Color32::from_rgb(248, 250, 255)),
             );
 
             ui.add_space(4.0);
@@ -2005,66 +2279,85 @@ fn draw_geq_fader(
                 egui::RichText::new(label)
                     .font(FontId::proportional(9.5))
                     .strong()
-                    .color(Color32::from_rgb(176, 184, 202)),
+                    .color(Color32::from_rgb(206, 210, 222)),
             );
             ui.label(
                 egui::RichText::new(param.to_string())
                     .font(FontId::proportional(9.0))
-                    .color(Color32::from_rgb(122, 130, 146)),
+                    .color(accent),
             );
         });
     });
 }
 
-/// Glowing channel selector footswitch.
+/// Industrial metal channel selector footswitch blade with illuminated top LED bar.
 fn channel_switch(ui: &mut Ui, label: &str, active: bool, color: Color32) -> bool {
-    let desired = vec2(65.0, 28.0);
+    let desired = vec2(61.0, 28.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
     let bg = if active {
-        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 38)
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 36)
     } else if response.hovered() {
-        Color32::from_rgb(34, 39, 48)
+        Color32::from_rgb(30, 32, 40)
     } else {
-        Color32::from_rgb(24, 27, 34)
+        Color32::from_rgb(18, 19, 25)
     };
     let border = if active {
-        Stroke::new(1.5, color)
+        Stroke::new(1.3, color)
     } else {
-        Stroke::new(1.0, Color32::from_rgb(52, 58, 70))
+        Stroke::new(1.0, Color32::from_rgb(48, 50, 62))
     };
 
-    ui.painter()
-        .rect(rect, CornerRadius::same(4), bg, border, StrokeKind::Inside);
+    let p = ui.painter();
+    p.rect(rect, CornerRadius::same(3), bg, border, StrokeKind::Inside);
 
-    let led_center = pos2(rect.left() + 12.0, rect.center().y);
-    ui.painter().circle_filled(
-        led_center,
-        3.2,
+    // Top illuminated amp-channel LED bar
+    let bar = Rect::from_min_size(pos2(rect.left() + 1.0, rect.top() + 1.0), vec2(rect.width() - 2.0, 3.0));
+    p.rect_filled(
+        bar,
+        0.0,
         if active {
             color
         } else {
-            Color32::from_rgb(55, 60, 72)
+            Color32::from_rgb(38, 40, 50)
         },
     );
 
-    ui.painter().text(
-        pos2(rect.center().x + 6.0, rect.center().y),
+    let led_center = pos2(rect.left() + 10.0, rect.center().y + 1.5);
+    if active {
+        p.circle_filled(
+            led_center,
+            5.0,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 64),
+        );
+    }
+    p.circle_filled(
+        led_center,
+        2.6,
+        if active {
+            color
+        } else {
+            Color32::from_rgb(52, 55, 66)
+        },
+    );
+
+    p.text(
+        pos2(rect.center().x + 5.0, rect.center().y + 1.5),
         egui::Align2::CENTER_CENTER,
         label,
-        FontId::proportional(11.0),
+        FontId::proportional(10.0),
         if active {
             Color32::WHITE
         } else {
-            Color32::from_rgb(160, 168, 184)
+            Color32::from_rgb(154, 158, 172)
         },
     );
 
     response.clicked()
 }
 
-/// Compact pill toggle button (custom-painted so hover never shifts or expands layout).
+/// Beveled stamped-steel toggle switch (custom-painted so hover never shifts layout).
 fn pill_toggle(ui: &mut Ui, label: &str, active: bool, color: Color32) -> bool {
-    let font = FontId::proportional(10.0);
+    let font = FontId::proportional(9.8);
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, Color32::WHITE);
     let desired = vec2((galley.size().x + 14.0).max(40.0), 21.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
@@ -2081,41 +2374,49 @@ fn pill_toggle(ui: &mut Ui, label: &str, active: bool, color: Color32) -> bool {
             color
         }
     } else if hovered {
-        Color32::from_rgb(44, 50, 64)
+        Color32::from_rgb(38, 40, 50)
     } else {
-        Color32::from_rgb(32, 36, 46)
+        Color32::from_rgb(24, 26, 33)
     };
     let border_col = if active {
         color
     } else if hovered {
-        Color32::from_rgb(92, 102, 124)
+        Color32::from_rgb(94, 98, 114)
     } else {
-        Color32::from_rgb(54, 60, 74)
+        Color32::from_rgb(52, 55, 66)
     };
     let text_col = if active {
-        Color32::from_rgb(15, 18, 22)
+        Color32::from_rgb(10, 10, 14)
     } else {
-        Color32::from_rgb(185, 192, 208)
+        Color32::from_rgb(186, 190, 204)
     };
 
-    ui.painter().rect(
+    let p = ui.painter();
+    p.rect(
         rect,
-        CornerRadius::same(4),
+        CornerRadius::same(3),
         bg,
         Stroke::new(1.0, border_col),
         StrokeKind::Inside,
     );
-    ui.painter().text(
+    p.line_segment(
+        [pos2(rect.left() + 2.0, rect.top() + 1.0), pos2(rect.right() - 2.0, rect.top() + 1.0)],
+        Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(255, 255, 255, if active { 64 } else { 20 }),
+        ),
+    );
+    p.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         label,
-        FontId::proportional(10.0),
+        FontId::proportional(9.8),
         text_col,
     );
     response.clicked()
 }
 
-/// Ultra-compact mini selector pill (custom-painted with zero hover expansion/jump).
+/// Ultra-compact machined selector switch (custom-painted with zero hover expansion/jump).
 fn mini_pill(ui: &mut Ui, label: &str, active: bool, color: Color32) -> bool {
     let font = FontId::proportional(9.2);
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, Color32::WHITE);
@@ -2134,31 +2435,32 @@ fn mini_pill(ui: &mut Ui, label: &str, active: bool, color: Color32) -> bool {
             color
         }
     } else if hovered {
-        Color32::from_rgb(40, 46, 58)
+        Color32::from_rgb(36, 38, 48)
     } else {
-        Color32::from_rgb(28, 32, 41)
+        Color32::from_rgb(22, 23, 30)
     };
     let border_col = if active {
         color
     } else if hovered {
-        Color32::from_rgb(88, 98, 120)
+        Color32::from_rgb(88, 92, 108)
     } else {
-        Color32::from_rgb(50, 56, 70)
+        Color32::from_rgb(48, 50, 62)
     };
     let text_col = if active {
-        Color32::from_rgb(15, 18, 22)
+        Color32::from_rgb(10, 10, 14)
     } else {
-        Color32::from_rgb(175, 184, 200)
+        Color32::from_rgb(176, 180, 194)
     };
 
-    ui.painter().rect(
+    let p = ui.painter();
+    p.rect(
         rect,
-        CornerRadius::same(3),
+        CornerRadius::same(2),
         bg,
         Stroke::new(1.0, border_col),
         StrokeKind::Inside,
     );
-    ui.painter().text(
+    p.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         label,
@@ -2175,25 +2477,25 @@ fn input_cal_status(hold_linear: f32) -> (String, &'static str, Color32) {
         return (
             "PK  -- dB".to_string(),
             "AIM -12..-6",
-            Color32::from_rgb(124, 132, 148),
+            Color32::from_rgb(124, 128, 142),
         );
     }
     let db = 20.0 * hold_linear.max(1e-5).log10();
     let db_str = format!("PK {db:+.1} dB");
     if db >= -1.0 {
-        (db_str, "CLIP! -GAIN", Color32::from_rgb(255, 72, 72))
+        (db_str, "CLIP! -GAIN", Color32::from_rgb(255, 56, 64))
     } else if db > -6.0 {
-        (db_str, "HOT  (-TRIM)", Color32::from_rgb(251, 146, 60))
+        (db_str, "HOT  (-TRIM)", Color32::from_rgb(245, 147, 38))
     } else if db >= -12.0 {
-        (db_str, "SWEET SPOT", Color32::from_rgb(76, 220, 130))
+        (db_str, "SWEET SPOT", Color32::from_rgb(60, 212, 126))
     } else if db >= -18.0 {
-        (db_str, "SOFT (+GAIN)", Color32::from_rgb(251, 191, 36))
+        (db_str, "SOFT (+GAIN)", Color32::from_rgb(242, 182, 61))
     } else {
-        (db_str, "LOW  (+GAIN)", Color32::from_rgb(96, 165, 250))
+        (db_str, "LOW  (+GAIN)", Color32::from_rgb(76, 201, 240))
     }
 }
 
-/// Calibrated input level meter with highlighted `-12..-6 dBFS` sweet-spot zone & peak-hold tick.
+/// Calibrated input LED bargraph meter with `-12..-6 dBFS` sweet-spot zone & peak-hold tick.
 /// Returns `true` if clicked to reset peak-hold.
 fn draw_input_cal_meter(ui: &mut Ui, peak_linear: f32, hold_linear: f32) -> bool {
     let db = 20.0 * peak_linear.max(1e-5).log10();
@@ -2203,7 +2505,7 @@ fn draw_input_cal_meter(ui: &mut Ui, peak_linear: f32, hold_linear: f32) -> bool
     let (_, _, zone_col) = input_cal_status(hold_linear.max(peak_linear));
 
     let mut reset_clicked = false;
-    ui.allocate_ui_with_layout(vec2(78.0, 26.0), Layout::top_down(Align::LEFT), |ui| {
+    ui.allocate_ui_with_layout(vec2(76.0, 26.0), Layout::top_down(Align::LEFT), |ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         let lbl = if hold_linear >= 0.0056 {
             format!("IN {hold_db:.0}dB")
@@ -2212,43 +2514,62 @@ fn draw_input_cal_meter(ui: &mut Ui, peak_linear: f32, hold_linear: f32) -> bool
         };
         ui.label(
             egui::RichText::new(lbl)
-                .font(FontId::proportional(9.2))
+                .font(FontId::proportional(9.0))
                 .strong()
                 .color(if hold_linear >= 0.0056 {
                     zone_col
                 } else {
-                    Color32::from_rgb(148, 156, 174)
+                    Color32::from_rgb(144, 148, 162)
                 }),
         );
-        let (rect, resp) = ui.allocate_exact_size(vec2(76.0, 8.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(vec2(74.0, 8.0), Sense::click());
         if resp
             .on_hover_text("Input DI Meter — green zone is -12 to -6 dBFS. Click to reset peak hold.")
             .clicked()
         {
             reset_clicked = true;
         }
-        ui.painter()
-            .rect_filled(rect, 2.0, Color32::from_rgb(11, 13, 17));
+        let p = ui.painter();
+        p.rect(
+            rect,
+            CornerRadius::same(2),
+            Color32::from_rgb(6, 6, 9),
+            Stroke::new(1.0, Color32::from_rgb(40, 42, 52)),
+            StrokeKind::Inside,
+        );
 
         // Subtle green target window (-12 dB = 75%, -6 dB = 87.5% on -48..0 scale)
         let z0 = rect.left() + rect.width() * 0.75;
         let z1 = rect.left() + rect.width() * 0.875;
-        let zone_rect = Rect::from_min_max(pos2(z0, rect.top()), pos2(z1, rect.bottom()));
-        ui.painter().rect_filled(
+        let zone_rect = Rect::from_min_max(pos2(z0, rect.top() + 1.0), pos2(z1, rect.bottom() - 1.0));
+        p.rect_filled(
             zone_rect,
             0.0,
-            Color32::from_rgba_unmultiplied(76, 220, 130, 48),
+            Color32::from_rgba_unmultiplied(60, 212, 126, 48),
         );
 
         if norm > 0.01 {
-            let fill = Rect::from_min_size(rect.min, vec2(rect.width() * norm, rect.height()));
-            ui.painter().rect_filled(fill, 2.0, zone_col);
+            let fill = Rect::from_min_size(
+                pos2(rect.left() + 1.0, rect.top() + 1.0),
+                vec2((rect.width() - 2.0) * norm, rect.height() - 2.0),
+            );
+            p.rect_filled(fill, 1.0, zone_col);
+        }
+
+        // LED segment dividers
+        let mut sx = rect.left() + 6.0;
+        while sx < rect.right() - 2.0 {
+            p.line_segment(
+                [pos2(sx, rect.top() + 1.0), pos2(sx, rect.bottom() - 1.0)],
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(6, 6, 9, 175)),
+            );
+            sx += 6.0;
         }
 
         // Peak-hold tick needle
         if hold_linear >= 0.0056 {
             let hx = rect.left() + rect.width() * hold_norm;
-            ui.painter().line_segment(
+            p.line_segment(
                 [pos2(hx, rect.top()), pos2(hx, rect.bottom())],
                 Stroke::new(1.8, Color32::WHITE),
             );
@@ -2256,7 +2577,7 @@ fn draw_input_cal_meter(ui: &mut Ui, peak_linear: f32, hold_linear: f32) -> bool
 
         // Top/bottom bracket ticks marking -12 dB and -6 dB
         for x in [z0, z1] {
-            ui.painter().line_segment(
+            p.line_segment(
                 [pos2(x, rect.top()), pos2(x, rect.bottom())],
                 Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 240, 165, 130)),
             );
@@ -2265,35 +2586,52 @@ fn draw_input_cal_meter(ui: &mut Ui, peak_linear: f32, hold_linear: f32) -> bool
     reset_clicked
 }
 
-/// Compact peak level meter bar.
+/// Compact segmented LED peak level meter bar.
 fn draw_level_meter(ui: &mut Ui, label: &str, peak_linear: f32, color: Color32) {
     let db = 20.0 * peak_linear.max(1e-5).log10();
     let norm = ((db + 48.0) / 48.0).clamp(0.0, 1.0);
     let meter_col = if db > -0.5 {
-        Color32::from_rgb(255, 70, 70)
+        Color32::from_rgb(255, 56, 64)
     } else {
         color
     };
 
-    ui.allocate_ui_with_layout(vec2(70.0, 26.0), Layout::top_down(Align::LEFT), |ui| {
+    ui.allocate_ui_with_layout(vec2(66.0, 26.0), Layout::top_down(Align::LEFT), |ui| {
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.label(
             egui::RichText::new(label)
-                .font(FontId::proportional(9.5))
+                .font(FontId::proportional(9.2))
                 .strong()
-                .color(Color32::from_rgb(148, 156, 174)),
+                .color(Color32::from_rgb(144, 148, 162)),
         );
-        let (rect, _) = ui.allocate_exact_size(vec2(68.0, 8.0), Sense::hover());
-        ui.painter()
-            .rect_filled(rect, 2.0, Color32::from_rgb(11, 13, 17));
+        let (rect, _) = ui.allocate_exact_size(vec2(64.0, 8.0), Sense::hover());
+        let p = ui.painter();
+        p.rect(
+            rect,
+            CornerRadius::same(2),
+            Color32::from_rgb(6, 6, 9),
+            Stroke::new(1.0, Color32::from_rgb(40, 42, 52)),
+            StrokeKind::Inside,
+        );
         if norm > 0.01 {
-            let fill = Rect::from_min_size(rect.min, vec2(rect.width() * norm, rect.height()));
-            ui.painter().rect_filled(fill, 2.0, meter_col);
+            let fill = Rect::from_min_size(
+                pos2(rect.left() + 1.0, rect.top() + 1.0),
+                vec2((rect.width() - 2.0) * norm, rect.height() - 2.0),
+            );
+            p.rect_filled(fill, 1.0, meter_col);
+        }
+        let mut sx = rect.left() + 6.0;
+        while sx < rect.right() - 2.0 {
+            p.line_segment(
+                [pos2(sx, rect.top() + 1.0), pos2(sx, rect.bottom() - 1.0)],
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(6, 6, 9, 175)),
+            );
+            sx += 6.0;
         }
     });
 }
 
-/// Custom machined rotary amplifier knob bound to a `nice-plug` parameter.
+/// 3D machined knurled black-anodized metal amplifier knob bound to a `nice-plug` parameter.
 fn draw_knob<P: Param>(
     ui: &mut Ui,
     param: &P,
@@ -2330,60 +2668,129 @@ fn draw_knob<P: Param>(
 
         let painter = ui.painter();
         let center = rect.center();
-        let radius = diameter * 0.42;
+        let radius = diameter * 0.40;
         let norm = param.modulated_normalized_value();
 
         let start_angle = 1.25 * PI;
         let sweep = -1.5 * PI;
         let current_angle = start_angle + sweep * norm;
 
+        // 11 engraved radial dial scale ticks around the 270° sweep
+        for i in 0..=10 {
+            let t = i as f32 / 10.0;
+            let a = start_angle + sweep * t;
+            let d = vec2(a.cos(), -a.sin());
+            let major = i == 0 || i == 5 || i == 10;
+            let r0 = radius + 4.5;
+            let r1 = radius + if major { 7.2 } else { 6.0 };
+            let tick_col = if t <= norm + 0.01 {
+                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 190)
+            } else {
+                Color32::from_rgb(66, 69, 82)
+            };
+            painter.line_segment([center + d * r0, center + d * r1], Stroke::new(1.0, tick_col));
+        }
+
+        // Recessed LED collar track + glowing accent arc
         paint_arc(
             painter,
             center,
-            radius + 4.0,
+            radius + 3.2,
             start_angle,
             start_angle + sweep,
-            Stroke::new(3.0, Color32::from_rgb(38, 43, 54)),
+            Stroke::new(2.6, Color32::from_rgb(28, 30, 38)),
         );
         if norm > 0.005 {
             paint_arc(
                 painter,
                 center,
-                radius + 4.0,
+                radius + 3.2,
                 start_angle,
                 current_angle,
-                Stroke::new(3.0, accent),
+                Stroke::new(
+                    5.0,
+                    Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 42),
+                ),
+            );
+            paint_arc(
+                painter,
+                center,
+                radius + 3.2,
+                start_angle,
+                current_angle,
+                Stroke::new(2.6, accent),
             );
         }
 
-        let body_col = if response.dragged() || response.hovered() {
-            Color32::from_rgb(42, 46, 56)
+        // Subtle recessed drop shadow beneath machined aluminum skirt
+        painter.circle_filled(
+            pos2(center.x, center.y + 1.8),
+            radius + 0.5,
+            Color32::from_rgba_unmultiplied(0, 0, 0, 155),
+        );
+
+        // Outer machined gunmetal skirt + radial knurl grooves
+        let skirt_col = if response.dragged() || response.hovered() {
+            Color32::from_rgb(46, 49, 59)
         } else {
-            Color32::from_rgb(32, 36, 44)
+            Color32::from_rgb(33, 35, 43)
         };
-        painter.circle_filled(center, radius, body_col);
+        painter.circle_filled(center, radius, skirt_col);
+        for k in 0..16 {
+            let ka = (k as f32) * (2.0 * PI / 16.0);
+            let kd = vec2(ka.cos(), -ka.sin());
+            painter.line_segment(
+                [center + kd * (radius * 0.78), center + kd * (radius - 0.5)],
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 115)),
+            );
+        }
         painter.circle_stroke(
             center,
             radius,
-            Stroke::new(1.2, Color32::from_rgb(66, 73, 88)),
+            Stroke::new(1.1, Color32::from_rgb(84, 88, 102)),
         );
 
+        // Anodized dark-obsidian inner top cap + metallic bevel ring
+        let cap_r = radius * 0.78;
+        let cap_col = if response.dragged() || response.hovered() {
+            Color32::from_rgb(30, 32, 39)
+        } else {
+            Color32::from_rgb(20, 21, 27)
+        };
+        painter.circle_filled(center, cap_r, cap_col);
+        painter.circle_stroke(
+            center,
+            cap_r,
+            Stroke::new(0.9, Color32::from_rgb(66, 69, 82)),
+        );
+        // Top-left specular highlight arc on cap edge
+        paint_arc(
+            painter,
+            center,
+            cap_r - 0.8,
+            0.35 * PI,
+            1.15 * PI,
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
+        );
+
+        // Razor-sharp machined pointer needle + glowing tip dot
         let dir = vec2(current_angle.cos(), -current_angle.sin());
-        let p0 = center + dir * (radius * 0.25);
-        let p1 = center + dir * (radius * 0.86);
-        painter.line_segment([p0, p1], Stroke::new(2.2, Color32::from_rgb(245, 248, 255)));
+        let p0 = center + dir * (radius * 0.20);
+        let p1 = center + dir * (radius * 0.84);
+        painter.line_segment([p0, p1], Stroke::new(2.2, Color32::from_rgb(245, 247, 252)));
+        painter.circle_filled(p1, 1.5, accent);
 
         ui.vertical_centered(|ui| {
             ui.label(
                 egui::RichText::new(label)
-                    .font(FontId::proportional(9.5))
+                    .font(FontId::proportional(9.3))
                     .strong()
-                    .color(Color32::from_rgb(168, 176, 194)),
+                    .color(Color32::from_rgb(194, 198, 212)),
             );
             ui.label(
                 egui::RichText::new(param.to_string())
-                    .font(FontId::proportional(9.0))
-                    .color(Color32::from_rgb(122, 130, 146)),
+                    .font(FontId::proportional(8.8))
+                    .color(Color32::from_rgb(134, 138, 152)),
             );
         });
     });
