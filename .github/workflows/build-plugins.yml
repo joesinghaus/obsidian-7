@@ -1,4 +1,4 @@
-name: Build VST3 & CLAP Plugins (macOS & Windows)
+name: Build Plugins & Standalone Rack
 
 on:
   push:
@@ -16,7 +16,7 @@ env:
 
 jobs:
   build-macos:
-    name: macOS Universal (arm64 + x86_64)
+    name: macOS Universal (VST3/CLAP + Rack)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,23 +39,45 @@ jobs:
       - name: Bundle Universal VST3 & CLAP
         run: cargo xtask bundle-universal obsidian_7 --release
 
-      - name: Verify & zip macOS bundles
+      - name: Build Universal standalone obsidian-rack
+        run: |
+          cargo build --release --no-default-features --features rack --bin obsidian-rack --target aarch64-apple-darwin
+          cargo build --release --no-default-features --features rack --bin obsidian-rack --target x86_64-apple-darwin
+          mkdir -p dist-rack
+          lipo -create \
+            target/aarch64-apple-darwin/release/obsidian-rack \
+            target/x86_64-apple-darwin/release/obsidian-rack \
+            -output dist-rack/obsidian-rack
+          chmod +x dist-rack/obsidian-rack
+          codesign --force --sign - dist-rack/obsidian-rack
+          lipo -info dist-rack/obsidian-rack
+
+      - name: Verify & package macOS archives
         run: |
           test -d target/bundled/Obsidian-7.vst3
           test -d target/bundled/Obsidian-7.clap
           lipo -info target/bundled/Obsidian-7.vst3/Contents/MacOS/Obsidian-7
-          cd target/bundled
-          zip -r -y "$GITHUB_WORKSPACE/Obsidian-7-macOS-Universal.zip" Obsidian-7.vst3 Obsidian-7.clap
+          (cd target/bundled && zip -r -y "$GITHUB_WORKSPACE/Obsidian-7-macOS-Universal.zip" Obsidian-7.vst3 Obsidian-7.clap)
+          tar -czf "$GITHUB_WORKSPACE/Obsidian-7-Rack-macOS-Universal.tar.gz" -C dist-rack obsidian-rack
 
-      - name: Upload macOS artifact
+      - name: Upload macOS plugin artifact
         uses: actions/upload-artifact@v4
         with:
           name: Obsidian-7-macOS-Universal
           path: Obsidian-7-macOS-Universal.zip
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload macOS standalone rack artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Obsidian-7-Rack-macOS-Universal
+          path: Obsidian-7-Rack-macOS-Universal.tar.gz
+          retention-days: 14
           if-no-files-found: error
 
   build-windows:
-    name: Windows x64 (MSVC)
+    name: Windows x64 (VST3/CLAP)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -92,12 +114,90 @@ jobs:
         with:
           name: Obsidian-7-Windows-x64
           path: Obsidian-7-Windows-x64.zip
+          retention-days: 14
+          if-no-files-found: error
+
+  build-linux-x64:
+    name: Linux x86_64 (Standalone Rack)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ALSA build headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-x64-rack
+
+      - name: Run Linux rack tests & Clippy
+        run: |
+          cargo test --no-default-features --features rack
+          cargo clippy --no-default-features --features rack --bin obsidian-rack -- -D warnings
+
+      - name: Build Linux x86_64 obsidian-rack
+        run: cargo build --release --no-default-features --features rack --bin obsidian-rack
+
+      - name: Package Linux x86_64 archive
+        run: |
+          test -x target/release/obsidian-rack
+          tar -czf "$GITHUB_WORKSPACE/Obsidian-7-Rack-Linux-x86_64.tar.gz" -C target/release obsidian-rack
+
+      - name: Upload Linux x86_64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Obsidian-7-Rack-Linux-x86_64
+          path: Obsidian-7-Rack-Linux-x86_64.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+
+  build-linux-pi5:
+    name: Raspberry Pi 5 aarch64 (Standalone Rack)
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: rust:1-bookworm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ALSA build headers (Bookworm glibc 2.36)
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends pkg-config libasound2-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-pi5-bookworm
+
+      - name: Build Pi 5 Cortex-A76 obsidian-rack
+        env:
+          RUSTFLAGS: "-C target-cpu=cortex-a76"
+        run: cargo build --release --no-default-features --features rack --bin obsidian-rack
+
+      - name: Package Pi 5 archive
+        run: |
+          test -x target/release/obsidian-rack
+          file target/release/obsidian-rack || true
+          tar -czf "$GITHUB_WORKSPACE/Obsidian-7-Rack-Pi5-aarch64.tar.gz" -C target/release obsidian-rack
+
+      - name: Upload Pi 5 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Obsidian-7-Rack-Pi5-aarch64
+          path: Obsidian-7-Rack-Pi5-aarch64.tar.gz
+          retention-days: 14
           if-no-files-found: error
 
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-macos, build-windows]
+    needs: [build-macos, build-windows, build-linux-x64, build-linux-pi5]
     runs-on: ubuntu-latest
     steps:
       - name: Download build artifacts
@@ -113,3 +213,6 @@ jobs:
           files: |
             dist/Obsidian-7-macOS-Universal.zip
             dist/Obsidian-7-Windows-x64.zip
+            dist/Obsidian-7-Rack-macOS-Universal.tar.gz
+            dist/Obsidian-7-Rack-Linux-x86_64.tar.gz
+            dist/Obsidian-7-Rack-Pi5-aarch64.tar.gz

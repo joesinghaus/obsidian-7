@@ -208,9 +208,9 @@ impl ChromaticTuner {
             None => {
                 let mut min_val = 0.24_f32;
                 let mut min_idx = None;
-                for t in min_lag..max_lag {
-                    if self.cmndf[t] < min_val {
-                        min_val = self.cmndf[t];
+                for (t, &val) in self.cmndf.iter().enumerate().take(max_lag).skip(min_lag) {
+                    if val < min_val {
+                        min_val = val;
                         min_idx = Some(t);
                     }
                 }

@@ -109,9 +109,9 @@ Both the VST3/CLAP plugin and standalone `obsidian-rack` load a **preset-indepen
 }
 ```
 
-## Build, Test & Install (macOS & Windows)
+## Build, Test & Install (macOS, Windows & Linux)
 
-Prebuilt **macOS Universal (`arm64` + `x86_64`)** and **Windows x64** VST3/CLAP zips are built automatically by GitHub Actions ([build-plugins.yml](.github/workflows/build-plugins.yml)) on every push to `main` (available under the **Actions** tab, and published to **Releases** on `v*` tags).
+Prebuilt **macOS Universal (`arm64` + `x86_64`)** and **Windows x64** VST3/CLAP bundles — plus standalone **`obsidian-rack`** binaries for **macOS Universal**, **Linux x86_64**, and **Raspberry Pi 5 (`aarch64` Bookworm)** — are built automatically by GitHub Actions ([build-plugins.yml](.github/workflows/build-plugins.yml)) on every push to `main` (available under the **Actions** tab, and attached to **Releases** on `v*` tags).
 
 ### macOS
 ```bash

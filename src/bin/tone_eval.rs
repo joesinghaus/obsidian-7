@@ -335,12 +335,12 @@ fn measure_chug_t20_ms(out_mono: &[f32], sr: u32) -> f32 {
         {
             let target = env[h] * 0.1; // -20 dB
             let max_look = (h + 100).min(n_hops); // up to 500 ms
-            for k in (h + 1)..max_look {
+            for (k, &ek) in env.iter().enumerate().take(max_look).skip(h + 1) {
                 // Abort if another hit begins before decay finishes
-                if env[k] > env[h] * 0.65 && k > h + 6 {
+                if ek > env[h] * 0.65 && k > h + 6 {
                     break;
                 }
-                if env[k] <= target {
+                if ek <= target {
                     t20_list.push((k - h) as f32 * 5.0);
                     h = k;
                     break;
@@ -599,11 +599,11 @@ fn measure_cab_texture_db(samples: &[f32], sr: u32) -> f32 {
         vals.push(10.0 * (mean / frames as f64 + 1e-18).log10());
     }
     let mut sq_sum = 0.0_f64;
-    for i in 0..vals.len() {
+    for (i, &val) in vals.iter().enumerate() {
         let a = i.saturating_sub(3);
         let b = (i + 4).min(vals.len());
         let env = vals[a..b].iter().sum::<f64>() / (b - a) as f64;
-        let d = vals[i] - env;
+        let d = val - env;
         sq_sum += d * d;
     }
     ((sq_sum / vals.len() as f64).sqrt() * 100.0).round() as f32 / 100.0
