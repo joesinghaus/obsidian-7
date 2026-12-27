@@ -83,6 +83,11 @@ pub struct Obsidian7 {
     midi_swell_smooth: f32,
     midi_channel_override: Option<AmpChannel>,
     last_param_channel: AmpChannel,
+    last_active_channel: Option<AmpChannel>,
+    switch_fade_pos: u32,
+    switch_fade_len: u32,
+    prev_pre_fx: [f32; 2],
+    switch_hold_pre_fx: [f32; 2],
     midi_fx_override: [Option<bool>; 10],
     last_param_fx: [bool; 10],
 
@@ -130,6 +135,11 @@ impl Default for Obsidian7 {
             midi_swell_smooth: 1.0,
             midi_channel_override: None,
             last_param_channel: AmpChannel::Rhythm,
+            last_active_channel: None,
+            switch_fade_pos: (sr * 0.006).round().max(1.0) as u32,
+            switch_fade_len: (sr * 0.006).round().max(1.0) as u32,
+            prev_pre_fx: [0.0; 2],
+            switch_hold_pre_fx: [0.0; 2],
             midi_fx_override: [None; 10],
             last_param_fx: [true, false, false, false, false, false, true, false, false, false],
             block_buf: [Vec::new(), Vec::new()],
@@ -268,6 +278,10 @@ impl Plugin for Obsidian7 {
         _context: &mut impl ActivateContext<Self>,
     ) -> bool {
         self.sample_rate = buffer_config.sample_rate.max(8000.0);
+        self.switch_fade_len = (self.sample_rate * 0.006).round().max(1.0) as u32;
+        self.switch_fade_pos = self.switch_fade_len;
+        self.prev_pre_fx = [0.0; 2];
+        self.switch_hold_pre_fx = [0.0; 2];
         self.telemetry
             .sample_rate
             .store(self.sample_rate, Ordering::Relaxed);
@@ -387,6 +401,8 @@ impl Plugin for Obsidian7 {
                 self.cabs_b[0].set_ir_realtime(&pkt.samples);
                 self.cabs_b[1].set_ir_realtime(&pkt.samples);
             }
+            self.switch_hold_pre_fx = self.prev_pre_fx;
+            self.switch_fade_pos = 0;
             let _ = self.ir_recycle_tx.push(pkt);
         }
 
@@ -403,6 +419,13 @@ impl Plugin for Obsidian7 {
             self.midi_channel_override = None;
         }
         let channel = self.midi_channel_override.unwrap_or(param_channel);
+        if let Some(prev_ch) = self.last_active_channel
+            && prev_ch != channel
+        {
+            self.switch_hold_pre_fx = self.prev_pre_fx;
+            self.switch_fade_pos = 0;
+        }
+        self.last_active_channel = Some(channel);
 
         // Snapshot discrete switches (GUI/DAW param change clears any prior MIDI CC override)
         let param_fx = [
@@ -664,11 +687,23 @@ impl Plugin for Obsidian7 {
                     reverb_mix: rev_mix,
                     reverb_shimmer: rev_shimmer,
                 };
-                let (in_l, in_r) = if num_channels >= 2 {
+                let (raw_in_l, raw_in_r) = if num_channels >= 2 {
                     (ch_out[0], ch_out[1])
                 } else {
                     (ch_out[0], ch_out[0])
                 };
+                let switch_env = if self.switch_fade_pos < self.switch_fade_len {
+                    self.switch_fade_pos += 1;
+                    let frac = self.switch_fade_pos as f32 / self.switch_fade_len.max(1) as f32;
+                    0.5 * (1.0 - (std::f32::consts::PI * frac).cos())
+                } else {
+                    1.0
+                };
+                let in_l =
+                    self.switch_hold_pre_fx[0] * (1.0 - switch_env) + raw_in_l * switch_env;
+                let in_r =
+                    self.switch_hold_pre_fx[1] * (1.0 - switch_env) + raw_in_r * switch_env;
+                self.prev_pre_fx = [in_l, in_r];
                 let fx_out = self.fx.process(in_l, in_r, &fx_params);
                 last_harm_midi = fx_out.harm_detected_midi;
                 last_harm_st = fx_out.harm_shift_st;

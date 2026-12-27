@@ -23,6 +23,11 @@ name = "tone-eval"
 path = "src/bin/tone_eval.rs"
 required-features = ["rack"]
 
+[[example]]
+name = "stress_test"
+path = "examples/stress_test.rs"
+required-features = ["rack"]
+
 [features]
 default = ["plugin"]
 plugin = ["dep:nice-plug", "dep:nice-plug-egui", "dep:egui", "dep:rfd"]

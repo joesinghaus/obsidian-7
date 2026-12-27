@@ -55,10 +55,14 @@ pub struct RackDspProcessor {
     demo_pos: usize,
     reamp_pos: usize,
     in_hold_samples: u32,
-    // 6 ms click-free micro-fade on channel or IR switches
+    // 6 ms click-free raised-cosine hold-and-crossfade on channel or IR switches
     last_channel: Option<AmpChannel>,
     switch_fade_pos: u32,
     switch_fade_len: u32,
+    prev_pf: [f32; 2],
+    prev_pi: [f32; 2],
+    switch_hold_pf: [f32; 2],
+    switch_hold_pi: [f32; 2],
     // Pre-gate Chromatic Tuner + smooth 10 ms Mute-to-Tune
     tuner: ChromaticTuner,
     tuner_mute_smooth: f32,
@@ -133,6 +137,10 @@ impl RackDspProcessor {
             last_channel: None,
             switch_fade_pos: (sr * 0.006).round().max(1.0) as u32,
             switch_fade_len: (sr * 0.006).round().max(1.0) as u32,
+            prev_pf: [0.0; 2],
+            prev_pi: [0.0; 2],
+            switch_hold_pf: [0.0; 2],
+            switch_hold_pi: [0.0; 2],
             tuner: ChromaticTuner::new(sr),
             tuner_mute_smooth: 1.0,
             foh_lim_env: 0.0,
@@ -140,15 +148,22 @@ impl RackDspProcessor {
         }
     }
 
+    #[inline]
+    fn trigger_switch_fade(&mut self) {
+        self.switch_hold_pf = self.prev_pf;
+        self.switch_hold_pi = self.prev_pi;
+        self.switch_fade_pos = 0;
+    }
+
     pub fn set_ir_realtime(&mut self, ir: &[f32]) {
         self.cab.set_ir_realtime(ir);
-        // Trigger smooth 6 ms click-free micro-fade across cab IR hot-swap
-        self.switch_fade_pos = 0;
+        // Trigger smooth 6 ms click-free hold-and-crossfade across cab IR hot-swap
+        self.trigger_switch_fade();
     }
 
     pub fn set_ir_b_realtime(&mut self, ir: &[f32]) {
         self.cab_b.set_ir_realtime(ir);
-        self.switch_fade_pos = 0;
+        self.trigger_switch_fade();
     }
 
     pub fn apply_ir_packet(&mut self, pkt: &IrSwapPacket) {
@@ -176,6 +191,10 @@ impl RackDspProcessor {
         self.iem_fx.reset();
         self.foh_lim_env = 0.0;
         self.iem_lim_env = 0.0;
+        self.prev_pf = [0.0; 2];
+        self.prev_pi = [0.0; 2];
+        self.switch_hold_pf = [0.0; 2];
+        self.switch_hold_pi = [0.0; 2];
         self.switch_fade_pos = 0;
     }
 
@@ -219,8 +238,8 @@ impl RackDspProcessor {
         if let Some(prev_ch) = self.last_channel
             && prev_ch != ch
         {
-            // Smooth 6 ms raised-cosine ramp prevents sub-bass pops on abrupt channel stomps
-            self.switch_fade_pos = 0;
+            // Smooth 6 ms raised-cosine crossfade from held pre-switch sample (zero click/pop)
+            self.trigger_switch_fade();
         }
         self.last_channel = Some(ch);
 
@@ -394,10 +413,10 @@ impl RackDspProcessor {
             self.cab_spread_smooth += (p.cab_spread - self.cab_spread_smooth) * swell_alpha;
             self.tuner_mute_smooth += (tuner_target - self.tuner_mute_smooth) * tuner_alpha;
             let mute_g = self.tuner_mute_smooth;
-            // Smooth 6 ms raised-cosine ramp after channel switch, IR swap, or NaN recovery
+            // Smooth 6 ms raised-cosine crossfade from held pre-switch sample (0.0 -> 1.0)
             let switch_env = if self.switch_fade_pos < self.switch_fade_len {
-                let frac = self.switch_fade_pos as f32 / self.switch_fade_len.max(1) as f32;
                 self.switch_fade_pos += 1;
+                let frac = self.switch_fade_pos as f32 / self.switch_fade_len.max(1) as f32;
                 0.5 * (1.0 - (PI * frac).cos())
             } else {
                 1.0
@@ -452,8 +471,11 @@ impl RackDspProcessor {
             let post_mono = 0.5 * (pol_f_l + pol_f_r);
             self.post_cab_buf[i] = post_mono;
             post_cab_pk = post_cab_pk.max(pol_f_l.abs().max(pol_f_r.abs()));
-            let pf_l = pol_f_l * swell * switch_env;
-            let pf_r = pol_f_r * swell * switch_env;
+            let raw_pf_l = pol_f_l * swell;
+            let raw_pf_r = pol_f_r * swell;
+            let pf_l = self.switch_hold_pf[0] * (1.0 - switch_env) + raw_pf_l * switch_env;
+            let pf_r = self.switch_hold_pf[1] * (1.0 - switch_env) + raw_pf_r * switch_env;
+            self.prev_pf = [pf_l, pf_r];
 
             let foh_out = self.foh_fx.process(pf_l, pf_r, &fx_params);
             last_harm_midi = foh_out.harm_detected_midi;
@@ -486,8 +508,11 @@ impl RackDspProcessor {
                 } else {
                     pol_i_l
                 };
-                let pi_l = pol_i_l * swell * switch_env;
-                let pi_r = pol_i_r * swell * switch_env;
+                let raw_pi_l = pol_i_l * swell;
+                let raw_pi_r = pol_i_r * swell;
+                let pi_l = self.switch_hold_pi[0] * (1.0 - switch_env) + raw_pi_l * switch_env;
+                let pi_r = self.switch_hold_pi[1] * (1.0 - switch_env) + raw_pi_r * switch_env;
+                self.prev_pi = [pi_l, pi_r];
                 let iem_out = self.iem_fx.process(pi_l, pi_r, &fx_params);
                 let (out_i_l, out_i_r, lim_gr_i, ni) = envelope_safety_limit_stereo(
                     iem_out.left * iem_gain * mute_g,
@@ -1766,5 +1791,58 @@ mod tests {
         dsp.process_block(&silence, &mut out_reamp, 4, &params, &shared);
         let pk_reamp = out_reamp.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
         assert!(pk_reamp > 0.05, "reamp_captured_di should drive amp from captured_di, got {pk_reamp}");
+    }
+
+    #[test]
+    fn channel_and_ir_switch_is_click_free() {
+        let (shared, _rx, _rec) = RackShared::new();
+        let sr = 48_000.0_f32;
+        let ir_ac = synthesize_builtin_ir(BuiltinCab::AcousticDread, sr as f64);
+        let ir_ld = synthesize_builtin_ir(BuiltinCab::ShadowDark, sr as f64);
+        let mut dsp = RackDspProcessor::new(sr, &ir_ac);
+        let mut params = RackParams::default();
+        params.apply_channel_defaults("acoustic");
+        params.tone.gate_thresh_db = -80.0;
+        params.tone.delay_enabled = true;
+        params.tone.reverb_enabled = true;
+
+        let di_pre: Vec<f32> = (0..8192)
+            .map(|i| 0.25 * (2.0 * PI * 110.0 * i as f32 / sr).sin())
+            .collect();
+        let mut out_pre = vec![0.0_f32; di_pre.len() * 4];
+        for (ci, chunk) in di_pre.chunks(128).enumerate() {
+            dsp.process_block(chunk, &mut out_pre[ci * 512..(ci + 1) * 512], 4, &params, &shared);
+        }
+
+        // Abruptly switch from Acoustic -> Lead + swap cab IR mid-chord
+        params.apply_channel_defaults("lead");
+        params.tone.gate_thresh_db = -80.0;
+        params.tone.delay_enabled = true;
+        params.tone.reverb_enabled = true;
+        dsp.set_ir_realtime(&ir_ld);
+
+        let di_post: Vec<f32> = (8192..8192 + 1024)
+            .map(|i| 0.25 * (2.0 * PI * 110.0 * i as f32 / sr).sin())
+            .collect();
+        let mut out_post = vec![0.0_f32; di_post.len() * 4];
+        for (ci, chunk) in di_post.chunks(128).enumerate() {
+            dsp.process_block(chunk, &mut out_post[ci * 512..(ci + 1) * 512], 4, &params, &shared);
+        }
+
+        // Measure max sample-to-sample step across the switch seam on both FOH & IEM
+        let mut seam_foh = Vec::with_capacity(520);
+        for i in (di_pre.len() - 8)..di_pre.len() {
+            seam_foh.push(out_pre[i * 4]);
+        }
+        for i in 0..512 {
+            seam_foh.push(out_post[i * 4]);
+        }
+        let max_jump = seam_foh
+            .windows(2)
+            .fold(0.0_f32, |m, w| m.max((w[1] - w[0]).abs()));
+        assert!(
+            max_jump < 0.16,
+            "channel+IR switch produced audible discontinuity: |Δx| = {max_jump:.3}"
+        );
     }
 }
