@@ -84,6 +84,23 @@ impl Adaa1 {
         self.process(s, shape, antideriv) - shape(bias as f64) as f32
     }
 
+    /// ADAA1 for asymmetric JFET / solid-state waveshaper (stiff Valvestate 8100 / VH-140C knee).
+    #[inline(always)]
+    fn jfet(&mut self, x: f32, drive: f32, bias: f32) -> f32 {
+        const KP: f64 = 1.65 * 1.65;
+        const KN: f64 = 1.32 * 1.32;
+        let shape = |v: f64| -> f64 {
+            let k = if v >= 0.0 { KP } else { KN };
+            v / (1.0 + k * v * v).sqrt()
+        };
+        let antideriv = |v: f64| -> f64 {
+            let k = if v >= 0.0 { KP } else { KN };
+            ((1.0 + k * v * v).sqrt() - 1.0) / k
+        };
+        let s = x * drive + bias;
+        (self.process(s, shape, antideriv) - shape(bias as f64) as f32) * 1.32
+    }
+
     /// ADAA1 for C2-continuous 39k cold-clipper stage (SLO-100 / 5150).
     #[inline(always)]
     fn cold_clipper(&mut self, x: f32, drive: f32, dyn_bias: f32) -> f32 {
@@ -257,11 +274,28 @@ pub struct MetalAmp {
     stage4_dc: OnePoleHp,
     grid_env: f32,
 
-    // Parallel Amp B (phase-aligned inside the same oversampled pass)
+    // Parallel Amp B (phase-aligned 4-stage ADAA1 preamp inside the same oversampled pass)
+    b_adaa_s1: Adaa1,
+    b_adaa_s2: Adaa1,
+    b_adaa_s3: Adaa1,
+    b_adaa_s4: Adaa1,
     b_hp: OnePoleHp,
+    b_bright: TptSvf,
+    b_inter1_hp: OnePoleHp,
+    b_inter1_lp: OnePoleLp,
     b_mid: TptSvf,
-    b_lp: OnePoleLp,
+    b_inter2_hp: OnePoleHp,
+    b_inter2_lp: OnePoleLp,
+    b_cold_dc: OnePoleHp,
+    b_inter3_lp: OnePoleLp,
+    b_post_eq: TptSvf,
     b_dc: OnePoleHp,
+    b_env: f32,
+    b_grid_env: f32,
+    b_clean_delay: [f32; 24],
+    b_clean_wr: usize,
+    dual_split_a: OnePoleLp,
+    dual_split_b: OnePoleLp,
     dual_mix: f32,
 
     // Tone stack & Power amp (runs at base sample rate)
@@ -356,10 +390,27 @@ impl MetalAmp {
             stage4_dc: OnePoleHp::new(os_sr, 25.0),
             grid_env: 0.0,
 
-            b_hp: OnePoleHp::new(os_sr, 140.0),
-            b_mid: TptSvf::new(os_sr, SvfMode::Bell, 1650.0, 1.15, 4.0),
-            b_lp: OnePoleLp::new(os_sr, 4600.0),
-            b_dc: OnePoleHp::new(os_sr, 28.0),
+            b_adaa_s1: Adaa1::default(),
+            b_adaa_s2: Adaa1::default(),
+            b_adaa_s3: Adaa1::default(),
+            b_adaa_s4: Adaa1::default(),
+            b_hp: OnePoleHp::new(os_sr, 220.0),
+            b_bright: TptSvf::new(os_sr, SvfMode::HighShelf, 1900.0, 0.707, 4.0),
+            b_inter1_hp: OnePoleHp::new(os_sr, 85.0),
+            b_inter1_lp: OnePoleLp::new(os_sr, 5300.0),
+            b_mid: TptSvf::new(os_sr, SvfMode::Bell, 2200.0, 1.15, 4.8),
+            b_inter2_hp: OnePoleHp::new(os_sr, 120.0),
+            b_inter2_lp: OnePoleLp::new(os_sr, 4600.0),
+            b_cold_dc: OnePoleHp::new(os_sr, 35.0),
+            b_inter3_lp: OnePoleLp::new(os_sr, 4350.0),
+            b_post_eq: TptSvf::new(os_sr, SvfMode::Bell, 2600.0, 0.85, 2.6),
+            b_dc: OnePoleHp::new(os_sr, 25.0),
+            b_env: 0.0,
+            b_grid_env: 0.0,
+            b_clean_delay: [0.0; 24],
+            b_clean_wr: 0,
+            dual_split_a: OnePoleLp::new(os_sr, 1400.0),
+            dual_split_b: OnePoleLp::new(os_sr, 1400.0),
             dual_mix: 0.0,
 
             power_low_body: TptSvf::new(base_sr, SvfMode::Bell, 420.0, 0.85, -3.5),
@@ -460,10 +511,19 @@ impl MetalAmp {
         self.inter3_lp.set_cutoff(self.os_sr, 4200.0);
         self.stage4_dc.set_cutoff(self.os_sr, 25.0);
 
-        self.b_hp.set_cutoff(self.os_sr, 140.0);
+        self.b_hp.set_cutoff(self.os_sr, 220.0);
+        self.b_bright.set_sample_rate(self.os_sr);
+        self.b_inter1_hp.set_cutoff(self.os_sr, 85.0);
+        self.b_inter1_lp.set_cutoff(self.os_sr, 5300.0);
         self.b_mid.set_sample_rate(self.os_sr);
-        self.b_lp.set_cutoff(self.os_sr, 4600.0);
-        self.b_dc.set_cutoff(self.os_sr, 28.0);
+        self.b_inter2_hp.set_cutoff(self.os_sr, 120.0);
+        self.b_inter2_lp.set_cutoff(self.os_sr, 4600.0);
+        self.b_cold_dc.set_cutoff(self.os_sr, 35.0);
+        self.b_inter3_lp.set_cutoff(self.os_sr, 4350.0);
+        self.b_post_eq.set_sample_rate(self.os_sr);
+        self.b_dc.set_cutoff(self.os_sr, 25.0);
+        self.dual_split_a.set_cutoff(self.os_sr, 1400.0);
+        self.dual_split_b.set_cutoff(self.os_sr, 1400.0);
         self.cache_valid = false;
     }
 
@@ -505,10 +565,27 @@ impl MetalAmp {
         self.inter3_lp.reset();
         self.stage4_dc.reset();
         self.grid_env = 0.0;
+        self.b_adaa_s1.reset();
+        self.b_adaa_s2.reset();
+        self.b_adaa_s3.reset();
+        self.b_adaa_s4.reset();
         self.b_hp.reset();
+        self.b_bright.reset();
+        self.b_inter1_hp.reset();
+        self.b_inter1_lp.reset();
         self.b_mid.reset();
-        self.b_lp.reset();
+        self.b_inter2_hp.reset();
+        self.b_inter2_lp.reset();
+        self.b_cold_dc.reset();
+        self.b_inter3_lp.reset();
+        self.b_post_eq.reset();
         self.b_dc.reset();
+        self.b_env = 0.0;
+        self.b_grid_env = 0.0;
+        self.b_clean_delay = [0.0; 24];
+        self.b_clean_wr = 0;
+        self.dual_split_a.reset();
+        self.dual_split_b.reset();
         self.dual_mix = 0.0;
         self.power_low_body.reset();
         self.power_dc.reset();
@@ -521,43 +598,6 @@ impl MetalAmp {
         self.sag_env = 0.0;
         self.coeff_tick = 0;
         self.cache_valid = false;
-    }
-
-    /// Smooth algebraic tube-triode saturation (softer knee than `tanh` -> woody,
-    /// harmonic, less buzz-saw fizz, rich 2nd + 3rd order overtones).
-    #[inline(always)]
-    fn triode_stage(x: f32, drive: f32, bias: f32) -> f32 {
-        let s = x * drive + bias;
-        let shape = |v: f32| -> f32 {
-            if v >= 0.0 {
-                let a = v * 1.15;
-                a / (1.0 + a * a).sqrt() / 1.15
-            } else {
-                let a = v * 0.78;
-                a / (1.0 + a * a).sqrt() / 0.78
-            }
-        };
-        shape(s) - shape(bias)
-    }
-
-    /// Cold-clipper stage (39k cathode resistor style in SLO-100 / 5150).
-    /// C2-continuous at both asymmetric knee thresholds (`+0.22`, `-0.75`) so there
-    /// are zero piecewise-slope corners injecting broadband alias harmonics.
-    #[inline(always)]
-    fn cold_clipper(x: f32, drive: f32, dyn_bias: f32) -> f32 {
-        let s = x * drive - dyn_bias;
-        let y = if s > 0.22 {
-            let head = 0.58;
-            let d = (s - 0.22) / head;
-            0.22 + head * (d / (1.0 + d * d).sqrt())
-        } else if s < -0.75 {
-            let floor = 0.48;
-            let d = (s + 0.75) / floor;
-            -0.75 + floor * (d / (1.0 + d * d).sqrt())
-        } else {
-            s
-        };
-        y + dyn_bias * 0.5
     }
 
     #[inline(always)]
@@ -620,10 +660,28 @@ impl MetalAmp {
         self.dual_mix += (target_dual - self.dual_mix) * 0.003;
         if self.dual_mix > 0.0005 {
             let b_out = self.process_amp_b(raw, x, ctrl.gain, ctrl.dual_voice);
-            // Constant-power-ish blend keeps volume consistent across the blend sweep
-            let a_g = (1.0 - self.dual_mix * 0.85).sqrt();
-            let b_g = (self.dual_mix * 1.05).sqrt();
-            main_out * a_g + b_out * b_g
+            // Frequency-aware complementary blend (zero-phase exact reconstruction `lo + hi == x`):
+            // - Below 1.4 kHz (coherent fundamentals, γ² ≈ 0.95+): linear crossfade `(1-m, m)`
+            //   keeps low-mids & power-amp headroom dead-flat with zero mud surge.
+            // - Above 1.4 kHz (high coherence ~0.7–0.85 for 4-stage voices, lower for CleanClarity):
+            //   45% equal-power blend between linear and cos/sin prevents both mid-sweep presence
+            //   dips AND mid-sweep brightness humps so 0% -> 100% sweeps smoothly and monotonically!
+            let m = self.dual_mix;
+            let a_lo = self.dual_split_a.process(main_out);
+            let a_hi = main_out - a_lo;
+            let b_lo = self.dual_split_b.process(b_out);
+            let b_hi = b_out - b_lo;
+            let lo = a_lo * (1.0 - m) + b_lo * m;
+            let angle = m * std::f32::consts::FRAC_PI_2;
+            let eq_w = if ctrl.dual_voice == DualAmpVoice::CleanClarity {
+                0.85
+            } else {
+                0.42
+            };
+            let hi_a_g = (1.0 - m) + eq_w * (angle.cos() - (1.0 - m));
+            let hi_b_g = m + eq_w * (angle.sin() - m);
+            let hi = a_hi * hi_a_g + b_hi * hi_b_g;
+            lo + hi
         } else {
             main_out
         }
@@ -634,44 +692,140 @@ impl MetalAmp {
         let g = gain.clamp(0.0, 1.0);
         match voice {
             DualAmpVoice::Grind5150 => {
-                // Tight 5150-style chainsaw crunch (extra tight lows, biting upper-mids)
-                let mut b = self.b_hp.process(shaped * 1.9);
-                b = Self::triode_stage(b, 2.1 + g * 2.8, 0.07);
+                // Tight, snarling 5150 Block-Letter / EVH Red 4-stage ADAA1 preamp:
+                // Exact 4-stage + 3-inter-stage-LPF topology matched to Rhythm A so 120 Hz–6 kHz
+                // stays phase-locked (no extra pre-S1 HPF skew), voicing tighter inter-stage
+                // lows and a fiercer 2.2 kHz chainsaw upper-mid snarl.
+                let abs_in = shaped.abs();
+                if abs_in > self.b_env {
+                    self.b_env = self.clean_att * self.b_env + (1.0 - self.clean_att) * abs_in;
+                } else {
+                    self.b_env = self.clean_rel * self.b_env + (1.0 - self.clean_rel) * abs_in;
+                }
+                let sustain_lift = 1.50 / (1.0 + self.b_env * 1.25);
+                let pot = 0.65 + g * 1.62 + g * g * 0.85;
+
+                let pos = shaped.max(0.0);
+                if pos > self.b_grid_env {
+                    self.b_grid_env =
+                        self.grid_att * self.b_grid_env + (1.0 - self.grid_att) * pos;
+                } else {
+                    self.b_grid_env =
+                        self.grid_rel_rhythm * self.b_grid_env + (1.0 - self.grid_rel_rhythm) * pos;
+                }
+                let dyn_bias = (self.b_grid_env * 0.36).min(0.22);
+
+                let mut b = self.b_bright.process(shaped * sustain_lift * 2.65);
+                b = self.b_adaa_s1.triode(b, 2.35 + g * 3.25, 0.09);
+                b = self.b_inter1_lp.process(self.b_inter1_hp.process(b));
+
+                b *= pot;
                 b = self.b_mid.process(b);
-                b = Self::cold_clipper(b, 2.2 + g * 3.1, 0.08);
-                b = self.b_lp.process(self.b_dc.process(b));
-                b * 0.72
+                b = self.b_adaa_s2.triode(b, 2.70 + g * 4.45, -0.11 - dyn_bias * 0.40);
+                b = self.b_inter2_lp.process(self.b_inter2_hp.process(b));
+
+                b *= 1.38 + g * 0.92;
+                b = self.b_adaa_s3.cold_clipper(b, 2.60 + g * 3.70, dyn_bias);
+                b = self.b_inter3_lp.process(self.b_cold_dc.process(b));
+
+                // Stage 4 runs AFTER b_inter3_lp (matching Rhythm A) so crisp upper-mid bite survives!
+                b = self.b_adaa_s4.triode(b, 2.00 + g * 1.45, 0.07);
+                self.b_dc.process(self.b_post_eq.process(b)) * 0.54
             }
             DualAmpVoice::RectoModern => {
-                // Huge Modern Rectifier wall (scooped low-mids, gritty asymmetric sizzle)
-                let mut b = self.b_hp.process(shaped * 1.7);
-                b = Self::triode_stage(b, 2.0 + g * 3.1, -0.14);
+                // Huge Mesa Dual Rectifier Red Modern 4-stage ADAA1 wall:
+                // Big tight 120-250 Hz punch, deep 500 Hz scoop (clears mud/boxiness), glassy
+                // 2.8 kHz pre-clip presence sizzle, and asymmetric 4-stage cathode-biased grit.
+                let abs_in = shaped.abs();
+                if abs_in > self.b_env {
+                    self.b_env = self.clean_att * self.b_env + (1.0 - self.clean_att) * abs_in;
+                } else {
+                    self.b_env = self.clean_rel * self.b_env + (1.0 - self.clean_rel) * abs_in;
+                }
+                let sustain_lift = 1.50 / (1.0 + self.b_env * 1.25);
+                let pot = 0.68 + g * 1.62 + g * g * 0.85;
+
+                let mut b = self.b_bright.process(shaped * sustain_lift * 2.55);
+                b = self.b_adaa_s1.triode(b, 2.35 + g * 3.20, -0.12);
+                b = self.b_inter1_lp.process(self.b_inter1_hp.process(b));
+
+                b *= pot;
                 b = self.b_mid.process(b);
-                b = Self::triode_stage(b, 1.9 + g * 2.6, 0.16);
-                b = self.b_lp.process(self.b_dc.process(b));
-                b * 0.74
+                b = self.b_adaa_s2.triode(b, 2.80 + g * 4.55, 0.14);
+                b = self.b_inter2_lp.process(self.b_inter2_hp.process(b));
+
+                b *= 1.40 + g * 0.92;
+                b = self.b_adaa_s3.triode(b, 2.55 + g * 3.55, -0.12);
+                b = self.b_inter3_lp.process(self.b_cold_dc.process(b));
+
+                b = self.b_adaa_s4.triode(b, 2.10 + g * 1.50, 0.09);
+                self.b_dc.process(self.b_post_eq.process(b)) * 0.59
             }
             DualAmpVoice::CleanClarity => {
-                // Studio clean-DI articulation blend (adds pick transient & note separation)
-                let b = self.b_hp.process(raw * 1.8);
-                let b = self.b_mid.process(b);
-                let b = b / (1.0 + 0.35 * b * b).sqrt();
-                self.b_dc.process(b) * 0.88
+                // Studio clean-DI articulation & pick-snap layer:
+                // Fast optical leveling + makeup lifts real -20..-32 dBFS DIs into Rhythm's
+                // preamp bus range (~-7 dBFS) so blending never drops output volume; 145 Hz HPF
+                // + 380 Hz de-humbuck scoop prevents mud, +11 dB @ 1.9 kHz shelf + amplitude-linear
+                // pick-attack sheen cuts crisply through a 4x12 V30 cab, and a fixed delay locks
+                // its phase onto Rhythm A's 4-stage group delay!
+                let abs_in = raw.abs();
+                if abs_in > self.b_env {
+                    self.b_env = self.ac_fast_att * self.b_env + (1.0 - self.ac_fast_att) * abs_in;
+                } else {
+                    self.b_env = self.ac_comp_rel * self.b_env + (1.0 - self.ac_comp_rel) * abs_in;
+                }
+                let comp_gain = 1.0 / (1.0 + self.b_env * 24.0);
+                let leveled = raw * comp_gain * 24.0;
+                let mut b = self.b_hp.process(leveled);
+                b = self.b_bright.process(b);
+                b = self.b_mid.process(b);
+
+                // Amplitude-linear even-harmonic pick-attack shimmer (decays to 0 in silence)
+                let eps = 0.012_f32;
+                let rect = (b * b + eps * eps).sqrt() - eps;
+                let sheen = self.b_inter2_hp.process(rect) * 0.72;
+
+                let out = self
+                    .b_dc
+                    .process(self.b_post_eq.process(self.b_adaa_s1.alg_clip((b + sheen) * 2.15, 0.55)))
+                    * 0.86;
+
+                // Time-align clean path to Amp A's ~16-sample (@ 4x OS) / 4-sample (@ 1x) group delay
+                let len = self.b_clean_delay.len();
+                self.b_clean_delay[self.b_clean_wr] = out;
+                let delay = if self.last_oversample { 16 } else { 4 };
+                let rd = (self.b_clean_wr + len - delay) % len;
+                self.b_clean_wr = (self.b_clean_wr + 1) % len;
+                self.b_clean_delay[rd]
             }
             DualAmpVoice::Valvestate8100 => {
-                // Marshall Valvestate 8100 / Ampeg VH-140C dry solid-state tech-death layer:
-                // Zero power-tube sag, stiff asymmetric JFET/transistor hard-knee clip,
-                // iconic mid-contour bite (1.65 kHz) between gain stages, instant transient snap!
-                let mut b = self.b_hp.process(shaped * 2.25);
-                let s1 = b * (2.5 + g * 3.4) + 0.08;
-                let a1 = s1.abs();
-                b = (s1 / (1.0 + 0.32 * a1 + 1.25 * a1 * a1).sqrt()) - 0.06;
+                // Marshall Valvestate 8100 / Ampeg VH-140C dry solid-state tech-death 4-stage ADAA1:
+                // Zero tube sag, stiff asymmetric JFET/transistor clipping, razor-tight low end,
+                // iconic 1.85 kHz Contour mid-bite, and phase-locked 4-stage LPF cutoffs!
+                let abs_in = shaped.abs();
+                if abs_in > self.b_env {
+                    self.b_env = self.clean_att * self.b_env + (1.0 - self.clean_att) * abs_in;
+                } else {
+                    self.b_env = self.clean_rel * self.b_env + (1.0 - self.clean_rel) * abs_in;
+                }
+                let sustain_lift = 1.45 / (1.0 + self.b_env * 1.25);
+                let pot = 0.66 + g * 1.58 + g * g * 0.80;
+
+                let mut b = self.b_bright.process(shaped * sustain_lift * 2.55);
+                b = self.b_adaa_s1.jfet(b, 2.35 + g * 3.15, 0.08);
+                b = self.b_inter1_lp.process(self.b_inter1_hp.process(b));
+
+                b *= pot;
                 b = self.b_mid.process(b);
-                let s2 = b * (2.4 + g * 3.1);
-                let a2 = s2.abs();
-                b = s2 / (1.0 + 0.45 * a2 + 1.65 * a2 * a2).sqrt();
-                b = self.b_lp.process(self.b_dc.process(b));
-                b * 0.78
+                b = self.b_adaa_s2.jfet(b, 2.50 + g * 3.85, -0.07);
+                b = self.b_inter2_lp.process(self.b_inter2_hp.process(b));
+
+                b *= 1.38 + g * 0.88;
+                b = self.b_adaa_s3.alg_clip(b * (2.25 + g * 2.95), 1.40);
+                b = self.b_inter3_lp.process(self.b_cold_dc.process(b));
+
+                b = self.b_adaa_s4.jfet(b, 2.00 + g * 1.45, 0.05);
+                self.b_dc.process(self.b_post_eq.process(b)) * 0.58
             }
         }
     }
@@ -941,28 +1095,71 @@ impl MetalAmp {
         }
 
         if dual_changed {
+            self.b_adaa_s1.reset();
+            self.b_adaa_s2.reset();
+            self.b_adaa_s3.reset();
+            self.b_adaa_s4.reset();
+            self.b_clean_delay = [0.0; 24];
+            self.b_clean_wr = 0;
             match ctrl.dual_voice {
                 DualAmpVoice::Grind5150 => {
-                    self.b_hp.set_cutoff(self.os_sr, 165.0);
-                    self.b_mid.set_params(SvfMode::Bell, 1900.0, 1.15, 4.2);
-                    self.b_lp.set_cutoff(self.os_sr, 4600.0);
+                    // Tight 5150 chainsaw: aggressive 1.85 kHz bright + snarling 2.25 kHz upper-mid
+                    // bite + post-stage-4 2.6 kHz presence grind; LPFs matched close to Rhythm A!
+                    self.b_bright
+                        .set_params(SvfMode::HighShelf, 1850.0, 0.707, 4.8);
+                    self.b_inter1_hp.set_cutoff(self.os_sr, 90.0);
+                    self.b_inter1_lp.set_cutoff(self.os_sr, 5400.0);
+                    self.b_mid.set_params(SvfMode::Bell, 2250.0, 1.15, 5.4);
+                    self.b_inter2_hp.set_cutoff(self.os_sr, 125.0);
+                    self.b_inter2_lp.set_cutoff(self.os_sr, 4700.0);
+                    self.b_cold_dc.set_cutoff(self.os_sr, 35.0);
+                    self.b_inter3_lp.set_cutoff(self.os_sr, 4650.0);
+                    self.b_post_eq
+                        .set_params(SvfMode::Bell, 2600.0, 0.85, 2.6);
+                    self.b_dc.set_cutoff(self.os_sr, 25.0);
                 }
                 DualAmpVoice::RectoModern => {
-                    self.b_hp.set_cutoff(self.os_sr, 110.0);
-                    self.b_mid.set_params(SvfMode::Bell, 520.0, 0.9, -4.5);
-                    self.b_lp.set_cutoff(self.os_sr, 4900.0);
+                    // Dual Rectifier Modern wall: tight big low-end + post-stage 500 Hz scoop + glassy 2.7 kHz sizzle
+                    self.b_bright
+                        .set_params(SvfMode::HighShelf, 2700.0, 0.707, 5.2);
+                    self.b_inter1_hp.set_cutoff(self.os_sr, 76.0);
+                    self.b_inter1_lp.set_cutoff(self.os_sr, 5450.0);
+                    self.b_mid.set_params(SvfMode::Bell, 480.0, 0.88, -5.6);
+                    self.b_inter2_hp.set_cutoff(self.os_sr, 102.0);
+                    self.b_inter2_lp.set_cutoff(self.os_sr, 4750.0);
+                    self.b_cold_dc.set_cutoff(self.os_sr, 35.0);
+                    self.b_inter3_lp.set_cutoff(self.os_sr, 4550.0);
+                    self.b_post_eq
+                        .set_params(SvfMode::Bell, 480.0, 0.85, -3.2);
+                    self.b_dc.set_cutoff(self.os_sr, 25.0);
                 }
                 DualAmpVoice::CleanClarity => {
-                    self.b_hp.set_cutoff(self.os_sr, 130.0);
+                    // Tight clean-DI pick articulation: 145 Hz HPF + 380 Hz de-mud + 1.9 kHz snap + post chime
+                    self.b_hp.set_cutoff(self.os_sr, 145.0);
+                    self.b_bright
+                        .set_params(SvfMode::Bell, 380.0, 0.78, -6.5);
                     self.b_mid
-                        .set_params(SvfMode::HighShelf, 2200.0, 0.75, 3.5);
-                    self.b_lp.set_cutoff(self.os_sr, 6500.0);
+                        .set_params(SvfMode::HighShelf, 1900.0, 0.707, 11.0);
+                    self.b_inter2_hp.set_cutoff(self.os_sr, 2400.0);
+                    self.b_post_eq
+                        .set_params(SvfMode::HighShelf, 2800.0, 0.707, 3.5);
+                    self.b_dc.set_cutoff(self.os_sr, 25.0);
                 }
                 DualAmpVoice::Valvestate8100 => {
-                    // Tight 185 Hz low-end + razor 1.65 kHz Valvestate Contour bite + open 5.2 kHz cut
-                    self.b_hp.set_cutoff(self.os_sr, 185.0);
-                    self.b_mid.set_params(SvfMode::Bell, 1650.0, 1.35, 5.5);
-                    self.b_lp.set_cutoff(self.os_sr, 5200.0);
+                    // Marshall 8100 / Ampeg VH-140C razor-tight solid-state death-metal chainsaw
+                    // with signature post-clip 1.75 kHz Contour mid-razor!
+                    self.b_bright
+                        .set_params(SvfMode::HighShelf, 2000.0, 0.707, 5.0);
+                    self.b_inter1_hp.set_cutoff(self.os_sr, 110.0);
+                    self.b_inter1_lp.set_cutoff(self.os_sr, 5500.0);
+                    self.b_mid.set_params(SvfMode::Bell, 1850.0, 1.35, 6.0);
+                    self.b_inter2_hp.set_cutoff(self.os_sr, 145.0);
+                    self.b_inter2_lp.set_cutoff(self.os_sr, 4800.0);
+                    self.b_cold_dc.set_cutoff(self.os_sr, 40.0);
+                    self.b_inter3_lp.set_cutoff(self.os_sr, 4750.0);
+                    self.b_post_eq
+                        .set_params(SvfMode::Bell, 1750.0, 1.05, 3.2);
+                    self.b_dc.set_cutoff(self.os_sr, 28.0);
                 }
             }
             self.c_dual_voice = ctrl.dual_voice;

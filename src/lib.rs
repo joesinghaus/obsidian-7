@@ -1324,6 +1324,144 @@ mod tests {
     }
 
     #[test]
+    fn dual_amp_blend_preserves_presence_and_low_aliasing() {
+        let sr = 48_000.0_f64;
+        // 1. Verify phase-coherent presence preservation across 0% -> 50% -> 100% on Rhythm
+        let di = synthetic_7string_di(sr as f32, 8192);
+        let measure_hi_ratio = |dual_amp: bool, voice: DualAmpVoice, blend: f32| -> (f32, f32) {
+            let mut amp = MetalAmp::new(sr);
+            let ctrl = AmpControl {
+                channel: AmpChannel::Rhythm,
+                gain: 0.58,
+                boost: true,
+                boost_mode: BoostMode::Od808,
+                dual_amp,
+                dual_voice: voice,
+                dual_blend: blend,
+                ..AmpControl::default()
+            };
+            let out: Vec<f32> = di.iter().map(|&s| amp.process(s, &ctrl)).collect();
+            let s = &out[2048..];
+            let rms = (s.iter().map(|&v| v * v).sum::<f32>() / s.len() as f32).sqrt();
+            // Simple 1-pole high-pass @ 2.4 kHz energy ratio (presence/bite proxy)
+            let mut hp = crate::dsp::svf::OnePoleHp::new(sr, 2400.0);
+            let hi_sq: f32 = s.iter().map(|&v| { let h = hp.process(v); h * h }).sum::<f32>() / s.len() as f32;
+            let hi_ratio_db = 10.0 * (hi_sq / (rms * rms).max(1e-12)).max(1e-12).log10();
+            (20.0 * rms.max(1e-12).log10(), hi_ratio_db)
+        };
+
+        let (base_rms, base_hi) = measure_hi_ratio(false, DualAmpVoice::Grind5150, 0.0);
+        for dv in [
+            DualAmpVoice::Grind5150,
+            DualAmpVoice::RectoModern,
+            DualAmpVoice::Valvestate8100,
+        ] {
+            for blend in [0.50_f32, 1.00] {
+                let (rms, hi) = measure_hi_ratio(true, dv, blend);
+                assert!(
+                    (rms - base_rms).abs() < 2.0,
+                    "{dv:?} @ {blend}: RMS drift {:.2} dB vs base {:.2} dB",
+                    rms - base_rms,
+                    base_rms
+                );
+                assert!(
+                    hi >= base_hi - 1.5,
+                    "{dv:?} @ {blend}: presence collapsed ({hi:.2} dB vs base {base_hi:.2} dB)"
+                );
+            }
+        }
+
+        // CleanClarity @ 35% must stay near unity loudness without darkening presence
+        let (cln_rms, cln_hi) = measure_hi_ratio(true, DualAmpVoice::CleanClarity, 0.35);
+        assert!(
+            cln_rms >= base_rms - 3.0,
+            "CleanClarity @ 35% dropped too much volume: {cln_rms:.2} dB vs {base_rms:.2} dB"
+        );
+        assert!(
+            cln_hi >= base_hi - 1.5,
+            "CleanClarity @ 35% darkened presence: {cln_hi:.2} dB vs {base_hi:.2} dB"
+        );
+
+        // 2. Verify ADAA1 antialiasing on Amp B (3713 Hz @ gain=0.80 stays < -60 dB)
+        let f0 = 3713.0_f64;
+        for dv in [
+            DualAmpVoice::Grind5150,
+            DualAmpVoice::RectoModern,
+            DualAmpVoice::CleanClarity,
+            DualAmpVoice::Valvestate8100,
+        ] {
+            let mut amp = MetalAmp::new(sr);
+            let ctrl = AmpControl {
+                channel: AmpChannel::Rhythm,
+                gain: 0.80,
+                boost: true,
+                dual_amp: true,
+                dual_voice: dv,
+                dual_blend: 1.0,
+                ..AmpControl::default()
+            };
+            let mut out = Vec::with_capacity(8192);
+            for i in 0..8192 {
+                let x = 0.35 * (std::f64::consts::TAU * f0 * i as f64 / sr).sin() as f32;
+                out.push(amp.process(x, &ctrl));
+            }
+            let slice = &out[4096..];
+            let n = 4096usize;
+            let mut re = vec![0.0_f32; n];
+            let mut im = vec![0.0_f32; n];
+            for i in 0..n {
+                let ph = std::f32::consts::TAU * i as f32 / n as f32;
+                let w = 0.35875 - 0.48829 * ph.cos() + 0.14128 * (2.0 * ph).cos() - 0.01168 * (3.0 * ph).cos();
+                re[i] = slice[i] * w;
+            }
+            // In-place radix-2 DFT via simple Goertzel-free FFT check using harmonics vs non-harmonics
+            let mut j = 0usize;
+            for i in 1..n {
+                let mut bit = n >> 1;
+                while j & bit != 0 { j ^= bit; bit >>= 1; }
+                j ^= bit;
+                if i < j { re.swap(i, j); im.swap(i, j); }
+            }
+            let mut len = 2usize;
+            while len <= n {
+                let ang = -std::f32::consts::TAU / len as f32;
+                let (wr, wi) = (ang.cos(), ang.sin());
+                for i in (0..n).step_by(len) {
+                    let (mut cr, mut ci) = (1.0_f32, 0.0_f32);
+                    for k in 0..(len / 2) {
+                        let (ur, ui) = (re[i + k], im[i + k]);
+                        let vr = re[i + k + len / 2] * cr - im[i + k + len / 2] * ci;
+                        let vi = re[i + k + len / 2] * ci + im[i + k + len / 2] * cr;
+                        re[i + k] = ur + vr;
+                        im[i + k] = ui + vi;
+                        re[i + k + len / 2] = ur - vr;
+                        im[i + k + len / 2] = ui - vi;
+                        let ncr = cr * wr - ci * wi;
+                        let nci = cr * wi + ci * wr;
+                        cr = ncr;
+                        ci = nci;
+                    }
+                }
+                len <<= 1;
+            }
+            let bin_hz = sr as f32 / n as f32;
+            let (mut harm, mut alias) = (0.0_f64, 0.0_f64);
+            for k in 4..(n / 2 - 4) {
+                let freq = k as f32 * bin_hz;
+                if !(80.0..=23_800.0).contains(&freq) { continue; }
+                let p = (re[k] as f64).powi(2) + (im[k] as f64).powi(2);
+                let nearest = (freq / f0 as f32).round().max(1.0) * f0 as f32;
+                if (freq - nearest).abs() <= 60.0 { harm += p; } else { alias += p; }
+            }
+            let alias_db = 10.0 * (alias / harm.max(1e-24)).max(1e-12).log10();
+            assert!(
+                alias_db < -60.0,
+                "{dv:?} @ 100% aliasing too high: {alias_db:.1} dB (expected < -60 dB)"
+            );
+        }
+    }
+
+    #[test]
     fn diatonic_harmonizer_computes_exact_scale_thirds_and_tracks_pitch() {
         use crate::dsp::harmonizer::diatonic_shift_semitones;
         // E Natural Minor (key=4: E, F#, G, A, B, C, D):
