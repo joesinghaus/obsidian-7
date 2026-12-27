@@ -125,6 +125,17 @@
       transition: opacity 0.2s;
     }
     @media (max-width: 580px) { .tube-bank { display: none; } }
+    @media (max-width: 520px) {
+      .topbar { padding: 8px 10px; }
+      .brand { gap: 6px; }
+      .brand-crest { width: 22px; height: 22px; }
+      .brand h1 { font-size: 14px; letter-spacing: 0.1em; white-space: nowrap; }
+      .brand-sub { font-size: 7.5px; letter-spacing: 0.12em; }
+      .mini-stats { gap: 5px; font-size: 9.5px; flex-shrink: 0; }
+      .meter-bar { width: 24px; height: 7px; }
+      #cpu-txt { min-width: 0 !important; font-size: 9.5px; }
+      #btn-hud-top { display: none; }
+    }
 
     .mini-stats { display: flex; align-items: center; gap: 8px; font-size: 10.5px; color: var(--muted); }
     .meter-wrap { display: flex; align-items: center; gap: 4px; font-weight: 800; letter-spacing: 0.05em; }
@@ -569,10 +580,577 @@
     }
     .cap-banner.recording .cap-progress-fill { background: #e82436; }
     .cap-banner.analyzing .cap-progress-fill { background: #4cc9f0; width: 100%; }
+
+    /* =========================================================================
+       RACK FACEPLATE HUD MODE (?hud=1 or HUD toggle) — Zero-Scroll Stage Display
+       ========================================================================= */
+    .rack-hud {
+      display: none;
+      position: fixed;
+      inset: 3px 0 0 0;
+      z-index: 50;
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(ellipse at 28% 0%, color-mix(in srgb, var(--accent) 16%, transparent) 0%, transparent 55%),
+        repeating-linear-gradient(135deg, rgba(255,255,255,0.016) 0px, rgba(255,255,255,0.016) 1px, transparent 1px, transparent 7px),
+        repeating-linear-gradient(45deg, rgba(255,255,255,0.012) 0px, rgba(255,255,255,0.012) 1px, transparent 1px, transparent 7px);
+      padding: 6px max(10px, env(safe-area-inset-right, 0px)) max(7px, env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
+      flex-direction: column;
+      gap: 6px;
+      overflow: hidden;
+    }
+    body.hud-mode .rack-hud { display: flex; }
+    body.hud-mode .app-shell, body.hud-mode .tabbar { display: none; }
+    body.hud-mode .accent-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 60; }
+
+    .hud-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 4px 10px;
+      background:
+        repeating-linear-gradient(135deg, rgba(255,255,255,0.024) 0px, rgba(255,255,255,0.024) 1px, transparent 1px, transparent 5px),
+        linear-gradient(180deg, #171820 0%, #0d0e13 100%);
+      border: 1px solid var(--border-hi);
+      border-radius: 4px;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.07);
+      flex-shrink: 0;
+    }
+    .hud-brand { display: flex; align-items: center; gap: 7px; min-width: 0; }
+    .hud-brand-name {
+      font-size: 13px; font-weight: 900; letter-spacing: 0.16em;
+      background: linear-gradient(180deg, #fff 0%, #c8ccd8 60%, #868b9b 100%);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .hud-top-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+    .hud-stat-chip {
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 10px; font-weight: 800; letter-spacing: 0.04em;
+      padding: 3px 7px; border-radius: 2px;
+      background: #07070a; border: 1px solid #262834; color: #b7bccb;
+      font-variant-numeric: tabular-nums;
+    }
+    .hud-stat-chip.ok { color: var(--ok); border-color: rgba(60,212,126,0.35); }
+    .hud-stat-chip.warn { color: #fbbf24; border-color: rgba(245,158,11,0.45); background: #261b0a; }
+    .hud-stat-chip.err { color: #fca5a5; border-color: rgba(239,68,68,0.55); background: #331015; }
+
+    .hud-main {
+      flex: 1; min-height: 0;
+      display: grid; grid-template-columns: 1.32fr 1fr; gap: 7px;
+    }
+    .hud-panel {
+      position: relative; min-width: 0; min-height: 0;
+      background:
+        repeating-linear-gradient(180deg, rgba(255,255,255,0.012) 0px, rgba(255,255,255,0.012) 1px, transparent 1px, transparent 3px),
+        linear-gradient(180deg, #16171e 0%, #0e0f14 100%);
+      border: 1px solid var(--border);
+      border-top-color: var(--border-hi);
+      border-radius: 4px;
+      padding: 8px 11px;
+      display: flex; flex-direction: column; justify-content: space-between; gap: 6px;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.05);
+      overflow: hidden;
+    }
+    .hud-panel::before, .hud-panel::after {
+      content: ""; position: absolute; top: 5px; width: 4px; height: 4px; border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #55596a 0%, #1e2028 70%, #0b0b0e 100%);
+      border: 1px solid #090a0d; pointer-events: none;
+    }
+    .hud-panel::before { left: 5px; }
+    .hud-panel::after { right: 5px; }
+    .hud-hero-panel { border-top: 2px solid var(--accent); }
+
+    .hud-song-bar {
+      display: flex; align-items: center; gap: 7px;
+      padding: 4px 7px; border-radius: 3px;
+      background: #07070a; border: 1px solid #22242f;
+      box-shadow: inset 0 2px 6px rgba(0,0,0,0.95);
+    }
+    .hud-step-btn {
+      width: 28px; height: 28px; border-radius: 3px; border: 1px solid #303342;
+      background: linear-gradient(180deg, #1e2029 0%, #101116 100%);
+      color: var(--text); font-size: 12px; font-weight: 900; cursor: pointer; flex-shrink: 0;
+    }
+    .hud-step-btn:active { background: #2c2f3c; }
+    .hud-song-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .hud-song-top {
+      display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+      font-family: ui-monospace, monospace; font-size: 9.5px; font-weight: 800; letter-spacing: 0.08em;
+    }
+    .hud-song-idx { color: var(--accent); }
+    .hud-song-meta { color: #9ea3b5; white-space: nowrap; }
+    .hud-song-title {
+      font-size: 16px; font-weight: 900; letter-spacing: 0.05em; text-transform: uppercase;
+      color: #ffffff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.1;
+    }
+
+    .hud-ch-display {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 12px; border-radius: 3px;
+      background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 20%, #07070a) 0%, #090a0e 65%);
+      border: 1px solid color-mix(in srgb, var(--accent) 55%, #262834);
+      border-left: 4px solid var(--accent);
+      box-shadow: inset 0 0 22px color-mix(in srgb, var(--accent) 14%, transparent);
+    }
+    .hud-ch-name {
+      font-size: 34px; font-weight: 900; letter-spacing: 0.1em; line-height: 0.96;
+      color: #ffffff; text-shadow: 0 0 18px color-mix(in srgb, var(--accent) 65%, transparent);
+      flex-shrink: 0;
+    }
+    .hud-ch-sub {
+      display: flex; flex-direction: column; align-items: flex-end; gap: 3px; min-width: 0;
+      text-align: right; flex: 1;
+    }
+    .hud-scene-active {
+      font-size: 13.5px; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase;
+      color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+    }
+    .hud-rig-line {
+      font-family: ui-monospace, monospace; font-size: 10px; font-weight: 700; color: #c4c9d8;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+    }
+
+    .hud-chain {
+      display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px;
+    }
+    .hud-led {
+      display: flex; align-items: center; justify-content: center; gap: 4px;
+      padding: 4.5px 3px; border-radius: 2px;
+      background: #090a0e; border: 1px solid #21232d;
+      color: #4d5160; font-size: 9px; font-weight: 900; letter-spacing: 0.05em;
+      font-family: ui-monospace, monospace; text-transform: uppercase;
+      white-space: nowrap; overflow: hidden;
+    }
+    .hud-led .dot {
+      width: 5px; height: 5px; border-radius: 50%; background: #262833; flex-shrink: 0;
+    }
+    .hud-led.on {
+      background: #141720; color: #f2f4fa; border-color: var(--led-col, var(--accent));
+      box-shadow: inset 0 0 10px color-mix(in srgb, var(--led-col, var(--accent)) 22%, transparent);
+    }
+    .hud-led.on .dot {
+      background: var(--led-col, var(--accent));
+      box-shadow: 0 0 6px var(--led-col, var(--accent));
+    }
+
+    /* Right HUD Telemetry & Tone Snapshot */
+    .hud-meters { display: flex; flex-direction: column; gap: 7px; }
+    .hud-m-row {
+      display: grid; grid-template-columns: 56px 1fr 64px; align-items: center; gap: 6px;
+      font-family: ui-monospace, monospace; font-size: 9.5px; font-weight: 800;
+    }
+    .hud-m-lbl { color: #9ea3b4; letter-spacing: 0.05em; white-space: nowrap; }
+    .hud-m-val { text-align: right; color: #d6dae6; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .hud-m-track {
+      position: relative; height: 11px; border-radius: 2px;
+      background: #050508; border: 1px solid #252834; overflow: hidden;
+      box-shadow: inset 0 1px 4px rgba(0,0,0,0.95);
+    }
+    .hud-m-track::after {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background: repeating-linear-gradient(90deg, transparent 0px, transparent 5px, rgba(5,5,8,0.75) 5px, rgba(5,5,8,0.75) 6px);
+    }
+    .hud-m-fill { height: 100%; width: 0%; background: var(--ok); transition: width 0.04s linear; }
+    .hud-m-fill.hot { background: #ff2e3d; box-shadow: 0 0 8px #ff2e3d; }
+    .hud-m-fill.gr { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
+    .hud-m-sweet {
+      position: absolute; left: 75%; width: 12.5%; top: 0; bottom: 0;
+      background: rgba(60,212,126,0.18);
+      border-left: 1px solid rgba(60,212,126,0.55); border-right: 1px solid rgba(60,212,126,0.55);
+    }
+    .hud-next-strip {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 4px 7px; border-radius: 2px;
+      background: #08090d; border: 1px solid #20222e;
+      font-family: ui-monospace, monospace; font-size: 9px; font-weight: 700; color: #8c91a4;
+    }
+    .hud-next-strip span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hud-next-strip strong { color: var(--fx); flex-shrink: 0; }
+
+    .hud-tone-row {
+      display: grid; grid-template-columns: 1.25fr 1fr; gap: 6px;
+      padding-top: 5px; border-top: 1px solid rgba(255,255,255,0.06);
+    }
+    .hud-knobs {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px;
+    }
+    .hud-knob {
+      background: #08090d; border: 1px solid #222430; border-radius: 2px;
+      padding: 3px 4px; text-align: center;
+    }
+    .hud-knob span { display: block; font-size: 7.5px; font-weight: 900; letter-spacing: 0.08em; color: #7e8395; }
+    .hud-knob strong { display: block; font-family: ui-monospace, monospace; font-size: 11px; color: #f0f2f8; line-height: 1.15; }
+
+    .hud-mini-eq {
+      background: #07080b; border: 1px solid #222531; border-radius: 2px;
+      padding: 4px 5px 3px; display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .hud-mini-eq-hd {
+      display: flex; justify-content: space-between; font-size: 7.5px; font-weight: 900;
+      letter-spacing: 0.08em; color: #8c91a4;
+    }
+    .hud-mini-eq-bars {
+      display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px;
+      height: 36px; align-items: center; margin: 2px 0;
+    }
+    .hud-eq-col {
+      position: relative; height: 100%; background: #0e1017; border-radius: 1px;
+      border: 1px solid #1d202b;
+    }
+    .hud-eq-col::before {
+      content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: #3b4052;
+    }
+    .hud-eq-bar {
+      position: absolute; left: 2px; right: 2px; background: var(--eq); border-radius: 1px;
+      box-shadow: 0 0 5px rgba(242,182,61,0.55);
+    }
+    .hud-mini-eq-lbls {
+      display: grid; grid-template-columns: repeat(5, 1fr); text-align: center;
+      font-size: 7px; font-family: ui-monospace, monospace; color: #73788b;
+    }
+
+    .hud-scenes {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; flex-shrink: 0;
+    }
+    .hud-scenes .scene-pad {
+      min-height: 58px; padding: 6px 9px 6px 12px;
+    }
+    .hud-scenes .sc-name { font-size: 13px; margin-top: 2px; }
+    .hud-scenes .sc-sub { font-size: 9px; margin-top: 2px; }
+
+    /* Full-Screen Stage Tuner Overlay inside HUD */
+    .hud-tuner-overlay {
+      display: none; flex: 1; min-height: 0;
+      background: #07070a; border: 2px solid #3cd47e; border-radius: 4px;
+      padding: 12px 18px;
+      flex-direction: column; justify-content: space-between;
+      box-shadow: inset 0 0 30px rgba(0,0,0,0.9);
+    }
+    .rack-hud.tuner-open .hud-main,
+    .rack-hud.tuner-open .hud-scenes { display: none; }
+    .rack-hud.tuner-open .hud-tuner-overlay { display: flex; }
+    .hud-tuner-body {
+      display: grid; grid-template-columns: 225px 1fr; align-items: center; gap: 22px; flex: 1;
+    }
+    .hud-tuner-note-box {
+      text-align: center; padding: 10px 12px; border-radius: 4px;
+      background: #0b0c11; border: 1px solid #242734;
+    }
+    .hud-tuner-note {
+      font-size: 76px; font-weight: 900; line-height: 1;
+      font-family: ui-monospace, monospace; color: #94a3b8;
+    }
+    .hud-tuner-badge {
+      display: inline-block; margin-top: 5px; padding: 2px 8px; border-radius: 2px;
+      font-family: ui-monospace, monospace; font-size: 10.5px; font-weight: 900;
+      letter-spacing: 0.1em; background: rgba(60,212,126,0.16); color: #3cd47e;
+      border: 1px solid rgba(60,212,126,0.4);
+    }
+
+    /* =========================================================================
+       LANDSCAPE PHONE / RACK LAYOUT (@media orientation: landscape)
+       ========================================================================= */
+    @media (orientation: landscape) and (max-height: 540px) {
+      .accent-bar {
+        position: fixed; top: 0; left: 0; right: 0; z-index: 40;
+      }
+      /* Left vertical mode rail — reclaims 50px of vertical height */
+      .tabbar {
+        position: fixed;
+        top: 3px; bottom: 0; left: 0; right: auto;
+        width: calc(64px + env(safe-area-inset-left, 0px));
+        padding-left: env(safe-area-inset-left, 0px);
+        padding-bottom: 0;
+        border-top: none;
+        border-right: 1px solid #2d303c;
+        box-shadow: 6px 0 20px rgba(0,0,0,0.75);
+        grid-template-columns: 1fr;
+        grid-template-rows: repeat(5, 1fr);
+      }
+      .tab-btn {
+        padding: 4px 3px;
+        font-size: 9px; letter-spacing: 0.08em; line-height: 1.25;
+        border-top: none;
+        border-left: 3px solid transparent;
+        display: flex; align-items: center; justify-content: center; text-align: center;
+      }
+      .tab-btn.active {
+        border-top-color: transparent;
+        border-left-color: var(--accent);
+        background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 18%, transparent) 0%, transparent 100%);
+      }
+
+      /* Full-width shell beside left rail */
+      .app-shell {
+        max-width: none;
+        margin: 0 0 0 calc(64px + env(safe-area-inset-left, 0px));
+        padding-top: 3px;
+        padding-right: env(safe-area-inset-right, 0px);
+        padding-bottom: 14px;
+      }
+
+      /* Ultra-slim TRUE single-row topbar (~40px instead of ~102px) */
+      .topbar {
+        display: flex; flex-wrap: nowrap; align-items: center; gap: 6px;
+        padding: 5px 8px;
+      }
+      .top-row { display: contents; }
+      .brand { order: 1; gap: 5px; flex-shrink: 0; }
+      .brand-crest { width: 20px; height: 20px; }
+      .brand-title-wrap { display: none; }
+      .tube-bank { display: flex !important; padding: 2px 4px; gap: 2.5px; }
+      .tube { width: 5px; height: 11px; }
+
+      .ch-grid {
+        order: 2; flex: 1; min-width: 0; margin-top: 0; gap: 3px;
+      }
+      .ch-btn { padding: 6px 2px 5px; font-size: 8.5px; letter-spacing: 0.04em; }
+      .auto-btn { padding: 0 5px; font-size: 8px; }
+
+      .mini-stats { order: 3; gap: 4px; font-size: 9px; flex-shrink: 0; }
+      .meter-bar { width: 22px; height: 7px; }
+      #cpu-txt { min-width: 0 !important; font-size: 9px; }
+      #btn-hud-top { display: inline-block; padding: 4px 6px !important; font-size: 9px !important; }
+      #btn-tuner-top { padding: 4px 6px !important; font-size: 9px !important; }
+
+      /* Wide horizontal stage tuner drawer in landscape */
+      #tuner-drawer {
+        position: fixed;
+        top: 44px;
+        left: calc(74px + env(safe-area-inset-left, 0px));
+        right: calc(10px + env(safe-area-inset-right, 0px));
+        z-index: 35;
+        margin-top: 0 !important; padding: 10px 14px !important;
+      }
+      #tuner-note { font-size: 38px !important; }
+
+      .page { padding: 7px 10px; gap: 8px; }
+      .card { padding: 8px 10px; }
+      .card-hd { margin-bottom: 7px; padding-bottom: 5px; }
+      .pill { padding: 4px 7px; font-size: 9.5px; letter-spacing: 0.04em; }
+
+      /* STAGE tab: zero-scroll 4x1 horizontal scene blades + compact hero */
+      #page-stage .stage-hero { padding: 8px 10px; }
+      #page-stage .stage-top { margin-bottom: 6px; }
+      #page-stage .stage-step-btn { width: 38px; height: 38px; font-size: 15px; }
+      #page-stage .stage-song-mid {
+        padding: 4px 10px; display: flex; flex-direction: column; align-items: center; gap: 1px;
+      }
+      #page-stage .stage-num { font-size: 9.5px; margin-bottom: 0; white-space: nowrap; }
+      #page-stage .stage-title { font-size: 17px; line-height: 1.15; }
+      #page-stage .stage-meta { margin-top: 0; font-size: 10px; white-space: nowrap; }
+      #page-stage .scene-grid {
+        grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 7px;
+      }
+      #page-stage .scene-pad { min-height: 64px; padding: 7px 9px 6px 12px; }
+      #page-stage .sc-name { font-size: 12.5px; margin-top: 2px; }
+
+      /* AMP tab: 2-column side-by-side (Preamp left, Tone Stack right) */
+      #page-amp.active {
+        display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 8px;
+      }
+      #page-amp .card:nth-child(3) { grid-column: 1 / -1; }
+      #page-amp input[type="range"] { height: 22px; }
+
+      /* EQ & CAB tab: Mark V 5-Band EQ on left, Cab IR + Chug on right — all 3 fit in 390px! */
+      #page-eq.active {
+        display: grid; grid-template-columns: 0.88fr 1.12fr; align-items: stretch; gap: 7px;
+      }
+      #page-eq .card { padding: 7px 9px; }
+      #page-eq .card-hd { margin-bottom: 5px; padding-bottom: 4px; }
+      #page-eq .card:nth-child(1) { grid-row: 1 / span 2; display: flex; flex-direction: column; }
+      #page-eq .geq-wrap { flex: 1; padding: 8px 5px 5px; align-items: center; }
+      #page-eq .geq-track { height: 170px; width: 34px; }
+      #page-eq .pill-row { gap: 4px; margin-bottom: 5px !important; }
+      #page-eq .pill { padding: 3.5px 6px; font-size: 9px; }
+      #page-eq #dual-cab-box { margin-top: 6px !important; padding-top: 6px !important; }
+      #page-eq #dual-cab-box > div:first-child { margin-bottom: 5px !important; }
+      #page-eq #ir-name, #page-eq #ir-b-name { font-size: 11px; }
+      #page-eq [style*="background:var(--card2)"] { padding: 4px 8px !important; margin-bottom: 5px !important; }
+      #page-eq input[type="range"] { height: 20px; }
+      #page-eq .gr-bar { height: 8px; margin-top: 4px; }
+
+      /* FX & I/O tabs: crisp 2-column rack grids with single-line headers */
+      #page-fx.active, #page-io.active {
+        display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 7px;
+      }
+      #page-fx .card, #page-io .card { padding: 7px 9px; }
+      #page-fx .card-hd, #page-io .card-hd { margin-bottom: 6px; padding-bottom: 4px; gap: 6px; }
+      #page-fx .card-title, #page-io .card-title { font-size: 9.5px; letter-spacing: 0.08em; }
+      #page-fx .card-hd .pill-row, #page-io .card-hd .pill-row { flex-wrap: nowrap; flex-shrink: 0; }
+      #page-fx input[type="range"], #page-io input[type="range"] { height: 21px; }
+      #page-fx .card:nth-child(1), #page-fx .card:nth-child(2) { align-self: stretch; }
+      #page-fx .card:nth-child(3) { grid-column: 1 / -1; }
+      #page-fx .card:nth-child(3) .pill-row { margin-bottom: 5px !important; }
+      #page-fx .card:nth-child(3) .pill { padding: 3.5px 6.5px; font-size: 9px; }
+      #page-io .card:nth-child(1), #page-io .card:nth-child(2) { align-self: stretch; }
+      #page-io .preset-item { padding: 5px 8px; margin-top: 4px; font-size: 12px; }
+      #page-io .text-in { padding: 5px 8px; font-size: 12px; }
+
+      .toast { bottom: 14px; left: calc(50% + 32px); }
+    }
   </style>
 </head>
 <body>
   <div class="accent-bar" id="accent-bar"></div>
+
+  <!-- DEDICATED ZERO-SCROLL RACK FACEPLATE HUD (?hud=1 or HUD button) -->
+  <div class="rack-hud" id="rack-hud" aria-label="Obsidian-7 Rack Display">
+    <div class="hud-top">
+      <div class="hud-brand">
+        <div class="conn-dot" id="hud-conn-dot"></div>
+        <svg class="brand-crest" style="width:20px;height:20px;" viewBox="0 0 36 36" aria-hidden="true">
+          <polygon points="18,2 33,10 33,26 18,34 3,26 3,10" fill="#090a0d" stroke="#3a3d4c" stroke-width="2"/>
+          <polygon points="18,6 29,12 29,24 18,30 7,24 7,12" fill="none" stroke="var(--accent)" stroke-width="1.6"/>
+          <polygon points="18,10 23,18 18,26 13,18" fill="var(--accent)"/>
+        </svg>
+        <span class="hud-brand-name">OBSIDIAN-7</span>
+        <div class="pilot-jewel" id="hud-jewel"></div>
+        <div class="tube-bank" style="display:flex;padding:2px 5px;gap:3px;">
+          <div class="tube" style="width:6px;height:12px;"></div>
+          <div class="tube" style="width:6px;height:12px;"></div>
+          <div class="tube" style="width:6px;height:12px;"></div>
+          <div class="tube" style="width:6px;height:12px;"></div>
+        </div>
+        <span class="hud-stat-chip warn" id="hud-ro-badge" style="display:none;">RO GIG</span>
+        <span class="hud-stat-chip err" id="hud-alert-badge" style="display:none;">ALERT</span>
+      </div>
+      <div class="hud-top-right">
+        <span class="hud-stat-chip" id="hud-dsp-chip">DSP --%</span>
+        <span class="hud-stat-chip ok" id="hud-health-chip">--°C • 0 XRUN</span>
+        <button class="pill" id="hud-btn-tuner" style="padding:4px 9px;font-size:10px;" onclick="toggleBool('tuner_enabled')">TUNER</button>
+        <button class="pill fx-on" style="padding:4px 9px;font-size:10px;" onclick="toggleHudMode(false)">CONTROLS</button>
+      </div>
+    </div>
+
+    <!-- Full-Screen Stage Tuner when Tuner ON inside HUD -->
+    <div class="hud-tuner-overlay" id="hud-tuner-overlay">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-size:11px;font-weight:900;letter-spacing:0.12em;color:#9ea3b4;">STAGE CHROMATIC TUNER • A4 = 440 Hz (MIDI CC 65)</span>
+        <div class="pill-row">
+          <button class="pill warn-on" id="hud-tuner-mute" style="padding:5px 10px;font-size:10.5px;" onclick="toggleBool('tuner_mute')">MUTED</button>
+          <button class="pill" style="padding:5px 10px;font-size:10.5px;" onclick="patch({tuner_enabled:false})">DONE</button>
+        </div>
+      </div>
+      <div class="hud-tuner-body">
+        <div class="hud-tuner-note-box">
+          <div class="hud-tuner-note" id="hud-tuner-note">--</div>
+          <div id="hud-tuner-sub" style="font-size:11px;font-family:ui-monospace,monospace;color:#cbd5e1;margin-top:4px;white-space:nowrap;">Pluck a string...</div>
+          <div class="hud-tuner-badge" id="hud-tuner-dir" style="display:none;">IN TUNE</div>
+        </div>
+        <div>
+          <div style="position:relative;height:46px;background:#090b10;border-radius:4px;border:1px solid #2b3042;overflow:hidden;">
+            <div style="position:absolute;left:46%;width:8%;top:0;bottom:0;background:rgba(60,212,126,0.2);border-left:1px solid rgba(60,212,126,0.7);border-right:1px solid rgba(60,212,126,0.7);"></div>
+            <div style="position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:#3cd47e;"></div>
+            <div id="hud-tuner-needle" style="position:absolute;left:50%;top:4px;bottom:4px;width:12px;margin-left:-6px;border-radius:3px;background:#3cd47e;opacity:0;transition:left 0.04s linear;"></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:800;color:#6e7488;font-family:ui-monospace,monospace;margin-top:6px;">
+            <span>-50¢ ♭</span><span>-25¢</span><span style="color:#3cd47e;">0¢ IN TUNE</span><span>+25¢</span><span>+50¢ ♯</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="hud-main">
+      <!-- LEFT: SONG + CHANNEL + SIGNAL CHAIN -->
+      <div class="hud-panel hud-hero-panel">
+        <div class="hud-song-bar">
+          <button class="hud-step-btn" onclick="send({cmd:'step_song',delta:-1})" title="Prev Song">◀</button>
+          <div class="hud-song-info">
+            <div class="hud-song-top">
+              <span class="hud-song-idx" id="hud-song-num">SONG 01 / 03 • PC 0–3</span>
+              <span class="hud-song-meta" id="hud-song-meta">142 BPM • D Nat Min • Std</span>
+            </div>
+            <div class="hud-song-title" id="hud-song-name">Song 1</div>
+          </div>
+          <button class="hud-step-btn" onclick="send({cmd:'step_song',delta:1})" title="Next Song">▶</button>
+        </div>
+
+        <div class="hud-ch-display">
+          <div class="hud-ch-name" id="hud-ch-name">RHYTHM</div>
+          <div class="hud-ch-sub">
+            <div class="hud-scene-active" id="hud-scene-name">SCENE 1 • MAIN RIFF</div>
+            <div class="hud-rig-line" id="hud-cab-line">4x12 V30 • 808 BOOST</div>
+          </div>
+        </div>
+
+        <div class="hud-chain" id="hud-chain">
+          <div class="hud-led" data-led="gate" style="--led-col:#3cd47e;"><span class="dot"></span>GATE</div>
+          <div class="hud-led" data-led="drop" style="--led-col:#e16cff;"><span class="dot"></span>DROP</div>
+          <div class="hud-led" data-led="wah" style="--led-col:#ffc648;"><span class="dot"></span>WAH</div>
+          <div class="hud-led" data-led="boost" style="--led-col:#3cd47e;"><span class="dot"></span>BOOST</div>
+          <div class="hud-led" data-led="dual" style="--led-col:#f59e56;"><span class="dot"></span>DUAL</div>
+          <div class="hud-led" data-led="eq" style="--led-col:#f2b63d;"><span class="dot"></span>MARK EQ</div>
+          <div class="hud-led" data-led="cab" style="--led-col:#e82436;"><span class="dot"></span>CAB</div>
+          <div class="hud-led" data-led="dbl" style="--led-col:#b078ff;"><span class="dot"></span>DOUBLER</div>
+          <div class="hud-led" data-led="chor" style="--led-col:#48e0b9;"><span class="dot"></span>CHORUS</div>
+          <div class="hud-led" data-led="dly" style="--led-col:#4cc9f0;"><span class="dot"></span>DELAY</div>
+          <div class="hud-led" data-led="rev" style="--led-col:#8aa8ff;"><span class="dot"></span>REVERB</div>
+          <div class="hud-led" data-led="harm" style="--led-col:#f576b2;"><span class="dot"></span>HARM</div>
+        </div>
+      </div>
+
+      <!-- RIGHT: LIVE METERS + AMP & EQ SNAPSHOT -->
+      <div class="hud-panel">
+        <div class="hud-meters">
+          <div class="hud-m-row">
+            <span class="hud-m-lbl">IN DI</span>
+            <div class="hud-m-track"><div class="hud-m-sweet"></div><div class="hud-m-fill" id="hud-m-in"></div></div>
+            <span class="hud-m-val" id="hud-v-in">-- dB</span>
+          </div>
+          <div class="hud-m-row">
+            <span class="hud-m-lbl">FOH 1-2</span>
+            <div class="hud-m-track"><div class="hud-m-fill" id="hud-m-foh"></div></div>
+            <span class="hud-m-val" id="hud-v-foh">MIX CUT</span>
+          </div>
+          <div class="hud-m-row">
+            <span class="hud-m-lbl">IEM 3-4</span>
+            <div class="hud-m-track"><div class="hud-m-fill" id="hud-m-iem"></div></div>
+            <span class="hud-m-val" id="hud-v-iem">THUMP</span>
+          </div>
+          <div class="hud-m-row">
+            <span class="hud-m-lbl">CHUG GR</span>
+            <div class="hud-m-track"><div class="hud-m-fill gr" id="hud-m-gr"></div></div>
+            <span class="hud-m-val" id="hud-v-gr">-0.0 dB</span>
+          </div>
+        </div>
+
+        <div class="hud-next-strip">
+          <span id="hud-next-song">NEXT: --</span>
+          <strong id="hud-dly-chip">1/8D • 317 ms</strong>
+        </div>
+
+        <div class="hud-tone-row">
+          <div class="hud-knobs">
+            <div class="hud-knob"><span>GAIN</span><strong id="hk-gain">5.8</strong></div>
+            <div class="hud-knob"><span>BASS</span><strong id="hk-bass">5.4</strong></div>
+            <div class="hud-knob"><span>MID</span><strong id="hk-mid">5.6</strong></div>
+            <div class="hud-knob"><span>TREB</span><strong id="hk-treble">5.6</strong></div>
+            <div class="hud-knob"><span>PRES</span><strong id="hk-presence">5.4</strong></div>
+            <div class="hud-knob"><span>MSTR</span><strong id="hk-output_db">0.0</strong></div>
+          </div>
+          <div class="hud-mini-eq">
+            <div class="hud-mini-eq-hd">
+              <span>MARK V EQ</span>
+              <span id="hud-eq-state" style="color:var(--eq);">ON</span>
+            </div>
+            <div class="hud-mini-eq-bars">
+              <div class="hud-eq-col"><div class="hud-eq-bar" id="heq-mark_eq_80"></div></div>
+              <div class="hud-eq-col"><div class="hud-eq-bar" id="heq-mark_eq_240"></div></div>
+              <div class="hud-eq-col"><div class="hud-eq-bar" id="heq-mark_eq_750"></div></div>
+              <div class="hud-eq-col"><div class="hud-eq-bar" id="heq-mark_eq_2200"></div></div>
+              <div class="hud-eq-col"><div class="hud-eq-bar" id="heq-mark_eq_6600"></div></div>
+            </div>
+            <div class="hud-mini-eq-lbls">
+              <span>80</span><span>240</span><span>750</span><span>2.2</span><span>6.6</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- BOTTOM 4x1 SCENE BLADES -->
+    <div class="hud-scenes" id="hud-scenes"></div>
+  </div>
+
   <div class="app-shell">
     <!-- STICKY TOP BAR -->
     <div class="topbar">
@@ -599,6 +1177,7 @@
           <div class="meter-wrap"><span>IN</span><div class="meter-bar"><div class="meter-fill" id="m-in"></div></div></div>
           <div class="meter-wrap"><span>OUT</span><div class="meter-bar"><div class="meter-fill" id="m-out"></div></div></div>
           <span id="cpu-txt" style="font-family:monospace;font-variant-numeric:tabular-nums;min-width:56px;text-align:right;">DSP --%</span>
+          <button class="pill" id="btn-hud-top" style="padding:4px 8px;font-size:10px;" onclick="toggleHudMode(true)" title="Zero-scroll Rack Display HUD">HUD</button>
           <button class="pill" id="btn-tuner-top" style="padding:4px 8px;font-size:10px;" onclick="toggleBool('tuner_enabled')">TUNER</button>
         </div>
       </div>
@@ -1271,9 +1850,15 @@
     function connectWs() {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(`${proto}//${location.host}/ws`);
-      ws.onopen = () => document.getElementById('conn-dot').classList.add('ok');
+      ws.onopen = () => {
+        document.getElementById('conn-dot').classList.add('ok');
+        const hd = document.getElementById('hud-conn-dot');
+        if (hd) hd.classList.add('ok');
+      };
       ws.onclose = () => {
         document.getElementById('conn-dot').classList.remove('ok');
+        const hd = document.getElementById('hud-conn-dot');
+        if (hd) hd.classList.remove('ok');
         setTimeout(connectWs, 1200);
       };
       ws.onmessage = (ev) => {
@@ -1507,6 +2092,8 @@
         tMuteBtn.className = 'pill ' + (tMute ? 'warn-on' : '');
       }
 
+      renderHudState();
+
       // Presets list
       const list = document.getElementById('preset-list');
       list.innerHTML = '';
@@ -1680,6 +2267,259 @@
           tNeedle.style.background = col;
           const pct = Math.max(4, Math.min(96, 50 + (Math.max(-50, Math.min(50, cents)) / 50) * 46));
           tNeedle.style.left = pct + '%';
+        }
+      }
+      renderHudTelemetry(t);
+    }
+
+    function toggleHudMode(force) {
+      const on = typeof force === 'boolean' ? force : !document.body.classList.contains('hud-mode');
+      document.body.classList.toggle('hud-mode', on);
+      const b = document.getElementById('btn-hud-top');
+      if (b) b.className = 'pill ' + (on ? 'fx-on' : '');
+      if (on) renderHudState();
+    }
+
+    function setHudLed(id, on, label) {
+      const el = document.querySelector(`#hud-chain [data-led="${id}"]`);
+      if (!el) return;
+      el.classList.toggle('on', !!on);
+      if (label) {
+        el.innerHTML = `<span class="dot"></span>${label}`;
+      }
+    }
+
+    function renderHudState() {
+      const p = state;
+      if (!p.channel) return;
+      const hud = document.getElementById('rack-hud');
+      if (!hud) return;
+
+      const tOn = !!p.tuner_enabled;
+      const tMute = p.tuner_mute !== false;
+      hud.classList.toggle('tuner-open', tOn);
+      const htBtn = document.getElementById('hud-btn-tuner');
+      if (htBtn) htBtn.className = 'pill ' + (tOn ? 'ok-on' : '');
+      const htMute = document.getElementById('hud-tuner-mute');
+      if (htMute) {
+        htMute.textContent = tMute ? 'MUTED' : 'LIVE OUT';
+        htMute.className = 'pill ' + (tMute ? 'warn-on' : '');
+      }
+
+      const chNames = { acoustic: 'ACOUSTIC', clean: 'CLEAN', crunch: 'CRUNCH', rhythm: 'RHYTHM', lead: 'LEAD' };
+      document.getElementById('hud-ch-name').textContent = chNames[p.channel] || p.channel.toUpperCase();
+
+      const cabParts = [];
+      if (p.cab_enabled) {
+        let cabTxt = (p.active_ir_name || '4x12 V30').replace('Obsidian ', '').replace(' Vintage', '').replace('Greenback 4x12', 'Grnbk');
+        if (p.dual_cab_enabled) {
+          const bShort = (p.active_ir_b_name || 'Cab B').replace('Obsidian ', '').replace(' Vintage', '').replace('Greenback 4x12', 'Grnbk');
+          cabTxt += ` + ${bShort} (${Math.round((p.cab_blend ?? 0.5) * 100)}%)`;
+        }
+        cabParts.push(cabTxt);
+      } else {
+        cabParts.push('CAB BYPASS');
+      }
+      if (p.boost) {
+        const bm = { od808: '808', grind33: '33', tc_pre: 'TC', rat_fuzz: 'RAT' }[p.boost_mode] || 'OD';
+        cabParts.push(bm);
+      }
+      if (p.dual_amp_enabled) {
+        const dv = { grind_5150: '5150', recto_modern: 'RECTO', clean_clarity: 'CLN', valvestate_8100: '8100' }[p.dual_amp_voice] || 'DUAL';
+        cabParts.push(`+${dv}`);
+      }
+      document.getElementById('hud-cab-line').textContent = cabParts.join(' • ');
+
+      // 12 Signal Chain LEDs
+      const dt = p.drop_semitones || 0;
+      const bmLbl = { od808: '808', grind33: '33', tc_pre: 'TC', rat_fuzz: 'RAT' }[p.boost_mode] || 'BOOST';
+      setHudLed('gate', (p.gate_thresh_db ?? -56) > -79.5, 'GATE');
+      setHudLed('drop', dt !== 0, dt ? `DROP ${dt}` : 'DROP');
+      setHudLed('wah', !!p.wah_enabled, 'WAH');
+      setHudLed('boost', !!p.boost, p.boost ? bmLbl : 'BOOST');
+      setHudLed('dual', !!p.dual_amp_enabled, 'DUAL');
+      setHudLed('eq', !!p.mark_eq_enabled, 'MARK EQ');
+      setHudLed('cab', !!p.cab_enabled, p.dual_cab_enabled ? 'CAB A+B' : 'CAB');
+      setHudLed('dbl', !!p.doubler_enabled, 'DOUBLER');
+      setHudLed('chor', !!p.chorus_enabled, 'CHORUS');
+      const dSync = p.delay_sync || 'free';
+      setHudLed('dly', !!p.delay_enabled, p.delay_enabled && dSync !== 'free' ? `DLY ${dSync}` : 'DELAY');
+      setHudLed('rev', !!p.reverb_enabled, (p.reverb_shimmer || 0) > 0.05 ? 'SHIM' : 'REVERB');
+      setHudLed('harm', !!p.harm_enabled, 'HARM');
+
+      // Amp Knob Readout Snapshot
+      const setTxt = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
+      setTxt('hk-gain', ((p.gain ?? 0.58) * 10).toFixed(1));
+      setTxt('hk-bass', ((p.bass ?? 0.54) * 10).toFixed(1));
+      setTxt('hk-mid', ((p.mid ?? 0.56) * 10).toFixed(1));
+      setTxt('hk-treble', ((p.treble ?? 0.56) * 10).toFixed(1));
+      setTxt('hk-presence', ((p.presence ?? 0.54) * 10).toFixed(1));
+      const odb = p.output_db ?? 0;
+      setTxt('hk-output_db', (odb >= 0 ? '+' : '') + odb.toFixed(1));
+
+      // Mini 5-Band Mark V EQ Curve
+      const eqSt = document.getElementById('hud-eq-state');
+      if (eqSt) {
+        eqSt.textContent = p.mark_eq_enabled ? 'ON' : 'OFF';
+        eqSt.style.color = p.mark_eq_enabled ? 'var(--eq)' : '#5b6070';
+      }
+      ['mark_eq_80','mark_eq_240','mark_eq_750','mark_eq_2200','mark_eq_6600'].forEach(k => {
+        const bar = document.getElementById('heq-' + k);
+        if (!bar) return;
+        const db = p[k] || 0;
+        const pct = ((12 - db) / 24) * 100;
+        bar.style.top = Math.min(50, pct) + '%';
+        bar.style.height = Math.max(4, Math.abs(pct - 50)) + '%';
+        bar.style.opacity = p.mark_eq_enabled ? '1' : '0.28';
+      });
+
+      // FOH / IEM status tags
+      const fohEl = document.getElementById('hud-v-foh');
+      if (fohEl) {
+        fohEl.textContent = p.foh_mute ? 'MUTED' : (p.foh_room_thump ? 'THUMP' : 'MIX CUT');
+        fohEl.style.color = p.foh_mute ? '#ff4848' : '#d6dae6';
+      }
+      const iemEl = document.getElementById('hud-v-iem');
+      if (iemEl) {
+        iemEl.textContent = p.iem_mute ? 'MUTED' : (p.iem_room_thump ? 'THUMP' : 'MIX CUT');
+        iemEl.style.color = p.iem_mute ? '#ff4848' : '#d6dae6';
+      }
+
+      // Song & 4x1 Scene Blades
+      const songs = setlist.songs || [];
+      if (!songs.length) return;
+      const sIdx = Math.min(setlist.active_song_idx || 0, songs.length - 1);
+      const scIdx = Math.min(setlist.active_scene_idx || 0, 3);
+      const song = songs[sIdx];
+      const isBank4 = (setlist.midi_pc_mode || 'bank4') === 'bank4';
+      const pcStart = isBank4 ? sIdx * 4 : 0;
+
+      setTxt('hud-song-num', `SONG ${pad2(sIdx + 1)} / ${pad2(songs.length)} • PC ${pcStart}–${pcStart + 3}`);
+      setTxt('hud-song-name', song.name);
+      const kLbl = KEY_LABELS[song.harm_key || 0] || 'E';
+      const sLbl = SCALE_LABELS[song.harm_scale] || 'Nat Min';
+      const dLbl = song.drop_semitones ? `Drop ${song.drop_semitones > 0 ? '+' : ''}${song.drop_semitones}st` : 'Std';
+      setTxt('hud-song-meta', `${Math.round(song.bpm)} BPM • ${kLbl} ${sLbl} • ${dLbl}`);
+
+      const activeSc = (song.scenes || [])[scIdx];
+      setTxt('hud-scene-name', `SCENE ${scIdx + 1} • ${(activeSc && activeSc.name) || 'SCENE ' + (scIdx + 1)}`);
+      const nextIdx = (sIdx + 1) % songs.length;
+      setTxt('hud-next-song', `NEXT: ${pad2(nextIdx + 1)}. ${songs[nextIdx].name}`);
+      const effMs = calcDelayMs(p.delay_sync || 'free', p.bpm || 120, p.delay_time_ms || 380);
+      setTxt('hud-dly-chip', `${(p.delay_sync || 'free').toUpperCase()} • ${Math.round(effMs)} ms`);
+
+      const grid = document.getElementById('hud-scenes');
+      if (grid) {
+        grid.innerHTML = '';
+        (song.scenes || []).forEach((sc, i) => {
+          const btn = document.createElement('button');
+          btn.className = 'scene-pad' + (i === scIdx ? ' active' : '');
+          const ch = (sc.params && sc.params.channel) || 'rhythm';
+          const col = ACCENTS[ch] || '#e82436';
+          const badges = [ch.toUpperCase()];
+          if (sc.params && sc.params.harm_enabled) badges.push('HARM');
+          if (sc.params && sc.params.delay_enabled) badges.push('DLY');
+          if (sc.params && sc.params.reverb_shimmer > 0.05) badges.push('SHIM');
+          if (sc.params && sc.params.trem_enabled) badges.push(sc.params.trem_stereo > 0.5 ? 'PAN' : 'TREM');
+          if (sc.params && sc.params.phaser_enabled) badges.push('PHAS');
+          btn.innerHTML = `
+            <div class="sc-strip" style="background:${col};box-shadow:0 0 10px ${col}"></div>
+            <div class="sc-head"><span>SC ${i + 1}</span><span>PC ${pcStart + i}</span></div>
+            <div class="sc-name"></div>
+            <div class="sc-sub">${badges.join(' • ')}</div>
+          `;
+          btn.querySelector('.sc-name').textContent = sc.name || `SCENE ${i + 1}`;
+          btn.onclick = () => send({ cmd: 'select_song_scene', song_idx: sIdx, scene_idx: i });
+          grid.appendChild(btn);
+        });
+      }
+    }
+
+    function renderHudTelemetry(t) {
+      const mIn = document.getElementById('hud-m-in');
+      const mFoh = document.getElementById('hud-m-foh');
+      const mIem = document.getElementById('hud-m-iem');
+      const mGr = document.getElementById('hud-m-gr');
+      if (!mIn) return;
+
+      mIn.style.width = peakPct(t.in_peak) + '%';
+      mIn.classList.toggle('hot', t.in_peak > 0.94);
+      mFoh.style.width = peakPct(t.foh_peak) + '%';
+      mFoh.classList.toggle('hot', t.foh_peak > 0.94);
+      mIem.style.width = peakPct(t.iem_peak) + '%';
+      mIem.classList.toggle('hot', t.iem_peak > 0.94);
+      mGr.style.width = Math.min(100, ((t.chug_gr_db || 0) / 8.5) * 100) + '%';
+
+      const inEl = document.getElementById('hud-v-in');
+      const hold = t.in_peak_hold || t.in_peak || 0;
+      if (hold < 0.0056) {
+        inEl.textContent = '-- dB';
+        inEl.style.color = '#8a8d9b';
+      } else {
+        const db = 20 * Math.log10(Math.max(hold, 1e-5));
+        inEl.textContent = `${db.toFixed(1)} dB`;
+        inEl.style.color = db >= -1.0 ? '#ff4848' : (db > -6.0 ? '#fb923c' : '#4cd982');
+      }
+      document.getElementById('hud-v-gr').textContent = `-${(t.chug_gr_db || 0).toFixed(1)} dB`;
+
+      const dspChip = document.getElementById('hud-dsp-chip');
+      if (dspChip) dspChip.textContent = `DSP ${(t.cpu_pct || 0).toFixed(1)}%`;
+
+      const hChip = document.getElementById('hud-health-chip');
+      if (hChip) {
+        const tStr = t.cpu_temp_c >= 0 ? `${t.cpu_temp_c.toFixed(0)}°C` : 'MAC';
+        const xr = t.xrun_count || 0;
+        hChip.textContent = `${tStr} • ${xr} XRUN`;
+        hChip.className = 'hud-stat-chip ' + ((xr > 0 || t.throttled_or_undervolt || t.cpu_temp_c >= 78) ? 'err' : 'ok');
+      }
+      const roB = document.getElementById('hud-ro-badge');
+      if (roB) roB.style.display = t.readonly_fs ? 'inline-block' : 'none';
+      const alB = document.getElementById('hud-alert-badge');
+      if (alB) {
+        const alerts = [];
+        if (t.throttled_or_undervolt) alerts.push('LOW V');
+        if (t.cpu_temp_c >= 78) alerts.push(`${t.cpu_temp_c.toFixed(0)}°C`);
+        if ((t.xrun_count || 0) > 0) alerts.push(`${t.xrun_count} XRUN`);
+        alB.style.display = alerts.length ? 'inline-block' : 'none';
+        alB.textContent = alerts.join(' • ');
+      }
+
+      if (state.tuner_enabled) {
+        const midi = t.tuner_midi ?? -1;
+        const hz = t.tuner_freq_hz || 0;
+        const cents = t.tuner_cents || 0;
+        const locked = midi >= 0 && hz > 0;
+        const inTune = locked && Math.abs(cents) <= 3.0;
+        const close = locked && Math.abs(cents) <= 12.0;
+        const col = !locked ? '#94a3b8' : (inTune ? '#4cd982' : (close ? '#fbbf24' : '#ef4444'));
+        const ov = document.getElementById('hud-tuner-overlay');
+        const noteEl = document.getElementById('hud-tuner-note');
+        const subEl = document.getElementById('hud-tuner-sub');
+        const ndl = document.getElementById('hud-tuner-needle');
+        if (ov) ov.style.borderColor = col;
+        if (noteEl) {
+          noteEl.style.color = col;
+          noteEl.textContent = locked ? (KEY_LABELS[((midi % 12) + 12) % 12] + (Math.floor(midi / 12) - 1)) : '--';
+        }
+        if (subEl) {
+          subEl.textContent = locked ? `${hz.toFixed(1)} Hz • ${cents >= 0 ? '+' : ''}${cents.toFixed(1)} ¢` : 'Pluck an open string...';
+        }
+        const dirEl = document.getElementById('hud-tuner-dir');
+        if (dirEl) {
+          if (locked) {
+            dirEl.style.display = 'inline-block';
+            dirEl.textContent = inTune ? 'IN TUNE' : (cents < 0 ? 'FLAT ▲' : '▼ SHARP');
+            dirEl.style.color = col;
+            dirEl.style.borderColor = col;
+            dirEl.style.background = inTune ? 'rgba(60,212,126,0.16)' : (close ? 'rgba(251,191,36,0.16)' : 'rgba(239,68,68,0.16)');
+          } else {
+            dirEl.style.display = 'none';
+          }
+        }
+        if (ndl) {
+          ndl.style.opacity = locked ? '1' : '0';
+          ndl.style.background = col;
+          ndl.style.left = Math.max(4, Math.min(96, 50 + (Math.max(-50, Math.min(50, cents)) / 50) * 46)) + '%';
         }
       }
     }
@@ -2392,6 +3232,9 @@
     }
 
     renderCaptureControls();
+    if (new URLSearchParams(location.search).get('hud') === '1') {
+      toggleHudMode(true);
+    }
     connectWs();
     // Restore latest Tone Lab capture summary if one already exists in memory
     fetch('/api/diagnostics').then(r => r.json()).then(d => {

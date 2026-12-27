@@ -26,7 +26,7 @@ const MANIFEST_JSON: &str = r##"{
   "description": "7-String Metal Amplifier & Live IEM Rack Controller",
   "start_url": "/",
   "display": "standalone",
-  "orientation": "portrait-primary",
+  "orientation": "any",
   "background_color": "#08080b",
   "theme_color": "#08080b",
   "icons": [
@@ -40,7 +40,7 @@ const MANIFEST_JSON: &str = r##"{
 }"##;
 
 const SERVICE_WORKER_JS: &str = r#"
-const CACHE = 'obsidian7-pwa-v2';
+const CACHE = 'obsidian7-pwa-v3';
 const ASSETS = ['/', '/manifest.json', '/icon.svg'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
