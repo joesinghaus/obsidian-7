@@ -265,11 +265,15 @@ impl RackShared {
         rtrb::Consumer<IrSwapPacket>,
         rtrb::Producer<IrSwapPacket>,
     ) {
-        let env_override = std::env::var("OBSIDIAN_MIDI_MAP")
+        let midi_env = std::env::var("OBSIDIAN_MIDI_MAP")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from);
-        Self::new_with_midi_map(default_config_dir(), env_override)
+        let log_env = std::env::var("OBSIDIAN_LOG_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        Self::new_with_options(default_config_dir(), midi_env, log_env)
     }
 
     pub fn new_in_dir(
@@ -279,22 +283,7 @@ impl RackShared {
         rtrb::Consumer<IrSwapPacket>,
         rtrb::Producer<IrSwapPacket>,
     ) {
-        Self::new_with_midi_map(config_dir, None)
-    }
-
-    pub fn new_with_midi_map(
-        config_dir: PathBuf,
-        midi_map_override: Option<PathBuf>,
-    ) -> (
-        Arc<Self>,
-        rtrb::Consumer<IrSwapPacket>,
-        rtrb::Producer<IrSwapPacket>,
-    ) {
-        let log_dir_env = std::env::var("OBSIDIAN_LOG_DIR")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from);
-        Self::new_with_options(config_dir, midi_map_override, log_dir_env)
+        Self::new_with_options(config_dir, None, None)
     }
 
     pub fn new_with_options(

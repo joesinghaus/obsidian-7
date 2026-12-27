@@ -84,7 +84,7 @@ pub struct MidiMap {
 }
 
 impl Default for MidiMap {
-    /// Default Behringer FCB1010 MIDI layout (100% backward compatible with built-in Obsidian-7 mapping).
+    /// Default Behringer FCB1010 MIDI layout for Obsidian-7.
     fn default() -> Self {
         let mut program_channels = BTreeMap::new();
         program_channels.insert(0, "acoustic".to_string());
@@ -436,7 +436,7 @@ mod tests {
         assert!(!compiled.invert_wah);
         assert!(!compiled.invert_swell);
 
-        // Exact backward-compatible FCB1010 CC table
+        // Default FCB1010 CC table
         assert_eq!(compiled.cc_action(4), Some(MidiCcAction::Wah));
         assert_eq!(compiled.cc_action(11), Some(MidiCcAction::Wah));
         assert_eq!(compiled.cc_action(27), Some(MidiCcAction::Wah));
@@ -457,7 +457,7 @@ mod tests {
         assert_eq!(compiled.cc_action(65), Some(MidiCcAction::Tuner));
         assert_eq!(compiled.cc_action(99), None);
 
-        // Exact backward-compatible PC 0..4 channel mapping
+        // Default PC 0..4 channel mapping
         assert_eq!(compiled.program_channel(0), Some(AmpChannel::Acoustic));
         assert_eq!(compiled.program_channel(1), Some(AmpChannel::Clean));
         assert_eq!(compiled.program_channel(2), Some(AmpChannel::Crunch));

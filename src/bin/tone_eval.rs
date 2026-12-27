@@ -51,7 +51,6 @@ struct CaseEval {
     sustain_hold_s: f32,
     dynamics_range_db: f32,
     harsh_spike_db: f32,
-    #[serde(default)]
     cab_texture_db: f32,
     spectrum: SpectralProfile,
     stage_out: StageMetrics,
@@ -90,9 +89,7 @@ struct Scorecard {
     room_thump: bool,
     patch_note: Option<String>,
     aliasing: AliasingEval,
-    #[serde(default)]
-    linearity: Option<CleanAcousticLinearityEval>,
-    #[serde(default)]
+    linearity: CleanAcousticLinearityEval,
     crunch_touch: Option<CrunchTouchEval>,
     cases: Vec<CaseEval>,
     gates_passed: bool,
@@ -1217,7 +1214,7 @@ fn main() {
         room_thump,
         patch_note: patch_str,
         aliasing: aliasing.clone(),
-        linearity: Some(linearity.clone()),
+        linearity: linearity.clone(),
         crunch_touch: crunch_touch.clone(),
         cases: cases.clone(),
         gates_passed: gate_failures.is_empty(),
