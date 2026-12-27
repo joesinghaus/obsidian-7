@@ -4,6 +4,22 @@ A zero-allocation, real-time **5-channel** 7-string metal guitar amplifier & liv
 
 Voiced for tight, harmonically articulate 7-string metal, progressive crunch, shimmering cleans, and realistic studio-mic'd acoustic tones — with **5 physically modeled built-in cabinets**, **Dual-Cab A/B Blending + Stereo Pan Spread + Auto Phase-Alignment**, **True-Stereo Live Doubler**, **Mesa Mark V 5-band Graphic EQ**, **Parallel Dual-Amp**, **Diatonic Harmonizer**, full stereo FX, **FCB1010** MIDI control, and an offline **Tone Lab (`tone-eval`)** regression suite.
 
+## Screenshots
+
+### Desktop Plugin (VST3 / CLAP — `egui`)
+
+![Obsidian-7 VST3/CLAP — Rhythm Channel, Mark V 5-Band EQ & Dual-Cab Convolver](docs/screenshots/vst-eq-cab-rhythm.png)
+
+| Lead Channel — Drop-Tune, Wah & Stereo FX Rack | Clean Channel — Diatonic Harmonizer, Phaser & Tremolo |
+| :---: | :---: |
+| ![Obsidian-7 VST3/CLAP — Lead Channel & Stereo FX](docs/screenshots/vst-pedals-fx-lead.png) | ![Obsidian-7 VST3/CLAP — Clean Channel & Harmonizer](docs/screenshots/vst-harm-phaser-clean.png) |
+
+### Standalone Rack Mobile PWA (Raspberry Pi 5 / Android / macOS)
+
+| Stage / Song Mode & Setlist | Amp & Parallel Dual Power | Mark V EQ & Dual Cab IR |
+| :---: | :---: | :---: |
+| ![Obsidian-7 PWA — Stage Mode](docs/screenshots/pwa-stage-rhythm.png) | ![Obsidian-7 PWA — Amp Controls](docs/screenshots/pwa-amp-rhythm.png) | ![Obsidian-7 PWA — Mark V EQ & Dual Cab](docs/screenshots/pwa-eq-cab-lead.png) |
+
 ## Signal Chain
 
 ```text
