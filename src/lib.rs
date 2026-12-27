@@ -1454,4 +1454,60 @@ mod tests {
         }
         assert!(r_diff > 100.0, "Doubler collapsed stereo Dual-Cab R back to mono: {r_diff}");
     }
+
+    #[test]
+    fn acoustic_channel_stays_clean_without_waveshaper_clipping() {
+        let sr = 48_000.0_f64;
+        let mut amp = MetalAmp::new(sr);
+        let ctrl = AmpControl {
+            channel: AmpChannel::Acoustic,
+            gain: 0.50,
+            tight_hz: 80.0,
+            boost: false,
+            bass: 0.52,
+            mid: 0.48,
+            treble: 0.52,
+            depth: 0.50,
+            presence: 0.52,
+            oversample: true,
+            ..AmpControl::default()
+        };
+
+        // Feed a hot -6 dBFS (0.50 peak) 300 Hz sine (well below the 1.0-3.5 kHz bronze
+        // overtone exciter band) and verify 3rd-harmonic (900 Hz) waveshaper distortion is
+        // virtually absent (> 40 dB below fundamental). Previously, `thresh = 2.5` clipped
+        // this signal heavily and generated strong odd-order fuzz.
+        let n_total = 16_384usize;
+        let skip = 8_192usize;
+        let f0 = 300.0_f64;
+        let mut out = Vec::with_capacity(n_total);
+        for n in 0..n_total {
+            let x = 0.50 * (2.0 * std::f64::consts::PI * f0 * n as f64 / sr).sin() as f32;
+            out.push(amp.process(x, &ctrl));
+        }
+
+        let dft_mag = |freq: f64| -> f64 {
+            let slice = &out[skip..];
+            let (mut re, mut im) = (0.0_f64, 0.0_f64);
+            for (i, &s) in slice.iter().enumerate() {
+                let ph = 2.0 * std::f64::consts::PI * freq * i as f64 / sr;
+                re += s as f64 * ph.cos();
+                im -= s as f64 * ph.sin();
+            }
+            (re * re + im * im).sqrt() / slice.len() as f64
+        };
+
+        let h1 = dft_mag(f0);
+        let h3 = dft_mag(3.0 * f0);
+        let h5 = dft_mag(5.0 * f0);
+        let thd_odd_db = 20.0 * ((h3 * h3 + h5 * h5).sqrt() / h1.max(1e-12)).max(1e-12).log10();
+        assert!(
+            h1 > 0.1,
+            "Acoustic output collapsed unexpectedly: h1={h1:.4}"
+        );
+        assert!(
+            thd_odd_db < -40.0,
+            "Acoustic channel clipped hot -6 dBFS input! odd-harmonic distortion = {thd_odd_db:.1} dB (h1={h1:.4}, h3={h3:.5}, h5={h5:.5})"
+        );
+    }
 }

@@ -319,7 +319,7 @@ impl MetalAmp {
             clean_env: 0.0,
             clean_scoop: TptSvf::new(os_sr, SvfMode::Bell, 420.0, 0.90, -1.2),
             clean_air: TptSvf::new(os_sr, SvfMode::HighShelf, 4800.0, 0.707, 1.2),
-            ac_dehumbuck: TptSvf::new(os_sr, SvfMode::Bell, 660.0, 0.64, -7.4),
+            ac_dehumbuck: TptSvf::new(os_sr, SvfMode::Bell, 660.0, 0.64, -8.0),
             ac_brilliance: TptSvf::new(os_sr, SvfMode::HighShelf, 2800.0, 0.707, 3.6),
             ac_sparkle: TptSvf::new(os_sr, SvfMode::HighShelf, 7000.0, 0.707, 3.0),
             ac_snap_hp: OnePoleHp::new(os_sr, 2600.0),
@@ -395,7 +395,7 @@ impl MetalAmp {
         let os = self.os_sr as f32;
         self.clean_att = (-1.0 / (0.012 * os)).exp();
         self.clean_rel = (-1.0 / (0.180 * os)).exp();
-        self.ac_comp_att = (-1.0 / (0.0035 * os)).exp();
+        self.ac_comp_att = (-1.0 / (0.0012 * os)).exp();
         self.ac_comp_rel = (-1.0 / (0.145 * os)).exp();
         self.ac_fast_att = (-1.0 / (0.0018 * os)).exp();
         self.ac_slow_att = (-1.0 / (0.028 * os)).exp();
@@ -678,16 +678,16 @@ impl MetalAmp {
 
     #[inline(always)]
     fn process_acoustic_preamp(&mut self, input: f32, gain: f32) -> f32 {
-        // 1. Studio LA-2A-style optical leveling: fast peak catch (1.8 ms) + musical optical
-        //    release (145 ms) brings Acoustic up to live stage unity (~-17.5 dBFS) alongside
-        //    Clean/Rhythm while catching hot strum transients with zero clipping.
+        // 1. Studio LA-2A-style soft-knee optical leveling: smooth peak catch (1.2 ms) +
+        //    musical optical release (145 ms) with progressive knee lifts quiet arpeggios
+        //    to live unity (~-18 dBFS) while smoothly taming hot strums with zero clipping.
         let abs_x = input.abs();
         if abs_x > self.clean_env {
-            self.clean_env = self.ac_fast_att * self.clean_env + (1.0 - self.ac_fast_att) * abs_x;
+            self.clean_env = self.ac_comp_att * self.clean_env + (1.0 - self.ac_comp_att) * abs_x;
         } else {
             self.clean_env = self.ac_comp_rel * self.clean_env + (1.0 - self.ac_comp_rel) * abs_x;
         }
-        let comp = 1.0 / (1.0 + self.clean_env * 18.8);
+        let comp = 1.0 / (1.0 + self.clean_env * 16.0 + self.clean_env * self.clean_env * 28.0);
 
         // 2. Natural bronze-string pick transient shaper (2.6-11.5 kHz plectrum-on-string snap)
         if abs_x > self.ac_fast_env {
@@ -1062,18 +1062,27 @@ impl MetalAmp {
     /// into the audible speaker passband!).
     #[inline(always)]
     fn process_power_nonlinear_sample(&mut self, pre_out: f32, ctrl: &AmpControl) -> f32 {
-        if matches!(ctrl.channel, AmpChannel::Clean | AmpChannel::Acoustic) {
-            let gain_scale = if ctrl.channel == AmpChannel::Acoustic {
-                7.6
+        if ctrl.channel == AmpChannel::Acoustic {
+            // True linear high-headroom studio acoustic stage: zero waveshaper clipping!
+            // Uses `sag_env` as a transparent gain-envelope peak guard (instant peak catch,
+            // smooth 105 ms release) ONLY above `CEIL`, so normal chords & hot strums pass
+            // 100% distortion-free while sharp 1 ms pluck spikes stay below the bus limiter.
+            let c = pre_out * 7.0;
+            let abs_c = c.abs();
+            if abs_c > self.sag_env {
+                self.sag_env = abs_c;
             } else {
-                6.2
-            };
-            let c = pre_out * gain_scale;
-            let thresh = if ctrl.channel == AmpChannel::Acoustic {
-                2.5
+                self.sag_env *= self.sag_rel;
+            }
+            const CEIL: f32 = 5.2;
+            if self.sag_env > CEIL {
+                c * (CEIL / self.sag_env)
             } else {
-                2.6
-            };
+                c
+            }
+        } else if ctrl.channel == AmpChannel::Clean {
+            let c = pre_out * 6.2;
+            let thresh = 3.8;
             if c.abs() > thresh {
                 let sgn = c.signum();
                 let over = c.abs() - thresh;
