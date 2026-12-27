@@ -714,14 +714,35 @@ impl RackShared {
             .ok_or_else(|| format!("Unknown factory preset '{id}'"))?;
         let label = preset.name.clone().unwrap_or_else(|| id.to_string());
         let cab = preset.builtin_cab_enum();
+        let cab_b = preset.builtin_cab_b_enum();
         if let Ok(mut p) = self.params.write() {
             p.tone = preset;
             p.clamp_all();
         }
         self.load_builtin_cab(cab);
+        self.load_builtin_cab_b(cab_b);
         self.save_last_state();
         self.broadcast_state();
         Ok(label)
+    }
+
+    /// Reset the active tone and cab IRs back to factory default while preserving
+    /// soundcheck FOH/IEM routing & trims, setlist, user presets, and MIDI map.
+    pub fn reset_to_default(&self) {
+        let default_tone = ObsidianPreset::default();
+        let cab = default_tone.builtin_cab_enum();
+        let cab_b = default_tone.builtin_cab_b_enum();
+        if let Ok(mut p) = self.params.write() {
+            p.tone = default_tone;
+            p.auto_eq = true;
+            p.bpm = 120.0;
+            p.swell_pedal = 1.0;
+            p.clamp_all();
+        }
+        self.load_builtin_cab(cab);
+        self.load_builtin_cab_b(cab_b);
+        self.save_last_state();
+        self.broadcast_state();
     }
 
     /// Recall a Song & Scene (`0..3`) with 0 ms glitch-free switching:
@@ -1415,6 +1436,81 @@ mod tests {
             // Reset restores default FCB1010 map
             restarted.reset_midi_map().unwrap();
             assert_eq!(restarted.get_midi_map(), MidiMap::default());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_to_default_restores_factory_tone_and_preserves_routing() {
+        let dir = std::env::temp_dir().join("obsidian7_reset_default_test");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        {
+            let (shared, mut ir_rx, _tx) = RackShared::new_in_dir(dir.clone());
+            {
+                let mut p = shared.params.write().unwrap();
+                p.channel = "lead".to_string();
+                p.gain = 0.91;
+                p.comp_enabled = true;
+                p.dual_amp_enabled = true;
+                p.dual_cab_enabled = true;
+                p.mark_eq_enabled = true;
+                p.custom_ir_path = Some("/tmp/fake_a.wav".to_string());
+                p.custom_ir_b_path = Some("/tmp/fake_b.wav".to_string());
+                p.auto_eq = false;
+                p.bpm = 175.0;
+                p.swell_pedal = 0.25;
+                // Soundcheck routing that must be preserved
+                p.foh_trim_db = -4.5;
+                p.foh_room_thump = true;
+                p.iem_trim_db = 3.0;
+                p.iem_mute = true;
+            }
+            shared.save_user_preset("My Saved Tone").unwrap();
+
+            shared.reset_to_default();
+
+            let p = shared.params.read().unwrap();
+            let def = ObsidianPreset::default();
+            assert_eq!(p.channel, def.channel);
+            assert!((p.gain - def.gain).abs() < 1e-5);
+            assert!(!p.comp_enabled);
+            assert!(!p.dual_amp_enabled);
+            assert!(!p.dual_cab_enabled);
+            assert!(!p.mark_eq_enabled);
+            assert!(p.custom_ir_path.is_none());
+            assert!(p.custom_ir_b_path.is_none());
+            assert!(p.auto_eq);
+            assert!((p.bpm - 120.0).abs() < 1e-5);
+            assert!((p.swell_pedal - 1.0).abs() < 1e-5);
+            // Preserved routing & saved presets
+            assert!((p.foh_trim_db + 4.5).abs() < 1e-5);
+            assert!(p.foh_room_thump);
+            assert!((p.iem_trim_db - 3.0).abs() < 1e-5);
+            assert!(p.iem_mute);
+            assert!(shared.presets.read().unwrap().contains_key("My Saved Tone"));
+
+            // Both Cab A (slot 0) and Cab B (slot 1) IR packets pushed
+            let mut saw_a = false;
+            let mut saw_b = false;
+            while let Ok(pkt) = ir_rx.pop() {
+                if pkt.slot == 0 {
+                    saw_a = true;
+                }
+                if pkt.slot == 1 {
+                    saw_b = true;
+                }
+            }
+            assert!(saw_a && saw_b, "Both Cab A and Cab B IRs must reset");
+        }
+
+        // Verify persisted last_state.json reflects the reset across restart
+        {
+            let (restarted, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+            let p = restarted.params.read().unwrap();
+            assert_eq!(p.channel, ObsidianPreset::default().channel);
+            assert!((p.foh_trim_db + 4.5).abs() < 1e-5);
         }
 
         let _ = std::fs::remove_dir_all(&dir);

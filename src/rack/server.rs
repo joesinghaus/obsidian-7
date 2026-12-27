@@ -71,7 +71,7 @@ const MANIFEST_JSON: &str = r##"{
 }"##;
 
 const SERVICE_WORKER_JS: &str = r#"
-const CACHE = 'obsidian7-pwa-v7';
+const CACHE = 'obsidian7-pwa-v8';
 const ASSETS = [
   '/',
   '/styles.css',
@@ -135,6 +135,7 @@ enum ClientCommand {
     SavePreset { name: String },
     LoadPreset { name: String },
     LoadFactoryPreset { id: String },
+    ResetDefault,
     DeletePreset { name: String },
     ResetPeakHold,
     // Song Mode, Setlist & Live Tap Tempo
@@ -1316,6 +1317,10 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             Ok(label) => shared.broadcast_notice("ok", format!("Factory: {label}")),
             Err(e) => shared.broadcast_notice("err", e),
         },
+        ClientCommand::ResetDefault => {
+            shared.reset_to_default();
+            shared.broadcast_notice("ok", "Reset tone to factory default");
+        }
         ClientCommand::DeletePreset { name } => match shared.delete_user_preset(&name) {
             Ok(()) => shared.broadcast_notice("ok", format!("Deleted '{name}'")),
             Err(e) => shared.broadcast_notice("err", e),

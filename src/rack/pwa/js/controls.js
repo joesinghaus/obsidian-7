@@ -453,6 +453,11 @@ export function savePreset() {
   inp.value = '';
 }
 
+export function resetDefaultTone() {
+  if (!confirm('Reset current tone to factory default? (FOH/IEM trims, setlist, and saved presets are preserved.)')) return;
+  send({ cmd: 'reset_default' });
+}
+
 export function exportPresetJson() {
   window.location.href = '/api/preset/export';
   showToast('Exported current tone (.json) — loadable in Ableton VST3/CLAP');
