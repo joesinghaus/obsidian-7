@@ -1791,7 +1791,18 @@
           <div>Health: <strong id="hw-health" style="color:var(--ok);">Checking...</strong></div>
           <details style="margin-top:6px;">
             <summary style="cursor:pointer;color:var(--muted);font-size:11px;font-weight:700;letter-spacing:0.06em;">MIDI MAP</summary>
-            <div style="margin-top:4px;font-size:11px;"><code>PC 0–127</code> Songs×4 / Scenes • <code>CC 31/32</code> Song • <code>CC 64</code> Tap • <code>CC 65</code> Tuner • <code>CC 4/7</code> Wah/Swell • <code>CC 20–30</code> FX</div>
+            <div style="margin-top:6px;">
+              <div class="pill-row" style="margin-bottom:6px;">
+                <button class="pill fx-on" onclick="exportMidiMapJson()">EXPORT</button>
+                <label class="pill ok-on" style="cursor:pointer;">
+                  IMPORT .JSON
+                  <input type="file" accept=".json,application/json" style="display:none;" onchange="importMidiMapJson(this)" />
+                </label>
+                <button class="pill" onclick="resetMidiMap()">RESET</button>
+              </div>
+              <div id="midi-map-meta" style="font-size:11px;color:var(--muted);margin-bottom:4px;"></div>
+              <div id="midi-map-body" style="font-size:11px;line-height:1.65;color:var(--text);"></div>
+            </div>
           </details>
         </div>
       </div>
@@ -1817,6 +1828,7 @@
     let state = {};
     let presets = [];
     let setlist = { song_mode_enabled: true, midi_pc_mode: 'bank4', active_song_idx: 0, active_scene_idx: 0, songs: [] };
+    let midiMap = null;
     let editingSongIdx = null;
     let ws = null;
 
@@ -1867,6 +1879,10 @@
           state = msg.params;
           presets = msg.presets || [];
           if (msg.setlist) setlist = msg.setlist;
+          if (msg.midi_map) {
+            midiMap = msg.midi_map;
+            renderMidiMap();
+          }
           renderState();
         } else if (msg.type === 'telemetry') {
           renderTelemetry(msg);
@@ -2865,6 +2881,106 @@
       input.value = '';
     }
 
+    const MIDI_ACTION_LABELS = {
+      wah: 'Wah',
+      volume_swell: 'Swell',
+      boost: 'Boost',
+      mark_eq: 'Mark EQ',
+      doubler: 'Doubler',
+      chorus: 'Chorus',
+      delay: 'Delay',
+      reverb: 'Reverb',
+      room_thump: 'Room Thump',
+      harmonizer: 'Harmonizer',
+      phaser: 'Phaser',
+      tremolo: 'Tremolo',
+      prev_song: 'Prev Song',
+      next_song: 'Next Song',
+      tap_tempo: 'Tap Tempo',
+      tuner: 'Tuner'
+    };
+
+    function renderMidiMap() {
+      const metaEl = document.getElementById('midi-map-meta');
+      const bodyEl = document.getElementById('midi-map-body');
+      if (!metaEl || !bodyEl || !midiMap) return;
+
+      const chTxt = midiMap.midi_channel ? `Ch ${midiMap.midi_channel}` : 'Omni (All Ch)';
+      const thrTxt = `Toggle >= ${midiMap.toggle_threshold ?? 64}`;
+      const inv = [];
+      if (midiMap.invert_wah) inv.push('Inv Wah');
+      if (midiMap.invert_swell) inv.push('Inv Swell');
+      metaEl.textContent = [chTxt, thrTxt, ...inv].join(' • ');
+
+      const lines = [];
+      const pcEntries = Object.entries(midiMap.program_channels || {})
+        .sort((a, b) => Number(a[0]) - Number(b[0]));
+      if (pcEntries.length) {
+        const pcHtml = pcEntries
+          .map(([pc, ch]) => `<code>PC ${Number(pc)}</code> ${String(ch).toUpperCase()}`)
+          .join(' • ');
+        lines.push(`<div><strong style="color:var(--muted);">Preset PC:</strong> ${pcHtml}</div>`);
+      }
+
+      const ccEntries = Object.entries(midiMap.cc || {})
+        .sort((a, b) => Number(a[0]) - Number(b[0]));
+      if (ccEntries.length) {
+        const ccHtml = ccEntries
+          .map(([cc, act]) => `<code>CC ${Number(cc)}</code> ${MIDI_ACTION_LABELS[act] || act}`)
+          .join(' • ');
+        lines.push(`<div style="margin-top:3px;"><strong style="color:var(--muted);">CC:</strong> ${ccHtml}</div>`);
+      } else {
+        lines.push('<div style="color:var(--muted);">No CC bindings configured.</div>');
+      }
+      bodyEl.innerHTML = lines.join('');
+    }
+
+    function exportMidiMapJson() {
+      window.location.href = '/api/midi_map/export';
+      showToast('Exported MIDI map (obsidian7_midi_map.json)');
+    }
+
+    async function importMidiMapJson(input) {
+      if (!input.files || !input.files[0]) return;
+      const fd = new FormData();
+      fd.append('file', input.files[0]);
+      try {
+        const res = await fetch('/api/midi_map/import', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (data.ok) {
+          if (data.midi_map) {
+            midiMap = data.midi_map;
+            renderMidiMap();
+          }
+          showToast('Imported MIDI map (live)');
+        } else {
+          showToast(`Error: ${data.error}`);
+        }
+      } catch (e) {
+        showToast('MIDI map import failed');
+      }
+      input.value = '';
+    }
+
+    async function resetMidiMap() {
+      if (!confirm('Reset MIDI map back to default Behringer FCB1010 mapping?')) return;
+      try {
+        const res = await fetch('/api/midi_map/reset', { method: 'POST' });
+        const data = await res.json();
+        if (data.ok) {
+          if (data.midi_map) {
+            midiMap = data.midi_map;
+            renderMidiMap();
+          }
+          showToast('MIDI map reset to FCB1010 defaults');
+        } else {
+          showToast(`Error: ${data.error}`);
+        }
+      } catch (e) {
+        showToast('MIDI map reset failed');
+      }
+    }
+
     async function triggerShowMode() {
       const ok = confirm(
         'Enable SHOW MODE (Radio Silence)?\n\n' +
@@ -3236,9 +3352,15 @@
       toggleHudMode(true);
     }
     connectWs();
-    // Restore latest Tone Lab capture summary if one already exists in memory
+    // Restore latest Tone Lab capture summary & active MIDI map on initial load
     fetch('/api/diagnostics').then(r => r.json()).then(d => {
       if (d && d.last_capture) renderToneLabReport(d.last_capture);
+    }).catch(() => {});
+    fetch('/api/midi_map').then(r => r.json()).then(m => {
+      if (m && m.cc) {
+        midiMap = m;
+        renderMidiMap();
+      }
     }).catch(() => {});
   </script>
 </body>
