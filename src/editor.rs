@@ -347,13 +347,8 @@ impl ObsidianEguiApp {
     }
 }
 
-impl NiceEguiApp for ObsidianEguiApp {
-    fn build(
-        &mut self,
-        egui_ctx: egui::Context,
-        nice_gui_ctx: GuiContext,
-        _frame: &mut Frame,
-    ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
+impl ObsidianEguiApp {
+    fn apply_visuals(egui_ctx: &egui::Context) {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = Color32::from_rgb(9, 9, 12);
         visuals.window_fill = Color32::from_rgb(9, 9, 12);
@@ -367,16 +362,9 @@ impl NiceEguiApp for ObsidianEguiApp {
         visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(104, 108, 124));
         visuals.widgets.active.bg_stroke = Stroke::new(1.0, Color32::from_rgb(152, 156, 174));
         egui_ctx.set_visuals(visuals);
-
-        self.gui_ctx = Some(nice_gui_ctx);
-        Ok(())
     }
 
-    fn editor_closed(&mut self) {
-        self.gui_ctx = None;
-    }
-
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut Frame) {
+    fn draw_ui(&mut self, ui: &mut Ui) {
         self.ir_bridge.drain_recycled();
 
         let Some(gui_ctx) = self.gui_ctx.clone() else {
@@ -716,21 +704,21 @@ impl NiceEguiApp for ObsidianEguiApp {
                             );
                         });
 
-                        ui.add_space(8.0);
+                        ui.add_space(4.0);
 
                         // Bottom sub-row: MASTER + Parallel DUAL AMP Blender
                         let dual_col = Color32::from_rgb(245, 158, 86);
                         ui.horizontal(|ui| {
                             ui.add_space(4.0);
-                            draw_knob(ui, &self.params.output_db, &setter, "MASTER", 46.0, accent);
+                            draw_knob(ui, &self.params.output_db, &setter, "MASTER", 44.0, accent);
                             ui.add_space(16.0);
 
                             // Subtle framed Dual-Amp module
                             egui::Frame::NONE
-                                .fill(Color32::from_rgb(17, 20, 26))
-                                .stroke(Stroke::new(1.0, Color32::from_rgb(44, 50, 62)))
-                                .corner_radius(CornerRadius::same(5))
-                                .inner_margin(egui::Margin::symmetric(10, 6))
+                                .fill(Color32::from_rgb(13, 14, 18))
+                                .stroke(Stroke::new(1.0, Color32::from_rgb(44, 46, 56)))
+                                .corner_radius(CornerRadius::same(3))
+                                .inner_margin(egui::Margin::symmetric(9, 4))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.vertical(|ui| {
@@ -749,7 +737,7 @@ impl NiceEguiApp for ObsidianEguiApp {
                                                     );
                                                 }
                                             });
-                                            ui.add_space(5.0);
+                                            ui.add_space(4.0);
                                             ui.horizontal(|ui| {
                                                 let dv = self.params.dual_amp_voice.value();
                                                 for (v, lbl) in [
@@ -774,7 +762,7 @@ impl NiceEguiApp for ObsidianEguiApp {
                                             &self.params.dual_amp_blend,
                                             &setter,
                                             "BLEND",
-                                            42.0,
+                                            38.0,
                                             dual_col,
                                         );
                                     });
@@ -892,6 +880,27 @@ impl NiceEguiApp for ObsidianEguiApp {
         if self.telemetry.tuner_enabled.load(Ordering::Relaxed) {
             self.ui_tuner_overlay(ui.ctx());
         }
+    }
+}
+
+impl NiceEguiApp for ObsidianEguiApp {
+    fn build(
+        &mut self,
+        egui_ctx: egui::Context,
+        nice_gui_ctx: GuiContext,
+        _frame: &mut Frame,
+    ) -> Result<(), nice_plug_egui::baseview::HandlerError> {
+        Self::apply_visuals(&egui_ctx);
+        self.gui_ctx = Some(nice_gui_ctx);
+        Ok(())
+    }
+
+    fn editor_closed(&mut self) {
+        self.gui_ctx = None;
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut Frame) {
+        self.draw_ui(ui);
     }
 }
 
@@ -1078,8 +1087,8 @@ impl ObsidianEguiApp {
             // --- RIGHT STACK (472 px wide = 848 - 368 - 8; 162 + 8 + 106 = 276 px tall) ---
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                // DUAL CABINET IR CONVOLVER (472 x 162)
-                section_panel(ui, "CABINET IR CONVOLVER (DUAL BLEND & PAN)", 472.0, 162.0, accent, |ui| {
+                // DUAL CABINET IR CONVOLVER (472 x 154)
+                section_panel(ui, "CABINET IR CONVOLVER (DUAL BLEND & PAN)", 472.0, 154.0, accent, |ui| {
                     // Row 1: Cab A
                     ui.horizontal(|ui| {
                         let cab_on = self.params.cab_enabled.value();
@@ -1140,7 +1149,7 @@ impl ObsidianEguiApp {
                         });
                     });
 
-                    ui.add_space(4.0);
+                    ui.add_space(2.0);
 
                     // Row 2: Cab B
                     let dual_cab_on = self.params.dual_cab_enabled.value();
@@ -1200,7 +1209,7 @@ impl ObsidianEguiApp {
                         });
                     });
 
-                    ui.add_space(5.0);
+                    ui.add_space(3.0);
 
                     // Row 3: Dual-Cab Blend, Stereo Spread & Auto Phase Align
                     ui.horizontal(|ui| {
@@ -1263,7 +1272,7 @@ impl ObsidianEguiApp {
                         });
                     });
 
-                    ui.add_space(5.0);
+                    ui.add_space(3.0);
 
                     let ir_label = self
                         .telemetry
@@ -1317,10 +1326,10 @@ impl ObsidianEguiApp {
                         });
                 });
 
-                // CHUG CONTROL & ROOM THUMP / MIX CUT (472 x 106)
-                section_panel(ui, "CHUG CONTROL & LOW-END (170 Hz)", 472.0, 106.0, accent, |ui| {
+                // CHUG CONTROL & ROOM THUMP / MIX CUT (472 x 114)
+                section_panel(ui, "CHUG CONTROL & LOW-END (170 Hz)", 472.0, 114.0, accent, |ui| {
                     ui.horizontal(|ui| {
-                        draw_knob(ui, &self.params.chug_tamer, setter, "TAMER", 48.0, accent);
+                        draw_knob(ui, &self.params.chug_tamer, setter, "TAMER", 40.0, accent);
                         ui.add_space(16.0);
                         ui.vertical(|ui| {
                             ui.add_space(4.0);
@@ -1476,7 +1485,7 @@ impl ObsidianEguiApp {
             });
 
             // --- BOTTOM ROW: STEREO POST-FX RACK (118 + 8 + 196 + 8 + 252 + 8 + 258 = 848 px exact) ---
-            ui.horizontal(|ui| {
+            ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 // 1. LIVE DOUBLER (118 px)
                 let dbl_col = Color32::from_rgb(176, 120, 255);
@@ -1536,13 +1545,13 @@ impl ObsidianEguiApp {
                             }
                         }
                     });
-                    ui.add_space(4.0);
+                    ui.add_space(3.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        draw_knob(ui, &self.params.delay_time_ms, setter, "TIME", 38.0, dly_col);
-                        draw_knob(ui, &self.params.delay_feedback, setter, "FDBK", 38.0, dly_col);
-                        draw_knob(ui, &self.params.delay_mix, setter, "MIX", 38.0, dly_col);
-                        draw_knob(ui, &self.params.delay_duck, setter, "DUCK", 38.0, dly_col);
+                        draw_knob(ui, &self.params.delay_time_ms, setter, "TIME", 36.0, dly_col);
+                        draw_knob(ui, &self.params.delay_feedback, setter, "FDBK", 36.0, dly_col);
+                        draw_knob(ui, &self.params.delay_mix, setter, "MIX", 36.0, dly_col);
+                        draw_knob(ui, &self.params.delay_duck, setter, "DUCK", 36.0, dly_col);
                     });
                 }) {
                     self.set_param(setter, &self.params.delay_enabled, !dly_on);
@@ -1603,7 +1612,7 @@ impl ObsidianEguiApp {
                         } else if det_midi >= 0 {
                             let root_name = midi_note_name(det_midi);
                             let dst_name = midi_note_name(det_midi + det_st.round() as i32);
-                            format!("TRACK: {root_name}  →  {det_st:+.0} st ({dst_name})")
+                            format!("TRACK: {root_name}  ->  {det_st:+.0} st ({dst_name})")
                         } else {
                             "Listening on clean DI...".to_string()
                         };
@@ -1776,7 +1785,7 @@ impl ObsidianEguiApp {
                                 self.set_param(setter, &self.params.trem_stereo, 1.0);
                             }
                             ui.label(
-                                egui::RichText::new("Mono → L/R Pan")
+                                egui::RichText::new("Mono -> L/R Pan")
                                     .font(FontId::proportional(8.5))
                                     .color(Color32::from_rgb(122, 130, 148)),
                             );
@@ -2086,7 +2095,7 @@ fn fx_panel_with_toggle(
                         }
                     });
                 });
-                ui.add_space(10.0);
+                ui.add_space(6.0);
                 add_contents(ui);
             });
         });
@@ -2813,4 +2822,300 @@ fn paint_arc(
         })
         .collect();
     painter.add(egui::Shape::line(points, stroke));
+}
+
+#[cfg(test)]
+mod preview_render {
+    use super::*;
+    use nice_plug::context::PluginApi;
+    use nice_plug::context::gui::GuiContextInner;
+    use nice_plug::params::internals::ParamPtr;
+    use nice_plug::plugin::PluginState;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    struct MockGuiContext;
+    impl GuiContextInner for MockGuiContext {
+        fn plugin_api(&self) -> PluginApi {
+            PluginApi::Vst3
+        }
+        unsafe fn raw_begin_set_parameter(&self, _param: ParamPtr) {}
+        unsafe fn raw_set_parameter_normalized(&self, param: ParamPtr, normalized: f32) {
+            unsafe {
+                param._internal_set_normalized_value(normalized);
+            }
+        }
+        unsafe fn raw_end_set_parameter(&self, _param: ParamPtr) {}
+        fn get_state(&self) -> PluginState {
+            unreachable!("unused in headless screenshot render")
+        }
+        fn set_state(&self, _state: PluginState) {}
+        fn request_restart(&self) {}
+    }
+
+    fn apply_textures(
+        textures: &mut HashMap<egui::TextureId, egui::ColorImage>,
+        delta: &egui::TexturesDelta,
+    ) {
+        for (id, deltas) in &delta.set {
+            for img_delta in deltas {
+                let egui::ImageData::Color(src) = &img_delta.image;
+                if let Some([ox, oy]) = img_delta.pos {
+                    if let Some(dst) = textures.get_mut(id) {
+                        let dw = dst.size[0];
+                        let sw = src.size[0];
+                        let sh = src.size[1];
+                        for y in 0..sh {
+                            for x in 0..sw {
+                                let dx = ox + x;
+                                let dy = oy + y;
+                                if dx < dw && dy < dst.size[1] {
+                                    dst.pixels[dy * dw + dx] = src.pixels[y * sw + x];
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    textures.insert(*id, src.as_ref().clone());
+                }
+            }
+        }
+        for id in &delta.free {
+            textures.remove(id);
+        }
+    }
+
+    fn sample_tex(img: &egui::ColorImage, u: f32, v: f32) -> [f32; 4] {
+        let w = img.size[0] as f32;
+        let h = img.size[1] as f32;
+        let fx = (u.clamp(0.0, 1.0) * w - 0.5).clamp(0.0, (w - 1.0).max(0.0));
+        let fy = (v.clamp(0.0, 1.0) * h - 0.5).clamp(0.0, (h - 1.0).max(0.0));
+        let x0 = fx.floor() as usize;
+        let y0 = fy.floor() as usize;
+        let x1 = (x0 + 1).min(img.size[0] - 1);
+        let y1 = (y0 + 1).min(img.size[1] - 1);
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+        let p = |x: usize, y: usize| -> [f32; 4] {
+            let c = img.pixels[y * img.size[0] + x];
+            [
+                c.r() as f32 / 255.0,
+                c.g() as f32 / 255.0,
+                c.b() as f32 / 255.0,
+                c.a() as f32 / 255.0,
+            ]
+        };
+        let c00 = p(x0, y0);
+        let c10 = p(x1, y0);
+        let c01 = p(x0, y1);
+        let c11 = p(x1, y1);
+        let mut out = [0.0_f32; 4];
+        for i in 0..4 {
+            let top = c00[i] * (1.0 - tx) + c10[i] * tx;
+            let bot = c01[i] * (1.0 - tx) + c11[i] * tx;
+            out[i] = top * (1.0 - ty) + bot * ty;
+        }
+        out
+    }
+
+    fn render_frame_ppm(app: &mut ObsidianEguiApp, out_path: &std::path::Path) {
+        let logical_w = 880.0_f32;
+        let logical_h = 648.0_f32;
+        let ppp = 2.0_f32;
+        let w = (logical_w * ppp) as usize;
+        let h = (logical_h * ppp) as usize;
+
+        let ctx = egui::Context::default();
+        ObsidianEguiApp::apply_visuals(&ctx);
+        ctx.set_pixels_per_point(ppp);
+
+        let mut textures: HashMap<egui::TextureId, egui::ColorImage> = HashMap::new();
+        let mut last_output = None;
+
+        for _ in 0..3 {
+            let raw_input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(logical_w, logical_h))),
+                ..Default::default()
+            };
+            let full_output = ctx.run_ui(raw_input, |ui| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| {
+                        app.draw_ui(ui);
+                    });
+            });
+            apply_textures(&mut textures, &full_output.textures_delta);
+            last_output = Some(full_output);
+        }
+
+        let full_output = last_output.expect("frame rendered");
+        let clipped = ctx.tessellate(full_output.shapes, ppp);
+
+        let mut fb = vec![[8.0_f32 / 255.0, 8.0 / 255.0, 11.0 / 255.0]; w * h];
+
+        for egui::ClippedPrimitive {
+            clip_rect,
+            primitive,
+        } in clipped
+        {
+            let egui::epaint::Primitive::Mesh(mesh) = primitive else {
+                continue;
+            };
+            let tex = textures.get(&mesh.texture_id);
+            let clip_x0 = (clip_rect.min.x * ppp).floor().max(0.0) as i32;
+            let clip_y0 = (clip_rect.min.y * ppp).floor().max(0.0) as i32;
+            let clip_x1 = (clip_rect.max.x * ppp).ceil().min(w as f32) as i32;
+            let clip_y1 = (clip_rect.max.y * ppp).ceil().min(h as f32) as i32;
+
+            for tri in mesh.indices.as_chunks::<3>().0 {
+                let v0 = mesh.vertices[tri[0] as usize];
+                let v1 = mesh.vertices[tri[1] as usize];
+                let v2 = mesh.vertices[tri[2] as usize];
+                let x0 = v0.pos.x * ppp;
+                let y0 = v0.pos.y * ppp;
+                let x1 = v1.pos.x * ppp;
+                let y1 = v1.pos.y * ppp;
+                let x2 = v2.pos.x * ppp;
+                let y2 = v2.pos.y * ppp;
+
+                let area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+                if area.abs() < 1e-5 {
+                    continue;
+                }
+                let inv_area = 1.0 / area;
+
+                let min_x = x0.min(x1).min(x2).floor() as i32;
+                let max_x = x0.max(x1).max(x2).ceil() as i32;
+                let min_y = y0.min(y1).min(y2).floor() as i32;
+                let max_y = y0.max(y1).max(y2).ceil() as i32;
+
+                let rx0 = min_x.max(clip_x0);
+                let rx1 = max_x.min(clip_x1 - 1);
+                let ry0 = min_y.max(clip_y0);
+                let ry1 = max_y.min(clip_y1 - 1);
+                if rx0 > rx1 || ry0 > ry1 {
+                    continue;
+                }
+
+                let c0 = [
+                    v0.color.r() as f32 / 255.0,
+                    v0.color.g() as f32 / 255.0,
+                    v0.color.b() as f32 / 255.0,
+                    v0.color.a() as f32 / 255.0,
+                ];
+                let c1 = [
+                    v1.color.r() as f32 / 255.0,
+                    v1.color.g() as f32 / 255.0,
+                    v1.color.b() as f32 / 255.0,
+                    v1.color.a() as f32 / 255.0,
+                ];
+                let c2 = [
+                    v2.color.r() as f32 / 255.0,
+                    v2.color.g() as f32 / 255.0,
+                    v2.color.b() as f32 / 255.0,
+                    v2.color.a() as f32 / 255.0,
+                ];
+
+                for py in ry0..=ry1 {
+                    let y = py as f32 + 0.5;
+                    for px in rx0..=rx1 {
+                        let x = px as f32 + 0.5;
+                        let w0 = ((x1 - x) * (y2 - y) - (x2 - x) * (y1 - y)) * inv_area;
+                        let w1 = ((x2 - x) * (y0 - y) - (x0 - x) * (y2 - y)) * inv_area;
+                        let w2 = 1.0 - w0 - w1;
+                        if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                            continue;
+                        }
+                        let mut sr = c0[0] * w0 + c1[0] * w1 + c2[0] * w2;
+                        let mut sg = c0[1] * w0 + c1[1] * w1 + c2[1] * w2;
+                        let mut sb = c0[2] * w0 + c1[2] * w1 + c2[2] * w2;
+                        let mut sa = c0[3] * w0 + c1[3] * w1 + c2[3] * w2;
+
+                        if let Some(img) = tex {
+                            let u = v0.uv.x * w0 + v1.uv.x * w1 + v2.uv.x * w2;
+                            let v = v0.uv.y * w0 + v1.uv.y * w1 + v2.uv.y * w2;
+                            let t = sample_tex(img, u, v);
+                            sr *= t[0];
+                            sg *= t[1];
+                            sb *= t[2];
+                            sa *= t[3];
+                        }
+
+                        if sa <= 0.0 {
+                            continue;
+                        }
+                        let dst = &mut fb[py as usize * w + px as usize];
+                        let inv_a = 1.0 - sa.clamp(0.0, 1.0);
+                        dst[0] = (sr + dst[0] * inv_a).clamp(0.0, 1.0);
+                        dst[1] = (sg + dst[1] * inv_a).clamp(0.0, 1.0);
+                        dst[2] = (sb + dst[2] * inv_a).clamp(0.0, 1.0);
+                    }
+                }
+            }
+        }
+
+        let mut bytes = Vec::with_capacity(32 + w * h * 3);
+        bytes.extend_from_slice(format!("P6\n{w} {h}\n255\n").as_bytes());
+        for px in &fb {
+            bytes.push((px[0] * 255.0 + 0.5) as u8);
+            bytes.push((px[1] * 255.0 + 0.5) as u8);
+            bytes.push((px[2] * 255.0 + 0.5) as u8);
+        }
+        std::fs::write(out_path, bytes).expect("write ppm");
+    }
+
+    #[test]
+    #[ignore = "Manual headless VST3/CLAP screenshot renderer (run with --ignored)"]
+    fn render_vst_screenshots() {
+        let out_dir = std::env::var("OBSIDIAN_VST_SHOT_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("/tmp"));
+        let params = Arc::new(ObsidianParams::default());
+        let telemetry = Arc::new(SharedTelemetry::default());
+        telemetry.input_peak.store(0.32, Ordering::Relaxed);
+        telemetry.input_peak_hold.store(0.36, Ordering::Relaxed);
+        telemetry.output_peak.store(0.55, Ordering::Relaxed);
+        telemetry.gate_gain.store(1.0, Ordering::Relaxed);
+        telemetry.chug_gr_db.store(2.8, Ordering::Relaxed);
+
+        let (to_audio, _rx) = rtrb::RingBuffer::new(16);
+        let (_tx, from_audio) = rtrb::RingBuffer::new(16);
+        let ir_bridge = Arc::new(IrSwapGuiHandle {
+            to_audio: Mutex::new(to_audio),
+            from_audio: Mutex::new(from_audio),
+            last_ir_a: Mutex::new(Vec::new()),
+            last_ir_b_raw: Mutex::new(Vec::new()),
+        });
+
+        let gui_ctx = GuiContext::new(Arc::new(MockGuiContext));
+        let setter = gui_ctx.param_setter();
+
+        let mut app = ObsidianEguiApp::new(params.clone(), telemetry, ir_bridge);
+        app.gui_ctx = Some(gui_ctx.clone());
+
+        // Shot 1: RHYTHM channel + Mark V V-SCOOP + Dual-Cab active (Tab 1)
+        app.set_param(&setter, &params.channel, ChannelParam::Rhythm);
+        app.set_param(&setter, &params.dual_cab_enabled, true);
+        app.set_geq_curve(
+            &setter,
+            true,
+            ObsidianPreset::mark_eq_preset_gains("v_scoop"),
+        );
+        app.active_tab = RackTab::EqCab;
+        render_frame_ppm(&mut app, &out_dir.join("vst_tab1_eq_cab_rhythm.ppm"));
+
+        // Shot 2: LEAD channel + Pedals & Stereo FX (Tab 2)
+        app.set_param(&setter, &params.channel, ChannelParam::Lead);
+        app.set_param(&setter, &params.delay_enabled, true);
+        app.set_param(&setter, &params.reverb_enabled, true);
+        app.active_tab = RackTab::PedalsFx;
+        render_frame_ppm(&mut app, &out_dir.join("vst_tab2_pedals_fx_lead.ppm"));
+
+        // Shot 3: CLEAN channel + Harmonizer / Phaser / Tremolo (Tab 3)
+        app.set_param(&setter, &params.channel, ChannelParam::Clean);
+        app.set_param(&setter, &params.harm_enabled, true);
+        app.set_param(&setter, &params.phaser_enabled, true);
+        app.active_tab = RackTab::HarmPhaser;
+        render_frame_ppm(&mut app, &out_dir.join("vst_tab3_harm_phaser_clean.ppm"));
+    }
 }
