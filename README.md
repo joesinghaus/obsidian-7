@@ -89,7 +89,7 @@ flowchart TD
 
 ## MIDI Control (`midi_map.json`)
 
-Both the VST3/CLAP plugin and standalone `obsidian-rack` load a **preset-independent** MIDI map from `~/.config/obsidian-7/midi_map.json` (overridable via `OBSIDIAN_MIDI_MAP` or `obsidian-rack --midi-map <path>`). Because the map is decoupled from presets and setlists, switching songs or importing tones never alters your foot controller layout.
+Both the VST3/CLAP plugin and standalone `obsidian-rack` load a **preset-independent** MIDI map from `~/.config/obsidian-7/midi_map.json` (macOS/Linux) or `%APPDATA%\obsidian-7\midi_map.json` (Windows), overridable via `OBSIDIAN_MIDI_MAP` or `obsidian-rack --midi-map <path>`. Because the map is decoupled from presets and setlists, switching songs or importing tones never alters your foot controller layout.
 
 - Ships with a ready-to-use **Behringer FCB1010** default (seeded to `midi_map.json` on first run), supporting channel/song Program Changes, Auto-Wah & Pre-FX Volume Swell expression pedals, all stompbox toggles, Tap Tempo, and Chromatic Tuner.
 - Supports optional 1-based MIDI channel filtering (`midi_channel: null` = Omni), configurable `toggle_threshold`, and expression pedal polarity inversion (`invert_wah`, `invert_swell`).
@@ -109,22 +109,35 @@ Both the VST3/CLAP plugin and standalone `obsidian-rack` load a **preset-indepen
 }
 ```
 
-## Build, Test & Install (macOS)
+## Build, Test & Install (macOS & Windows)
 
+Prebuilt **macOS Universal (`arm64` + `x86_64`)** and **Windows x64** VST3/CLAP zips are built automatically by GitHub Actions ([build-plugins.yml](.github/workflows/build-plugins.yml)) on every push to `main` (available under the **Actions** tab, and published to **Releases** on `v*` tags).
+
+### macOS
 ```bash
-# Run unit tests (42 DSP, rack, MIDI map, preset, and diagnostics tests)
+# Run unit tests (44 DSP, rack, MIDI map, preset, PWA, and diagnostics tests)
 cargo test --features rack
 
 # Benchmark real-time 128-sample @ 48 kHz DSP load
 cargo run --release --example bench_cpu
 
-# Build signed VST3 & CLAP bundles
+# Build signed VST3 & CLAP bundles (or `bundle-universal` for arm64 + x86_64)
 cargo xtask bundle obsidian_7 --release
 
 # Install into macOS Audio Plug-Ins folders
 rm -rf ~/Library/Audio/Plug-Ins/VST3/Obsidian-7.vst3 ~/Library/Audio/Plug-Ins/CLAP/Obsidian-7.clap
 cp -R target/bundled/Obsidian-7.vst3 ~/Library/Audio/Plug-Ins/VST3/
 cp -R target/bundled/Obsidian-7.clap ~/Library/Audio/Plug-Ins/CLAP/
+```
+
+### Windows (x64 MSVC)
+```powershell
+# Requires Rust (x86_64-pc-windows-msvc) + Visual Studio Build Tools (C++)
+cargo xtask bundle obsidian_7 --release
+
+# Install into standard Windows plugin folders
+Copy-Item -Recurse -Force target\bundled\Obsidian-7.vst3 "$env:CommonProgramFiles\VST3\"
+Copy-Item -Force target\bundled\Obsidian-7.clap "$env:CommonProgramFiles\CLAP\"
 ```
 
 ## Standalone Rack + PWA (macOS & Raspberry Pi 5)

@@ -10,7 +10,7 @@ use crate::rack::engine::{RackDspProcessor, build_demo_riff};
 use crate::rack::state::{RackParams, RackShared, TelemetrySnapshot};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -761,8 +761,9 @@ pub fn render_offline_reamp(
     } else {
         safe_label
     };
-    let save_dir = PathBuf::from(format!("/tmp/obsidian_render_{safe_label}"));
-    let latest_dir = PathBuf::from("/tmp/obsidian_render_latest");
+    let tmp = std::env::temp_dir();
+    let save_dir = tmp.join(format!("obsidian_render_{safe_label}"));
+    let latest_dir = tmp.join("obsidian_render_latest");
 
     write_and_analyze_4tap(
         "offline_render",

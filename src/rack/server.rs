@@ -15,7 +15,6 @@ use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use serde::Deserialize;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -891,7 +890,10 @@ async fn api_capture_audio(
         .config_dir
         .join("captures")
         .join(format!("cap_{ts}"));
-    let latest_dir = PathBuf::from("/tmp/obsidian_capture_latest");
+    let tmp = std::env::temp_dir();
+    let latest_dir = tmp.join("obsidian_capture_latest");
+    let alias_di = tmp.join("obsidian_capture_di.wav");
+    let alias_out = tmp.join("obsidian_capture_out.wav");
 
     let analysis = tokio::task::spawn_blocking(move || {
         let rep = write_and_analyze_4tap(
@@ -905,9 +907,9 @@ async fn api_capture_audio(
             peak_lim_gr,
             peak_chug_gr,
         )?;
-        // Also update convenience flat aliases in /tmp
-        let _ = std::fs::copy(&rep.files.raw_di_wav, "/tmp/obsidian_capture_di.wav");
-        let _ = std::fs::copy(&rep.files.final_out_wav, "/tmp/obsidian_capture_out.wav");
+        // Also update convenience flat aliases in the OS temp directory
+        let _ = std::fs::copy(&rep.files.raw_di_wav, &alias_di);
+        let _ = std::fs::copy(&rep.files.final_out_wav, &alias_out);
         Ok::<_, String>(rep)
     })
     .await;

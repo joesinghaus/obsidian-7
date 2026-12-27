@@ -370,20 +370,35 @@ pub const fn channel_plugin_scene_index(ch: AmpChannel) -> i32 {
 
 /// Default Obsidian-7 config directory:
 /// 1. `$OBSIDIAN7_CONFIG_DIR` (if non-empty)
-/// 2. `$XDG_CONFIG_HOME/obsidian-7` (if non-empty)
-/// 3. `$HOME/.config/obsidian-7`
+/// 2. Windows: `%APPDATA%\obsidian-7`, then `%USERPROFILE%\.config\obsidian-7`
+/// 3. Unix: `$XDG_CONFIG_HOME/obsidian-7`, then `$HOME/.config/obsidian-7`
 pub fn default_config_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("OBSIDIAN7_CONFIG_DIR")
         && !dir.trim().is_empty()
     {
         return PathBuf::from(dir);
     }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA")
+            && !appdata.trim().is_empty()
+        {
+            return PathBuf::from(appdata).join("obsidian-7");
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE")
+            && !profile.trim().is_empty()
+        {
+            return PathBuf::from(profile).join(".config").join("obsidian-7");
+        }
+    }
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
         && !xdg.trim().is_empty()
     {
         return PathBuf::from(xdg).join("obsidian-7");
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".to_string());
     PathBuf::from(home).join(".config").join("obsidian-7")
 }
 

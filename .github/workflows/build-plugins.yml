@@ -1,0 +1,115 @@
+name: Build VST3 & CLAP Plugins (macOS & Windows)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-macos:
+    name: macOS Universal (arm64 + x86_64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (arm64 + x86_64)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+
+      - name: Run unit tests & Clippy
+        run: |
+          cargo test --features rack
+          cargo clippy --all-targets --features rack -- -D warnings
+
+      - name: Bundle Universal VST3 & CLAP
+        run: cargo xtask bundle-universal obsidian_7 --release
+
+      - name: Verify & zip macOS bundles
+        run: |
+          test -d target/bundled/Obsidian-7.vst3
+          test -d target/bundled/Obsidian-7.clap
+          lipo -info target/bundled/Obsidian-7.vst3/Contents/MacOS/Obsidian-7
+          cd target/bundled
+          zip -r -y "$GITHUB_WORKSPACE/Obsidian-7-macOS-Universal.zip" Obsidian-7.vst3 Obsidian-7.clap
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Obsidian-7-macOS-Universal
+          path: Obsidian-7-macOS-Universal.zip
+          if-no-files-found: error
+
+  build-windows:
+    name: Windows x64 (MSVC)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64
+
+      - name: Run plugin tests & Clippy
+        run: |
+          cargo test
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Bundle Windows VST3 & CLAP
+        run: cargo xtask bundle obsidian_7 --release
+
+      - name: Verify & zip Windows bundles
+        shell: pwsh
+        run: |
+          if (!(Test-Path "target/bundled/Obsidian-7.vst3")) { throw "Missing Obsidian-7.vst3" }
+          if (!(Test-Path "target/bundled/Obsidian-7.clap")) { throw "Missing Obsidian-7.clap" }
+          Compress-Archive `
+            -Path "target/bundled/Obsidian-7.vst3", "target/bundled/Obsidian-7.clap" `
+            -DestinationPath "Obsidian-7-Windows-x64.zip" `
+            -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Obsidian-7-Windows-x64
+          path: Obsidian-7-Windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/Obsidian-7-macOS-Universal.zip
+            dist/Obsidian-7-Windows-x64.zip
