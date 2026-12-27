@@ -134,39 +134,56 @@ jobs:
           if-no-files-found: error
 
   build-linux-x64:
-    name: Linux x86_64 (Standalone Rack)
+    name: Linux x86_64 (VST3/CLAP + Rack)
     runs-on: ubuntu-latest
+    container:
+      image: rust:1-bookworm
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install ALSA build headers
+      - name: Install Linux audio & X11/OpenGL build headers (Bookworm glibc 2.36)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev \
+            libx11-dev libx11-xcb-dev libxcursor-dev \
+            libxcb1-dev libxcb-icccm4-dev libxcb-dri2-0-dev \
+            libgl1-mesa-dev
+          rustup component add clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: linux-x64-rack
+          key: linux-x64-bookworm
 
-      - name: Run Linux rack tests & Clippy
+      - name: Run Linux tests & Clippy (plugin + rack)
         run: |
-          cargo test --no-default-features --features rack
+          cargo test --features rack
+          cargo clippy --all-targets --features rack -- -D warnings
           cargo clippy --no-default-features --features rack --bin obsidian-rack -- -D warnings
+
+      - name: Bundle Linux x86_64 VST3 & CLAP
+        run: cargo xtask bundle obsidian_7 --release
 
       - name: Build Linux x86_64 obsidian-rack
         run: cargo build --release --no-default-features --features rack --bin obsidian-rack
 
-      - name: Package Linux x86_64 archive
+      - name: Verify & package Linux x86_64 archives
         run: |
+          test -d target/bundled/Obsidian-7.vst3
+          test -f target/bundled/Obsidian-7.clap
           test -x target/release/obsidian-rack
+          tar -czf "$GITHUB_WORKSPACE/Obsidian-7-Linux-x86_64.tar.gz" -C target/bundled Obsidian-7.vst3 Obsidian-7.clap
           tar -czf "$GITHUB_WORKSPACE/Obsidian-7-Rack-Linux-x86_64.tar.gz" -C target/release obsidian-rack
 
-      - name: Upload Linux x86_64 artifact
+      - name: Upload Linux x86_64 plugin artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Obsidian-7-Linux-x86_64
+          path: Obsidian-7-Linux-x86_64.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload Linux x86_64 standalone rack artifact
         uses: actions/upload-artifact@v7
         with:
           name: Obsidian-7-Rack-Linux-x86_64
@@ -229,6 +246,7 @@ jobs:
           files: |
             dist/Obsidian-7-macOS-Universal.zip
             dist/Obsidian-7-Windows-x64.zip
+            dist/Obsidian-7-Linux-x86_64.tar.gz
             dist/Obsidian-7-Rack-macOS-Universal.tar.gz
             dist/Obsidian-7-Rack-Windows-x64.zip
             dist/Obsidian-7-Rack-Linux-x86_64.tar.gz

@@ -111,7 +111,7 @@ Both the VST3/CLAP plugin and standalone `obsidian-rack` load a **preset-indepen
 
 ## Build, Test & Install (macOS, Windows & Linux)
 
-Prebuilt **macOS Universal (`arm64` + `x86_64`)** and **Windows x64** VST3/CLAP bundles — plus standalone **`obsidian-rack`** binaries for **macOS Universal**, **Windows x64**, **Linux x86_64**, and **Raspberry Pi 5 (`aarch64` Bookworm)** — are built automatically by GitHub Actions ([build-plugins.yml](.github/workflows/build-plugins.yml)) on every push to `main` (available under the **Actions** tab, and attached to **Releases** on `v*` tags).
+Prebuilt **macOS Universal (`arm64` + `x86_64`)**, **Windows x64**, and **Linux x86_64 (Bookworm / glibc 2.36+)** VST3/CLAP bundles — plus standalone **`obsidian-rack`** binaries for **macOS Universal**, **Windows x64**, **Linux x86_64**, and **Raspberry Pi 5 (`aarch64` Bookworm)** — are built automatically by GitHub Actions ([build-plugins.yml](.github/workflows/build-plugins.yml)) on every push to `main` (available under the **Actions** tab, and attached to **Releases** on `v*` tags).
 
 ### macOS
 ```bash
@@ -138,6 +138,17 @@ cargo xtask bundle obsidian_7 --release
 # Install into standard Windows plugin folders
 Copy-Item -Recurse -Force target\bundled\Obsidian-7.vst3 "$env:CommonProgramFiles\VST3\"
 Copy-Item -Force target\bundled\Obsidian-7.clap "$env:CommonProgramFiles\CLAP\"
+```
+
+### Linux (x86_64)
+```bash
+# Requires X11/XCB/OpenGL dev headers (e.g. Debian/Ubuntu: libx11-dev libx11-xcb-dev libxcursor-dev libxcb1-dev libxcb-icccm4-dev libxcb-dri2-0-dev libgl1-mesa-dev)
+cargo xtask bundle obsidian_7 --release
+
+# Install into standard user plugin folders (or extract Obsidian-7-Linux-x86_64.tar.gz)
+mkdir -p ~/.vst3 ~/.clap
+cp -R target/bundled/Obsidian-7.vst3 ~/.vst3/
+cp target/bundled/Obsidian-7.clap ~/.clap/
 ```
 
 ## Standalone Rack + PWA (macOS, Windows & Raspberry Pi 5)
