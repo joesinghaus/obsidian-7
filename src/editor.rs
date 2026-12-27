@@ -936,7 +936,7 @@ impl ObsidianEguiApp {
                     }
                     if rack_tab_button(
                         ui,
-                        "DROP • WAH • FX",
+                        "WAH • STEREO FX",
                         180.0,
                         self.active_tab == RackTab::PedalsFx,
                         fx_any_on,

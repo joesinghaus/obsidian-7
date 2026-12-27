@@ -59,10 +59,11 @@ flowchart TD
 
     subgraph FX["3. Stereo Post-FX Rack"]
         direction LR
-        swell["Volume Swell"] --> dbl["Stereo Doubler"]
-        dbl --> harm["Diatonic Harmonizer"]
-        harm --> mod["Phaser • BBD Chorus • Tremolo"]
-        mod --> time["Ducking Delay • Shimmer Reverb"]
+        swell["Volume Swell"] --> harm["Diatonic Harmonizer"]
+        harm --> mod1["Phaser • Tremolo"]
+        mod1 --> dbl["Stereo Doubler"]
+        dbl --> chor["BBD Chorus"]
+        chor --> time["Ducking Delay • Shimmer Reverb"]
     end
 
     subgraph OUT["4. Output & Live 4-Out Split"]
@@ -94,7 +95,7 @@ Both the VST3/CLAP plugin and standalone `obsidian-rack` load a **preset-indepen
 
 - Ships with a ready-to-use **Behringer FCB1010** default (seeded to `midi_map.json` on first run), supporting channel/song Program Changes, Auto-Wah & Pre-FX Volume Swell expression pedals, all stompbox toggles, Tap Tempo, and Chromatic Tuner.
 - Supports optional 1-based MIDI channel filtering (`midi_channel: null` = Omni), configurable `toggle_threshold`, and expression pedal polarity inversion (`invert_wah`, `invert_swell`).
-- Edit `midi_map.json` directly, import/export/reset from the PWA (**I/O & RIG → Hardware → MIDI MAP**), or hot-reload live over HTTP without restarting `obsidian-rack` (`GET/POST /api/midi_map`, `/api/midi_map/export`, `/api/midi_map/import`, `/api/midi_map/reset`).
+- Edit `midi_map.json` directly, use **Live MIDI Monitor**, **One-Tap MIDI Learn**, or the built-in **Stock FCB1010 `.syx` Generator & Direct Flasher** from the PWA (**I/O & RIG → MIDI & FCB1010**), or hot-reload live over HTTP without restarting `obsidian-rack` (`GET/POST /api/midi_map`, `/api/midi_learn`, `/api/fcb1010/flash`).
 
 ```json
 {
@@ -116,7 +117,7 @@ Prebuilt **macOS Universal (`arm64` + `x86_64`)**, **Windows x64**, and **Linux 
 
 ### macOS
 ```bash
-# Run unit tests (52 DSP, rack, MIDI map, preset, PWA, and diagnostics tests)
+# Run unit tests (61 DSP, rack, MIDI/FCB1010, preset, PWA, and diagnostics tests)
 cargo test --features rack
 
 # Benchmark real-time 128-sample @ 48 kHz DSP load
