@@ -544,36 +544,41 @@ impl ObsidianEguiApp {
 
                 ui.add_space(8.0);
 
-                // === ROW 2: MAIN AMP FACEPLATE (184 + 8 + 226 + 8 + 422 = 848 px exact) ===
+                // === ROW 2: MAIN AMP FACEPLATE (184 + 8 + 226 + 8 + 422 = 848 px exact, 200 px tall) ===
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    // --- PANEL A: INPUT & DI NOISE GATE (184 px) ---
-                    section_panel(ui, "INPUT / DI GATE", 184.0, 224.0, accent, |ui| {
+                    // --- PANEL A: INPUT & DI NOISE GATE (184 x 200, inner 160 x 165) ---
+                    section_panel(ui, "INPUT / DI GATE", 184.0, 200.0, accent, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
                         ui.horizontal(|ui| {
-                            draw_knob(ui, &self.params.input_db, &setter, "INPUT", 52.0, accent);
-                            ui.add_space(10.0);
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.add_space(12.0);
+                            draw_knob(ui, &self.params.input_db, &setter, "INPUT", 50.0, accent);
+                            ui.add_space(24.0);
                             draw_knob(
                                 ui,
                                 &self.params.gate_thresh_db,
                                 &setter,
                                 "GATE",
-                                52.0,
+                                50.0,
                                 accent,
                             );
                         });
-                        ui.add_space(6.0);
+                        ui.add_space(4.0);
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.add_space(15.0);
                             draw_knob(
                                 ui,
                                 &self.params.gate_release_ms,
                                 &setter,
                                 "RELEASE",
-                                46.0,
+                                44.0,
                                 accent,
                             );
-                            ui.add_space(12.0);
+                            ui.add_space(11.0);
                             ui.vertical(|ui| {
-                                ui.add_space(10.0);
+                                ui.add_space(6.0);
                                 let gate_gain = self.telemetry.gate_gain.load(Ordering::Relaxed);
                                 let open = gate_gain > 0.5;
                                 let led_col = if open {
@@ -582,6 +587,7 @@ impl ObsidianEguiApp {
                                     Color32::from_rgb(230, 70, 75)
                                 };
                                 ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
                                     let (r, _) =
                                         ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                                     ui.painter().circle_filled(r.center(), 4.5, led_col);
@@ -592,7 +598,7 @@ impl ObsidianEguiApp {
                                             .color(led_col),
                                     );
                                 });
-                                ui.add_space(4.0);
+                                ui.add_space(5.0);
                                 let in_hold = self.telemetry.input_peak_hold.load(Ordering::Relaxed);
                                 let (cal_db_txt, cal_status, cal_col) = input_cal_status(in_hold);
                                 let (badge_rect, badge_resp) =
@@ -635,9 +641,10 @@ impl ObsidianEguiApp {
                         });
                     });
 
-                    // --- PANEL B: PREAMP & SWITCHABLE BOOST (226 px) ---
-                    section_panel(ui, "PREAMP / BOOST", 226.0, 224.0, accent, |ui| {
+                    // --- PANEL B: PREAMP & SWITCHABLE BOOST (226 x 200, inner 202 x 165) ---
+                    section_panel(ui, "PREAMP / BOOST", 226.0, 200.0, accent, |ui| {
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
                             let boost_on = self.params.boost.value();
                             if pill_toggle(
                                 ui,
@@ -655,9 +662,10 @@ impl ObsidianEguiApp {
                                 (BoostModeParam::TcPre, "TC"),
                                 (BoostModeParam::RatFuzz, "RAT"),
                             ] {
-                                if mini_pill(
+                                if sized_pill(
                                     ui,
                                     label,
+                                    33.0,
                                     bm == mode,
                                     Color32::from_rgb(110, 225, 150),
                                 ) {
@@ -666,62 +674,72 @@ impl ObsidianEguiApp {
                             }
                         });
 
-                        ui.add_space(10.0);
+                        ui.add_space(16.0);
 
                         ui.horizontal(|ui| {
-                            ui.add_space(6.0);
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.add_space(18.0);
                             ui.vertical(|ui| {
-                                ui.add_space(14.0);
+                                ui.add_space(22.0);
                                 draw_knob(
                                     ui,
                                     &self.params.tight_hz,
                                     &setter,
                                     "TIGHT",
-                                    52.0,
+                                    54.0,
                                     accent,
                                 );
                             });
-                            ui.add_space(20.0);
-                            draw_knob(ui, &self.params.gain, &setter, "GAIN", 74.0, accent);
+                            ui.add_space(24.0);
+                            draw_knob(ui, &self.params.gain, &setter, "GAIN", 76.0, accent);
                         });
                     });
 
-                    // --- PANEL C: TONE STACK, POWER AMP & PARALLEL DUAL AMP (422 px) ---
-                    section_panel(ui, "TONE STACK / DUAL POWER", 422.0, 224.0, accent, |ui| {
+                    // --- PANEL C: TONE STACK, POWER AMP & PARALLEL DUAL AMP (422 x 200, inner 398 x 165) ---
+                    section_panel(ui, "TONE STACK / DUAL POWER", 422.0, 200.0, accent, |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 16.0;
-                            draw_knob(ui, &self.params.bass, &setter, "BASS", 52.0, accent);
-                            draw_knob(ui, &self.params.mid, &setter, "MID", 52.0, accent);
-                            draw_knob(ui, &self.params.treble, &setter, "TREBLE", 52.0, accent);
-                            draw_knob(ui, &self.params.depth, &setter, "DEPTH", 52.0, accent);
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.add_space(11.0);
+                            draw_knob(ui, &self.params.bass, &setter, "BASS", 50.0, accent);
+                            ui.add_space(24.0);
+                            draw_knob(ui, &self.params.mid, &setter, "MID", 50.0, accent);
+                            ui.add_space(24.0);
+                            draw_knob(ui, &self.params.treble, &setter, "TREBLE", 50.0, accent);
+                            ui.add_space(24.0);
+                            draw_knob(ui, &self.params.depth, &setter, "DEPTH", 50.0, accent);
+                            ui.add_space(24.0);
                             draw_knob(
                                 ui,
                                 &self.params.presence,
                                 &setter,
                                 "PRESENCE",
-                                52.0,
+                                50.0,
                                 accent,
                             );
                         });
 
-                        ui.add_space(4.0);
-
-                        // Bottom sub-row: MASTER + Parallel DUAL AMP Blender
+                        // Bottom sub-row: MASTER aligned under BASS + Parallel DUAL AMP aligned MID..PRESENCE
                         let dual_col = Color32::from_rgb(245, 158, 86);
-                        ui.horizontal(|ui| {
-                            ui.add_space(4.0);
-                            draw_knob(ui, &self.params.output_db, &setter, "MASTER", 44.0, accent);
-                            ui.add_space(16.0);
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.add_space(14.0);
+                            draw_knob(ui, &self.params.output_db, &setter, "MASTER", 42.0, accent);
+                            ui.add_space(29.0);
 
-                            // Subtle framed Dual-Amp module
+                            // Subtle framed Dual-Amp module (296 px wide: aligns flush with MID..PRESENCE)
                             egui::Frame::NONE
                                 .fill(Color32::from_rgb(13, 14, 18))
                                 .stroke(Stroke::new(1.0, Color32::from_rgb(44, 46, 56)))
                                 .corner_radius(CornerRadius::same(3))
-                                .inner_margin(egui::Margin::symmetric(9, 4))
+                                .inner_margin(egui::Margin::symmetric(12, 3))
                                 .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
+                                    ui.set_min_width(272.0);
+                                    ui.set_max_width(272.0);
+                                    ui.horizontal_top(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 0.0;
                                         ui.vertical(|ui| {
+                                            ui.add_space(5.0);
                                             ui.horizontal(|ui| {
                                                 let dual_on = self.params.dual_amp_enabled.value();
                                                 if pill_toggle(
@@ -737,8 +755,9 @@ impl ObsidianEguiApp {
                                                     );
                                                 }
                                             });
-                                            ui.add_space(4.0);
+                                            ui.add_space(5.0);
                                             ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 5.0;
                                                 let dv = self.params.dual_amp_voice.value();
                                                 for (v, lbl) in [
                                                     (DualVoiceParam::Grind5150, "5150"),
@@ -746,7 +765,7 @@ impl ObsidianEguiApp {
                                                     (DualVoiceParam::CleanClarity, "CLEAN"),
                                                     (DualVoiceParam::Valvestate8100, "8100"),
                                                 ] {
-                                                    if mini_pill(ui, lbl, dv == v, dual_col) {
+                                                    if sized_pill(ui, lbl, 46.0, dv == v, dual_col) {
                                                         self.set_param(
                                                             &setter,
                                                             &self.params.dual_amp_voice,
@@ -756,13 +775,13 @@ impl ObsidianEguiApp {
                                                 }
                                             });
                                         });
-                                        ui.add_space(12.0);
+                                        ui.add_space(26.0);
                                         draw_knob(
                                             ui,
                                             &self.params.dual_amp_blend,
                                             &setter,
                                             "BLEND",
-                                            38.0,
+                                            36.0,
                                             dual_col,
                                         );
                                     });
@@ -868,7 +887,7 @@ impl ObsidianEguiApp {
 
                 ui.add_space(6.0);
 
-                // === ROW 4: ACTIVE LOWER RACK DECK (848 x 276 px) ===
+                // === ROW 4: ACTIVE LOWER RACK DECK (848 x 262 px flush across all 3 tabs) ===
                 match self.active_tab {
                     RackTab::EqCab => self.ui_tab_eq_cab(ui, &setter, accent),
                     RackTab::PedalsFx => self.ui_tab_pedals_fx(ui, &setter, accent),
@@ -1042,56 +1061,64 @@ impl ObsidianEguiApp {
             });
     }
 
-    /// Tab 1: Mesa Mark V 5-Band Graphic EQ | Cab IR Convolver | Chug & Room Thump
+    /// Tab 1: Mesa Mark V 5-Band Graphic EQ | Cab IR Convolver | Chug & Room Thump (848 x 256 exact)
     fn ui_tab_eq_cab(&mut self, ui: &mut Ui, setter: &ParamSetter, accent: Color32) {
         let eq_col = Color32::from_rgb(244, 184, 76);
 
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            // --- LEFT (368 x 292): MESA MARK V 5-BAND GRAPHIC EQ ---
-            section_panel(ui, "5-BAND GRAPHIC EQ", 368.0, 292.0, eq_col, |ui| {
+            // --- LEFT (368 x 262): MESA MARK V 5-BAND GRAPHIC EQ ---
+            section_panel(ui, "5-BAND GRAPHIC EQ", 368.0, 262.0, eq_col, |ui| {
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
                     let geq_on = self.params.mark_eq_enabled.value();
                     if pill_toggle(ui, if geq_on { "EQ ON" } else { "EQ OFF" }, geq_on, eq_col) {
                         self.set_param(setter, &self.params.mark_eq_enabled, !geq_on);
                     }
-                    ui.add_space(6.0);
-                    if mini_pill(ui, "FLAT", false, eq_col) {
-                        self.set_geq_curve(setter, true, [0.0, 0.0, 0.0, 0.0, 0.0]);
-                    }
-                    if mini_pill(ui, "V-SCOOP", false, eq_col) {
-                        self.set_geq_curve(setter, true, ObsidianPreset::mark_eq_preset_gains("v_scoop"));
-                    }
-                    if mini_pill(ui, "LOOMIS", false, eq_col) {
-                        self.set_geq_curve(setter, true, ObsidianPreset::mark_eq_preset_gains("loomis"));
-                    }
-                    if mini_pill(ui, "LEAD", false, eq_col) {
-                        self.set_geq_curve(setter, true, ObsidianPreset::mark_eq_preset_gains("lead"));
-                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        if sized_pill(ui, "LEAD", 48.0, false, eq_col) {
+                            self.set_geq_curve(setter, true, ObsidianPreset::mark_eq_preset_gains("lead"));
+                        }
+                        if sized_pill(ui, "LOOMIS", 56.0, false, eq_col) {
+                            self.set_geq_curve(setter, true, ObsidianPreset::mark_eq_preset_gains("loomis"));
+                        }
+                        if sized_pill(ui, "V-SCOOP", 62.0, false, eq_col) {
+                            self.set_geq_curve(setter, true, ObsidianPreset::mark_eq_preset_gains("v_scoop"));
+                        }
+                        if sized_pill(ui, "FLAT", 44.0, false, eq_col) {
+                            self.set_geq_curve(setter, true, [0.0, 0.0, 0.0, 0.0, 0.0]);
+                        }
+                    });
                 });
 
-                ui.add_space(12.0);
+                ui.add_space(10.0);
 
-                // 5 iconic Mesa Mark V vertical faders
+                // 5 iconic Mesa Mark V vertical faders (centered across 344 px inner width)
                 ui.horizontal(|ui| {
-                    ui.add_space(8.0);
-                    ui.spacing_mut().item_spacing.x = 18.0;
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(11.0);
                     draw_geq_fader(ui, &self.params.mark_eq_80, setter, "80 Hz", eq_col);
+                    ui.add_space(18.0);
                     draw_geq_fader(ui, &self.params.mark_eq_240, setter, "240 Hz", eq_col);
+                    ui.add_space(18.0);
                     draw_geq_fader(ui, &self.params.mark_eq_750, setter, "750 Hz", eq_col);
+                    ui.add_space(18.0);
                     draw_geq_fader(ui, &self.params.mark_eq_2200, setter, "2.2 kHz", eq_col);
+                    ui.add_space(18.0);
                     draw_geq_fader(ui, &self.params.mark_eq_6600, setter, "6.6 kHz", eq_col);
                 });
             });
 
-            // --- RIGHT STACK (472 px wide = 848 - 368 - 8; 166 + 8 + 118 = 292 px tall exact) ---
+            // --- RIGHT STACK (472 px wide = 848 - 368 - 8; 146 + 8 + 106 = 260 + 2 frame borders = 262 flush) ---
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                // DUAL CABINET IR CONVOLVER (472 x 166)
-                section_panel(ui, "CABINET IR", 472.0, 166.0, accent, |ui| {
+                // DUAL CABINET IR CONVOLVER (472 x 146)
+                section_panel(ui, "CABINET IR", 472.0, 146.0, accent, |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     // Row 1: Cab A
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
                         let cab_on = self.params.cab_enabled.value();
                         if pill_toggle(
                             ui,
@@ -1133,18 +1160,7 @@ impl ObsidianEguiApp {
                         }
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("WAV A...")
-                                            .font(FontId::proportional(9.5))
-                                            .strong(),
-                                    )
-                                    .fill(Color32::from_rgb(42, 48, 62))
-                                    .corner_radius(CornerRadius::same(4)),
-                                )
-                                .clicked()
-                            {
+                            if sized_pill(ui, "WAV A...", 58.0, false, Color32::from_rgb(130, 155, 210)) {
                                 self.browse_and_load_wav_ir();
                             }
                         });
@@ -1154,6 +1170,7 @@ impl ObsidianEguiApp {
                     let dual_cab_on = self.params.dual_cab_enabled.value();
                     let cab_b_accent = Color32::from_rgb(112, 198, 255);
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
                         if pill_toggle(
                             ui,
                             if dual_cab_on { "CAB B" } else { "B OFF" },
@@ -1191,18 +1208,7 @@ impl ObsidianEguiApp {
                         }
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("WAV B...")
-                                            .font(FontId::proportional(9.5))
-                                            .strong(),
-                                    )
-                                    .fill(Color32::from_rgb(42, 48, 62))
-                                    .corner_radius(CornerRadius::same(4)),
-                                )
-                                .clicked()
-                            {
+                            if sized_pill(ui, "WAV B...", 58.0, false, cab_b_accent) {
                                 self.browse_and_load_wav_ir_b(setter);
                             }
                         });
@@ -1221,7 +1227,7 @@ impl ObsidianEguiApp {
                                     Color32::from_rgb(96, 102, 118)
                                 }),
                         );
-                        ui.spacing_mut().slider_width = 92.0;
+                        ui.spacing_mut().slider_width = 128.0;
                         if ui
                             .add_enabled(
                                 dual_cab_on,
@@ -1232,7 +1238,7 @@ impl ObsidianEguiApp {
                             self.set_param(setter, &self.params.cab_blend, blend);
                         }
 
-                        ui.add_space(6.0);
+                        ui.add_space(12.0);
                         let mut spread = self.params.cab_spread.value();
                         ui.label(
                             egui::RichText::new(format!("PAN {:>3}%", (spread * 100.0).round() as i32))
@@ -1256,9 +1262,10 @@ impl ObsidianEguiApp {
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let align_on = self.params.cab_auto_align.value();
-                            if mini_pill(
+                            if sized_pill(
                                 ui,
                                 "ALIGN",
+                                46.0,
                                 align_on && dual_cab_on,
                                 Color32::from_rgb(100, 215, 145),
                             ) {
@@ -1321,14 +1328,15 @@ impl ObsidianEguiApp {
                         });
                 });
 
-                // CHUG CONTROL & ROOM THUMP / MIX CUT (472 x 118)
-                section_panel(ui, "CHUG CONTROL", 472.0, 118.0, accent, |ui| {
+                // CHUG CONTROL & ROOM THUMP / MIX CUT (472 x 106, inner 448 x 71)
+                section_panel(ui, "CHUG CONTROL", 472.0, 106.0, accent, |ui| {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(8.0);
                         draw_knob(ui, &self.params.chug_tamer, setter, "TAMER", 36.0, accent);
-                        ui.add_space(16.0);
+                        ui.add_space(22.0);
                         ui.vertical(|ui| {
-                            ui.add_space(12.0);
+                            ui.add_space(10.0);
                             let gr_db = self.telemetry.chug_gr_db.load(Ordering::Relaxed);
                             ui.label(
                                 egui::RichText::new(format!("PALM-MUTE GR: -{gr_db:.1} dB"))
@@ -1336,23 +1344,28 @@ impl ObsidianEguiApp {
                                     .strong()
                                     .color(accent),
                             );
-                            ui.add_space(6.0);
+                            ui.add_space(5.0);
                             let (rect, _) =
-                                ui.allocate_exact_size(vec2(170.0, 9.0), Sense::hover());
-                            ui.painter()
-                                .rect_filled(rect, 2.0, Color32::from_rgb(12, 14, 18));
+                                ui.allocate_exact_size(vec2(246.0, 10.0), Sense::hover());
+                            ui.painter().rect(
+                                rect,
+                                CornerRadius::same(2),
+                                Color32::from_rgb(10, 11, 15),
+                                Stroke::new(1.0, Color32::from_rgb(38, 40, 50)),
+                                StrokeKind::Inside,
+                            );
                             let frac = (gr_db / 8.5).clamp(0.0, 1.0);
                             if frac > 0.01 {
                                 let fill = Rect::from_min_size(
-                                    rect.min,
-                                    vec2(rect.width() * frac, rect.height()),
+                                    pos2(rect.left() + 1.0, rect.top() + 1.0),
+                                    vec2((rect.width() - 2.0) * frac, rect.height() - 2.0),
                                 );
-                                ui.painter().rect_filled(fill, 2.0, accent);
+                                ui.painter().rect_filled(fill, 1.5, accent);
                             }
                         });
-                        ui.add_space(18.0);
+                        ui.add_space(22.0);
                         ui.vertical(|ui| {
-                            ui.add_space(16.0);
+                            ui.add_space(17.0);
                             let thump_on = self.params.room_thump.value();
                             if pill_toggle(
                                 ui,
@@ -1369,41 +1382,56 @@ impl ObsidianEguiApp {
         });
     }
 
-    /// Tab 2: Pre-Amp Stompboxes (Drop-Tune + Auto-Engage Wah) & Post-Cab Stereo FX Rack
+    /// Tab 2: Balanced 3+3 Stompbox & Stereo Post-FX Rack (848 x 256 exact)
+    /// Row 1 (124 px): DROP-TUNE (340) + WAH (352) + DOUBLER (140)
+    /// Row 2 (124 px): CHORUS (220) + DELAY (344) + REVERB (268)
     fn ui_tab_pedals_fx(&mut self, ui: &mut Ui, setter: &ParamSetter, _accent: Color32) {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
 
-            // --- TOP ROW: PRE-AMP STOMPBOXES (360 + 8 + 480 = 848 px exact, 134 px tall) ---
-            ui.horizontal(|ui| {
+            // --- TOP ROW: 3 MODULES (340 + 8 + 352 + 8 + 140 = 848 px exact, 126 px tall) ---
+            ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let drop_col = Color32::from_rgb(225, 108, 255);
-                section_panel(ui, "DROP-TUNE", 360.0, 134.0, drop_col, |ui| {
+                section_panel(ui, "DROP-TUNE", 340.0, 126.0, drop_col, |ui| {
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(6.0);
                         ui.vertical(|ui| {
-                            ui.add_space(18.0);
+                            ui.add_space(16.0);
+                            ui.label(
+                                egui::RichText::new("TUNING PRESETS")
+                                    .font(FontId::proportional(8.8))
+                                    .strong()
+                                    .color(Color32::from_rgb(138, 144, 162)),
+                            );
+                            ui.add_space(5.0);
                             let semi = self.params.drop_semitones.value();
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.spacing_mut().item_spacing.x = 3.0;
                                 for (val, lbl) in [(0, "OFF"), (-1, "-1"), (-2, "-2"), (-5, "-5"), (-12, "-12")] {
-                                    if mini_pill(ui, lbl, semi == val, drop_col) {
+                                    if sized_pill(ui, lbl, 31.0, semi == val, drop_col) {
                                         self.set_param(setter, &self.params.drop_semitones, val);
                                     }
                                 }
                             });
                         });
-                        ui.add_space(10.0);
-                        draw_knob(ui, &self.params.drop_semitones, setter, "SHIFT", 44.0, drop_col);
-                        ui.add_space(6.0);
-                        draw_knob(ui, &self.params.drop_mix, setter, "MIX", 44.0, drop_col);
+                        ui.add_space(18.0);
+                        draw_knob(ui, &self.params.drop_semitones, setter, "SHIFT", 46.0, drop_col);
+                        ui.add_space(14.0);
+                        draw_knob(ui, &self.params.drop_mix, setter, "MIX", 46.0, drop_col);
                     });
                 });
 
                 let wah_col = Color32::from_rgb(255, 198, 72);
-                section_panel(ui, "WAH", 480.0, 134.0, wah_col, |ui| {
+                section_panel(ui, "WAH", 352.0, 126.0, wah_col, |ui| {
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(12.0);
                         ui.vertical(|ui| {
-                            ui.add_space(12.0);
+                            ui.add_space(14.0);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let w_on = self.params.wah_enabled.value();
@@ -1423,6 +1451,7 @@ impl ObsidianEguiApp {
                             ui.add_space(10.0);
                             let active = self.telemetry.wah_active.load(Ordering::Relaxed);
                             ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
                                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                                 ui.painter().circle_filled(
                                     r.center(),
@@ -1445,51 +1474,58 @@ impl ObsidianEguiApp {
                                 );
                             });
                         });
-                        ui.add_space(40.0);
-                        draw_knob(ui, &self.params.wah_pos, setter, "PEDAL", 50.0, wah_col);
-                        ui.add_space(18.0);
-                        draw_knob(ui, &self.params.wah_q, setter, "Q PEAK", 46.0, wah_col);
+                        ui.add_space(46.0);
+                        draw_knob(ui, &self.params.wah_pos, setter, "PEDAL", 48.0, wah_col);
+                        ui.add_space(28.0);
+                        draw_knob(ui, &self.params.wah_q, setter, "Q PEAK", 48.0, wah_col);
                     });
                 });
-            });
 
-            // --- BOTTOM ROW: STEREO POST-FX RACK (104 + 8 + 184 + 8 + 300 + 8 + 236 = 848 px exact, 134 px flush) ---
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                // 1. LIVE DOUBLER (104 px)
+                // LIVE DOUBLER (140 x 126, inner 120 x 86)
                 let dbl_col = Color32::from_rgb(176, 120, 255);
                 let dbl_on = self.params.doubler_enabled.value();
-                if fx_panel_with_toggle(ui, "DOUBLER", 104.0, 134.0, dbl_on, dbl_col, |ui| {
+                if fx_panel_with_toggle(ui, "DOUBLER", 140.0, 126.0, dbl_on, dbl_col, |ui| {
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.add_space(14.0);
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(33.0);
                         draw_knob(
                             ui,
                             &self.params.doubler_spread_ms,
                             setter,
                             "SPREAD",
-                            42.0,
+                            48.0,
                             dbl_col,
                         );
                     });
                 }) {
                     self.set_param(setter, &self.params.doubler_enabled, !dbl_on);
                 }
+            });
 
-                // 2. ANALOG BBD CHORUS (184 px)
+            // --- BOTTOM ROW: 3 STEREO POST-FX CARDS (220 + 8 + 344 + 8 + 268 = 848 px exact, 126 px flush) ---
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+
+                // 1. ANALOG BBD CHORUS (220 x 126, inner 200 x 86)
                 let ch_col = Color32::from_rgb(72, 224, 185);
                 let ch_on = self.params.chorus_enabled.value();
-                if fx_panel_with_toggle(ui, "CHORUS", 184.0, 134.0, ch_on, ch_col, |ui| {
+                if fx_panel_with_toggle(ui, "CHORUS", 220.0, 126.0, ch_on, ch_col, |ui| {
+                    ui.add_space(5.0);
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        draw_knob(ui, &self.params.chorus_rate_hz, setter, "RATE", 42.0, ch_col);
-                        draw_knob(ui, &self.params.chorus_depth, setter, "DEPTH", 42.0, ch_col);
-                        draw_knob(ui, &self.params.chorus_mix, setter, "MIX", 42.0, ch_col);
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(10.0);
+                        draw_knob(ui, &self.params.chorus_rate_hz, setter, "RATE", 44.0, ch_col);
+                        ui.add_space(15.0);
+                        draw_knob(ui, &self.params.chorus_depth, setter, "DEPTH", 44.0, ch_col);
+                        ui.add_space(15.0);
+                        draw_knob(ui, &self.params.chorus_mix, setter, "MIX", 44.0, ch_col);
                     });
                 }) {
                     self.set_param(setter, &self.params.chorus_enabled, !ch_on);
                 }
 
-                // 3. DUCKING STEREO DELAY w/ TRAILS + DAW BPM SYNC (300 px — sync pills on left, flush 134 px!)
+                // 2. DUCKING STEREO DELAY w/ TRAILS + DAW BPM SYNC (344 x 124, inner 324 x 84)
                 let dly_col = Color32::from_rgb(86, 196, 232);
                 let dly_on = self.params.delay_enabled.value();
                 let dly_sync = self.params.delay_sync.value();
@@ -1499,56 +1535,67 @@ impl ObsidianEguiApp {
                 } else {
                     format!("DELAY • {:.0} BPM", host_bpm)
                 };
-                if fx_panel_with_toggle(ui, &dly_title, 300.0, 134.0, dly_on, dly_col, |ui| {
+                if fx_panel_with_toggle(ui, &dly_title, 344.0, 126.0, dly_on, dly_col, |ui| {
+                    ui.add_space(5.0);
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(4.0);
                         ui.vertical(|ui| {
+                            ui.add_space(4.0);
                             ui.spacing_mut().item_spacing.y = 4.0;
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 3.0;
-                                if mini_pill(ui, "FREE", dly_sync == DelaySyncParam::Free, dly_col) {
+                                if sized_pill(ui, "FREE", 37.0, dly_sync == DelaySyncParam::Free, dly_col) {
                                     self.set_param(setter, &self.params.delay_sync, DelaySyncParam::Free);
                                 }
-                                if mini_pill(ui, "1/4", dly_sync == DelaySyncParam::Quarter, dly_col) {
+                                if sized_pill(ui, "1/4", 34.0, dly_sync == DelaySyncParam::Quarter, dly_col) {
                                     self.set_param(setter, &self.params.delay_sync, DelaySyncParam::Quarter);
                                 }
                             });
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 3.0;
-                                if mini_pill(ui, "1/8D", dly_sync == DelaySyncParam::DottedEighth, dly_col) {
+                                if sized_pill(ui, "1/8D", 37.0, dly_sync == DelaySyncParam::DottedEighth, dly_col) {
                                     self.set_param(setter, &self.params.delay_sync, DelaySyncParam::DottedEighth);
                                 }
-                                if mini_pill(ui, "1/8", dly_sync == DelaySyncParam::Eighth, dly_col) {
+                                if sized_pill(ui, "1/8", 34.0, dly_sync == DelaySyncParam::Eighth, dly_col) {
                                     self.set_param(setter, &self.params.delay_sync, DelaySyncParam::Eighth);
                                 }
                             });
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 3.0;
-                                if mini_pill(ui, "1/4T", dly_sync == DelaySyncParam::QuarterTriplet, dly_col) {
+                                if sized_pill(ui, "1/4T", 74.0, dly_sync == DelaySyncParam::QuarterTriplet, dly_col) {
                                     self.set_param(setter, &self.params.delay_sync, DelaySyncParam::QuarterTriplet);
                                 }
                             });
                         });
-                        ui.add_space(6.0);
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        draw_knob(ui, &self.params.delay_time_ms, setter, "TIME", 40.0, dly_col);
-                        draw_knob(ui, &self.params.delay_feedback, setter, "FDBK", 40.0, dly_col);
-                        draw_knob(ui, &self.params.delay_mix, setter, "MIX", 40.0, dly_col);
-                        draw_knob(ui, &self.params.delay_duck, setter, "DUCK", 40.0, dly_col);
+                        ui.add_space(14.0);
+                        draw_knob(ui, &self.params.delay_time_ms, setter, "TIME", 44.0, dly_col);
+                        ui.add_space(9.0);
+                        draw_knob(ui, &self.params.delay_feedback, setter, "FDBK", 44.0, dly_col);
+                        ui.add_space(9.0);
+                        draw_knob(ui, &self.params.delay_mix, setter, "MIX", 44.0, dly_col);
+                        ui.add_space(9.0);
+                        draw_knob(ui, &self.params.delay_duck, setter, "DUCK", 44.0, dly_col);
                     });
                 }) {
                     self.set_param(setter, &self.params.delay_enabled, !dly_on);
                 }
 
-                // 4. DATTORRO STUDIO + SHIMMER REVERB w/ TRAILS (236 px)
+                // 3. DATTORRO STUDIO + SHIMMER REVERB w/ TRAILS (268 x 124, inner 248 x 84)
                 let rev_col = Color32::from_rgb(138, 168, 255);
                 let rev_on = self.params.reverb_enabled.value();
-                if fx_panel_with_toggle(ui, "REVERB", 236.0, 134.0, rev_on, rev_col, |ui| {
+                if fx_panel_with_toggle(ui, "REVERB", 268.0, 126.0, rev_on, rev_col, |ui| {
+                    ui.add_space(5.0);
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        draw_knob(ui, &self.params.reverb_decay, setter, "DECAY", 42.0, rev_col);
-                        draw_knob(ui, &self.params.reverb_tone_hz, setter, "TONE", 42.0, rev_col);
-                        draw_knob(ui, &self.params.reverb_shimmer, setter, "SHIM", 42.0, Color32::from_rgb(186, 146, 255));
-                        draw_knob(ui, &self.params.reverb_mix, setter, "MIX", 42.0, rev_col);
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(9.0);
+                        draw_knob(ui, &self.params.reverb_decay, setter, "DECAY", 44.0, rev_col);
+                        ui.add_space(10.0);
+                        draw_knob(ui, &self.params.reverb_tone_hz, setter, "TONE", 44.0, rev_col);
+                        ui.add_space(10.0);
+                        draw_knob(ui, &self.params.reverb_shimmer, setter, "SHIM", 44.0, Color32::from_rgb(186, 146, 255));
+                        ui.add_space(10.0);
+                        draw_knob(ui, &self.params.reverb_mix, setter, "MIX", 44.0, rev_col);
                     });
                 }) {
                     self.set_param(setter, &self.params.reverb_enabled, !rev_on);
@@ -1557,28 +1604,33 @@ impl ObsidianEguiApp {
         });
     }
 
-    /// Tab 3: Diatonic Harmonizer (472 px) + Right Stack: Analog Phaser (368x134) & Optical/Chop Tremolo (368x134) = 848x276 exact
+    /// Tab 3: Diatonic Harmonizer (472x256) + Right Stack: Analog Phaser (368x124) & Tremolo (368x124) = 848x256 exact
     fn ui_tab_harm_phaser(&mut self, ui: &mut Ui, setter: &ParamSetter) {
         let harm_col = Color32::from_rgb(245, 118, 178);
         let ph_col = Color32::from_rgb(255, 148, 66);
         let tr_col = Color32::from_rgb(92, 232, 168);
 
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
 
-            // --- LEFT (472 x 276): INTELLIGENT DIATONIC HARMONIZER ---
+            // --- LEFT (472 x 262, inner 448 x 227): INTELLIGENT DIATONIC HARMONIZER ---
             section_panel(
                 ui,
                 "HARMONIZER",
                 472.0,
-                276.0,
+                262.0,
                 harm_col,
                 |ui| {
                     let h_on = self.params.harm_enabled.value();
                     let det_midi = self.telemetry.harm_detected_midi.load(Ordering::Relaxed);
                     let det_st = self.telemetry.harm_shift_st.load(Ordering::Relaxed);
+                    let cur_key = self.params.harm_key.value();
+                    let cur_scale = self.params.harm_scale.value();
+                    let cur_int = self.params.harm_interval.value();
 
+                    // Top bar: ON/OFF toggle + recessed harmony/pitch-tracking readout strip
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         if pill_toggle(
                             ui,
                             if h_on { "ON" } else { "OFF" },
@@ -1587,34 +1639,59 @@ impl ObsidianEguiApp {
                         ) {
                             self.set_param(setter, &self.params.harm_enabled, !h_on);
                         }
-                        ui.add_space(8.0);
 
+                        let key_lbl = KEY_NAMES[(cur_key.rem_euclid(12)) as usize];
+                        let scale_lbl = match cur_scale {
+                            HarmScaleParam::NaturalMinor => "Nat Min",
+                            HarmScaleParam::HarmonicMinor => "Harm Min",
+                            HarmScaleParam::Phrygian => "Phrygian",
+                            HarmScaleParam::PhrygianDom => "Phryg Dom",
+                            HarmScaleParam::Dorian => "Dorian",
+                            HarmScaleParam::Major => "Major",
+                        };
+                        let int_lbl = match cur_int {
+                            HarmIntervalParam::OctDown => "-Oct",
+                            HarmIntervalParam::FifthDown => "-5th",
+                            HarmIntervalParam::ThirdDown => "-3rd",
+                            HarmIntervalParam::ThirdUp => "+3rd",
+                            HarmIntervalParam::FifthUp => "+5th",
+                            HarmIntervalParam::SixthUp => "+6th",
+                            HarmIntervalParam::OctUp => "+Oct",
+                        };
                         let track_txt = if !h_on {
-                            String::new()
+                            format!("BYPASSED   •   {key_lbl} {scale_lbl}  ({int_lbl})")
                         } else if det_midi >= 0 {
                             let root_name = midi_note_name(det_midi);
                             let dst_name = midi_note_name(det_midi + det_st.round() as i32);
-                            format!("{root_name}  ->  {det_st:+.0} st ({dst_name})")
+                            format!("{root_name}  ->  {det_st:+.0} st ({dst_name})   •   {key_lbl} {scale_lbl}")
                         } else {
-                            "READY".to_string()
+                            format!("READY   •   {key_lbl} {scale_lbl}  ({int_lbl})")
                         };
-                        if !track_txt.is_empty() {
-                            ui.label(
-                                egui::RichText::new(track_txt)
-                                    .font(FontId::proportional(10.0))
-                                    .strong()
-                                    .color(if det_midi >= 0 {
-                                        harm_col
-                                    } else {
-                                        Color32::from_rgb(132, 140, 158)
-                                    }),
-                            );
-                        }
+                        egui::Frame::NONE
+                            .fill(Color32::from_rgb(10, 11, 15))
+                            .stroke(Stroke::new(1.0, Color32::from_rgb(40, 42, 52)))
+                            .corner_radius(CornerRadius::same(3))
+                            .inner_margin(egui::Margin::symmetric(10, 3))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(
+                                    egui::RichText::new(track_txt)
+                                        .font(FontId::proportional(9.8))
+                                        .strong()
+                                        .color(if !h_on {
+                                            Color32::from_rgb(112, 118, 134)
+                                        } else if det_midi >= 0 {
+                                            harm_col
+                                        } else {
+                                            Color32::from_rgb(206, 212, 226)
+                                        }),
+                                );
+                            });
                     });
 
-                    ui.add_space(12.0);
+                    ui.add_space(14.0);
 
-                    // 12-Key selector row
+                    // 12-Key selector row — spans full 448 px width cleanly (12 * 34.5 + 11 * 3 = 447 px)
                     ui.label(
                         egui::RichText::new("KEY")
                             .font(FontId::proportional(9.0))
@@ -1622,20 +1699,20 @@ impl ObsidianEguiApp {
                             .color(Color32::from_rgb(138, 146, 164)),
                     );
                     ui.add_space(3.0);
-                    let cur_key = self.params.harm_key.value();
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 3.0;
                         for (idx, &kname) in KEY_NAMES.iter().enumerate() {
-                            if mini_pill(ui, kname, cur_key == idx as i32, harm_col) {
+                            if sized_pill(ui, kname, 34.5, cur_key == idx as i32, harm_col) {
                                 self.set_param(setter, &self.params.harm_key, idx as i32);
                             }
                         }
                     });
 
-                    ui.add_space(12.0);
+                    ui.add_space(16.0);
 
-                    // Scale + Interval + Mix row
+                    // Scale + Interval (346 px left) + MIX knob (102 px right, dead-centered, zero overlap)
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
                         ui.vertical(|ui| {
                             ui.label(
                                 egui::RichText::new("SCALE")
@@ -1644,24 +1721,23 @@ impl ObsidianEguiApp {
                                     .color(Color32::from_rgb(138, 146, 164)),
                             );
                             ui.add_space(3.0);
-                            let cur_scale = self.params.harm_scale.value();
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
-                                for (sc, lbl) in [
-                                    (HarmScaleParam::NaturalMinor, "Nat Min"),
-                                    (HarmScaleParam::HarmonicMinor, "Harm Min"),
-                                    (HarmScaleParam::Phrygian, "Phrygian"),
-                                    (HarmScaleParam::PhrygianDom, "Phryg Dom"),
-                                    (HarmScaleParam::Dorian, "Dorian"),
-                                    (HarmScaleParam::Major, "Major"),
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for (sc, lbl, w) in [
+                                    (HarmScaleParam::NaturalMinor, "Nat Min", 54.0),
+                                    (HarmScaleParam::HarmonicMinor, "Harm Min", 62.0),
+                                    (HarmScaleParam::Phrygian, "Phrygian", 58.0),
+                                    (HarmScaleParam::PhrygianDom, "Phryg Dom", 66.0),
+                                    (HarmScaleParam::Dorian, "Dorian", 46.0),
+                                    (HarmScaleParam::Major, "Major", 40.0),
                                 ] {
-                                    if mini_pill(ui, lbl, cur_scale == sc, harm_col) {
+                                    if sized_pill(ui, lbl, w, cur_scale == sc, harm_col) {
                                         self.set_param(setter, &self.params.harm_scale, sc);
                                     }
                                 }
                             });
 
-                            ui.add_space(12.0);
+                            ui.add_space(15.0);
 
                             ui.label(
                                 egui::RichText::new("INTERVAL")
@@ -1670,9 +1746,8 @@ impl ObsidianEguiApp {
                                     .color(Color32::from_rgb(138, 146, 164)),
                             );
                             ui.add_space(3.0);
-                            let cur_int = self.params.harm_interval.value();
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
+                                ui.spacing_mut().item_spacing.x = 4.0;
                                 for (iv, lbl) in [
                                     (HarmIntervalParam::OctDown, "-Oct"),
                                     (HarmIntervalParam::FifthDown, "-5th"),
@@ -1682,47 +1757,51 @@ impl ObsidianEguiApp {
                                     (HarmIntervalParam::SixthUp, "+6th"),
                                     (HarmIntervalParam::OctUp, "+Oct"),
                                 ] {
-                                    if mini_pill(ui, lbl, cur_int == iv, harm_col) {
+                                    if sized_pill(ui, lbl, 46.0, cur_int == iv, harm_col) {
                                         self.set_param(setter, &self.params.harm_interval, iv);
                                     }
                                 }
                             });
                         });
 
-                        ui.add_space(14.0);
+                        ui.add_space(20.0);
                         ui.vertical(|ui| {
-                            ui.add_space(10.0);
-                            draw_knob(ui, &self.params.harm_mix, setter, "MIX", 54.0, harm_col);
+                            ui.add_space(6.0);
+                            draw_knob(ui, &self.params.harm_mix, setter, "MIX", 56.0, harm_col);
                         });
                     });
                 },
             );
 
-            // --- RIGHT STACK (368 px wide; 134 + 8 + 134 = 276 px tall exact) ---
+            // --- RIGHT STACK (368 px wide; 124 + 8 + 124 = 256 px tall exact) ---
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
 
-                // TOP RIGHT: 4-STAGE ANALOG PHASER (368 x 134)
+                // TOP RIGHT: 4-STAGE ANALOG PHASER (368 x 126, inner 348 x 86)
                 let ph_on = self.params.phaser_enabled.value();
-                if fx_panel_with_toggle(ui, "PHASER", 368.0, 134.0, ph_on, ph_col, |ui| {
+                if fx_panel_with_toggle(ui, "PHASER", 368.0, 126.0, ph_on, ph_col, |ui| {
+                    ui.add_space(5.0);
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(4.0);
                         ui.vertical(|ui| {
+                            ui.add_space(4.0);
                             ui.spacing_mut().item_spacing.y = 4.0;
-                            if mini_pill(ui, "SCRIPT", false, ph_col) {
+                            if sized_pill(ui, "SCRIPT", 56.0, false, ph_col) {
                                 self.set_param(setter, &self.params.phaser_enabled, true);
                                 self.set_param(setter, &self.params.phaser_rate_hz, 0.42);
                                 self.set_param(setter, &self.params.phaser_depth, 0.65);
                                 self.set_param(setter, &self.params.phaser_feedback, 0.35);
                                 self.set_param(setter, &self.params.phaser_mix, 0.50);
                             }
-                            if mini_pill(ui, "JET", false, ph_col) {
+                            if sized_pill(ui, "JET", 56.0, false, ph_col) {
                                 self.set_param(setter, &self.params.phaser_enabled, true);
                                 self.set_param(setter, &self.params.phaser_rate_hz, 0.28);
                                 self.set_param(setter, &self.params.phaser_depth, 0.88);
                                 self.set_param(setter, &self.params.phaser_feedback, 0.72);
                                 self.set_param(setter, &self.params.phaser_mix, 0.60);
                             }
-                            if mini_pill(ui, "CLEAN", false, ph_col) {
+                            if sized_pill(ui, "CLEAN", 56.0, false, ph_col) {
                                 self.set_param(setter, &self.params.phaser_enabled, true);
                                 self.set_param(setter, &self.params.phaser_rate_hz, 0.22);
                                 self.set_param(setter, &self.params.phaser_depth, 0.55);
@@ -1730,41 +1809,47 @@ impl ObsidianEguiApp {
                                 self.set_param(setter, &self.params.phaser_mix, 0.40);
                             }
                         });
-                        ui.add_space(10.0);
-                        ui.spacing_mut().item_spacing.x = 10.0;
+                        ui.add_space(20.0);
                         draw_knob(ui, &self.params.phaser_rate_hz, setter, "RATE", 44.0, ph_col);
+                        ui.add_space(18.0);
                         draw_knob(ui, &self.params.phaser_depth, setter, "DEPTH", 44.0, ph_col);
+                        ui.add_space(18.0);
                         draw_knob(ui, &self.params.phaser_feedback, setter, "RESON", 44.0, ph_col);
+                        ui.add_space(18.0);
                         draw_knob(ui, &self.params.phaser_mix, setter, "MIX", 44.0, ph_col);
                     });
                 }) {
                     self.set_param(setter, &self.params.phaser_enabled, !ph_on);
                 }
 
-                // BOTTOM RIGHT: OPTICAL & STEREO PAN TREMOLO (368 x 134)
+                // BOTTOM RIGHT: OPTICAL & STEREO PAN TREMOLO (368 x 126, inner 348 x 86)
                 let tr_on = self.params.trem_enabled.value();
-                if fx_panel_with_toggle(ui, "TREMOLO", 368.0, 134.0, tr_on, tr_col, |ui| {
+                if fx_panel_with_toggle(ui, "TREMOLO", 368.0, 126.0, tr_on, tr_col, |ui| {
+                    ui.add_space(5.0);
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(4.0);
                         ui.vertical(|ui| {
-                            ui.add_space(6.0);
+                            ui.add_space(14.0);
                             ui.spacing_mut().item_spacing.y = 6.0;
-                            if mini_pill(ui, "OPTICAL", false, tr_col) {
+                            if sized_pill(ui, "OPTICAL", 66.0, false, tr_col) {
                                 self.set_param(setter, &self.params.trem_enabled, true);
                                 self.set_param(setter, &self.params.trem_rate_hz, 3.8);
                                 self.set_param(setter, &self.params.trem_depth, 0.65);
                                 self.set_param(setter, &self.params.trem_stereo, 0.0);
                             }
-                            if mini_pill(ui, "AUTO-PAN", false, tr_col) {
+                            if sized_pill(ui, "AUTO-PAN", 66.0, false, tr_col) {
                                 self.set_param(setter, &self.params.trem_enabled, true);
                                 self.set_param(setter, &self.params.trem_rate_hz, 2.4);
                                 self.set_param(setter, &self.params.trem_depth, 0.82);
                                 self.set_param(setter, &self.params.trem_stereo, 1.0);
                             }
                         });
-                        ui.add_space(16.0);
-                        ui.spacing_mut().item_spacing.x = 18.0;
+                        ui.add_space(34.0);
                         draw_knob(ui, &self.params.trem_rate_hz, setter, "RATE", 44.0, tr_col);
+                        ui.add_space(36.0);
                         draw_knob(ui, &self.params.trem_depth, setter, "DEPTH", 44.0, tr_col);
+                        ui.add_space(36.0);
                         draw_knob(ui, &self.params.trem_stereo, setter, "STEREO", 44.0, tr_col);
                     });
                 }) {
@@ -1972,10 +2057,10 @@ fn section_panel(
         .fill(Color32::from_rgb(18, 19, 24))
         .stroke(Stroke::new(1.0, Color32::from_rgb(44, 46, 56)))
         .corner_radius(CornerRadius::same(3))
-        .inner_margin(egui::Margin::symmetric(12, 8))
+        .inner_margin(egui::Margin::symmetric(12, 7))
         .show(ui, |ui| {
-            ui.set_min_size(vec2(width - 24.0, height - 16.0));
-            ui.set_max_size(vec2(width - 24.0, height - 16.0));
+            ui.set_min_size(vec2(width - 24.0, height - 14.0));
+            ui.set_max_size(vec2(width - 24.0, height - 14.0));
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     let (dot_rect, _) = ui.allocate_exact_size(vec2(4.0, 11.0), Sense::hover());
@@ -1992,7 +2077,7 @@ fn section_panel(
                             .color(Color32::from_rgb(198, 202, 214)),
                     );
                 });
-                ui.add_space(6.0);
+                ui.add_space(5.0);
                 add_contents(ui);
             });
         });
@@ -2005,7 +2090,7 @@ fn section_panel(
         Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
     );
     p.line_segment(
-        [pos2(r.left() + 10.0, r.top() + 26.0), pos2(r.right() - 10.0, r.top() + 26.0)],
+        [pos2(r.left() + 10.0, r.top() + 24.0), pos2(r.right() - 10.0, r.top() + 24.0)],
         Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 12)),
     );
     draw_hex_bolt(p, pos2(r.right() - 7.0, r.top() + 7.0), 2.1);
@@ -2031,10 +2116,10 @@ fn fx_panel_with_toggle(
         .fill(Color32::from_rgb(18, 19, 24))
         .stroke(Stroke::new(1.0, border_col))
         .corner_radius(CornerRadius::same(3))
-        .inner_margin(egui::Margin::symmetric(10, 9))
+        .inner_margin(egui::Margin::symmetric(10, 7))
         .show(ui, |ui| {
-            ui.set_min_size(vec2(width - 20.0, height - 18.0));
-            ui.set_max_size(vec2(width - 20.0, height - 18.0));
+            ui.set_min_size(vec2(width - 20.0, height - 14.0));
+            ui.set_max_size(vec2(width - 20.0, height - 14.0));
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     let (dot_rect, _) = ui.allocate_exact_size(vec2(4.0, 11.0), Sense::hover());
@@ -2066,7 +2151,7 @@ fn fx_panel_with_toggle(
                         }
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(5.0);
                 add_contents(ui);
             });
         });
@@ -2154,7 +2239,8 @@ fn draw_geq_fader(
 ) {
     ui.vertical(|ui| {
         ui.set_width(50.0);
-        let track_h = 166.0;
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let track_h = 152.0;
         let track_w = 28.0;
 
         ui.vertical_centered(|ui| {
@@ -2400,7 +2486,13 @@ fn pill_toggle(ui: &mut Ui, label: &str, active: bool, color: Color32) -> bool {
 fn mini_pill(ui: &mut Ui, label: &str, active: bool, color: Color32) -> bool {
     let font = FontId::proportional(9.2);
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, Color32::WHITE);
-    let desired = vec2((galley.size().x + 10.0).max(26.0), 18.0);
+    let w = (galley.size().x + 10.0).max(26.0);
+    sized_pill(ui, label, w, active, color)
+}
+
+/// Fixed-width machined selector switch for pixel-flush grids and aligned button banks.
+fn sized_pill(ui: &mut Ui, label: &str, width: f32, active: bool, color: Color32) -> bool {
+    let desired = vec2(width, 18.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
 
     let hovered = response.hovered();
@@ -2622,8 +2714,12 @@ fn draw_knob<P: Param>(
 ) {
     ui.vertical(|ui| {
         ui.set_width(diameter + 6.0);
-        let (rect, response) =
-            ui.allocate_exact_size(Vec2::splat(diameter), Sense::click_and_drag());
+        ui.spacing_mut().item_spacing.y = 1.5;
+        let (rect, response) = ui
+            .vertical_centered(|ui| {
+                ui.allocate_exact_size(Vec2::splat(diameter), Sense::click_and_drag())
+            })
+            .inner;
 
         if response.drag_started() {
             setter.begin_set_parameter(param);
@@ -2891,7 +2987,7 @@ mod preview_render {
 
     fn render_frame_ppm(app: &mut ObsidianEguiApp, out_path: &std::path::Path) {
         let logical_w = 880.0_f32;
-        let logical_h = 648.0_f32;
+        let logical_h = 586.0_f32;
         let ppp = 2.0_f32;
         let w = (logical_w * ppp) as usize;
         let h = (logical_h * ppp) as usize;

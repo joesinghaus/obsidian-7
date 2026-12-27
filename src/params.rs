@@ -1076,7 +1076,7 @@ impl Default for ObsidianParams {
             custom_ir_path: Arc::new(Mutex::new(None)),
             custom_ir_b_path: Arc::new(Mutex::new(None)),
             editor_state: EguiEditorState::from_size(
-                nice_plug::editor::dpi::LogicalSize::new(880.0_f32, 648.0_f32),
+                nice_plug::editor::dpi::LogicalSize::new(880.0_f32, 586.0_f32),
                 1.0,
             ),
         }
