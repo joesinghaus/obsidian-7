@@ -1805,4 +1805,39 @@ mod tests {
             "Lead 2nd-harmonic singing octave too weak: Lead H2 = {lead_h2:.1} dB vs Rhythm {rhy_h2:.1} dB"
         );
     }
+
+    #[test]
+    fn preamp_blend_is_bypassed_on_acoustic_and_clean_channels() {
+        let sr = 48_000.0;
+        for ch in [AmpChannel::Acoustic, AmpChannel::Clean] {
+            assert!(!ch.supports_preamp_blend());
+            let mut amp_off = MetalAmp::new(sr);
+            let mut amp_on = MetalAmp::new(sr);
+            let ctrl_off = AmpControl {
+                channel: ch,
+                dual_amp: false,
+                dual_voice: DualAmpVoice::Grind5150,
+                dual_blend: 0.75,
+                ..AmpControl::default()
+            };
+            let ctrl_on = AmpControl {
+                dual_amp: true,
+                ..ctrl_off
+            };
+            let mut max_diff = 0.0_f32;
+            for n in 0..2048 {
+                let x = 0.20 * (2.0 * PI * 220.0 * n as f32 / sr as f32).sin();
+                let a = amp_off.process(x, &ctrl_off);
+                let b = amp_on.process(x, &ctrl_on);
+                max_diff = max_diff.max((a - b).abs());
+            }
+            assert!(
+                max_diff < 1e-6,
+                "{ch:?} must bypass Preamp Blend completely (max_diff={max_diff})"
+            );
+        }
+        assert!(AmpChannel::Crunch.supports_preamp_blend());
+        assert!(AmpChannel::Rhythm.supports_preamp_blend());
+        assert!(AmpChannel::Lead.supports_preamp_blend());
+    }
 }

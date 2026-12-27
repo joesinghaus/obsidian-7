@@ -47,8 +47,8 @@ flowchart TD
 
     subgraph CORE["2. Amp, Mark V EQ & Dual Cab"]
         direction LR
-        amp["4x ADAA 5-Channel Amp"] --> sum_amp["Amp Blend"]
-        dual["Parallel Dual-Amp (5150 / Recto / Clean / 8100)"] -. optional .-> sum_amp
+        amp["4x ADAA 5-Channel Amp"] --> sum_amp["Preamp Blend"]
+        dual["Parallel Preamp Layer (5150 / Recto / Clean / 8100 — Crunch/Rhythm/Lead)"] -. optional .-> sum_amp
         sum_amp --> geq["Mark V 5-Band EQ"]
         geq --> cab_a["Cab A FFT IR"]
         geq -. optional .-> cab_b["Cab B FFT IR (Phase-Aligned)"]

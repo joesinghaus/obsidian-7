@@ -813,8 +813,8 @@ impl ObsidianEguiApp {
                             });
                     });
 
-                    // --- PANEL C: TONE STACK, POWER AMP & PARALLEL DUAL AMP (422 x 200, inner 398 x 165) ---
-                    section_panel(ui, "TONE STACK / DUAL POWER", 422.0, 200.0, accent, |ui| {
+                    // --- PANEL C: TONE STACK, POWER AMP & PREAMP BLEND (422 x 200, inner 398 x 165) ---
+                    section_panel(ui, "TONE STACK / POWER & BLEND", 422.0, 200.0, accent, |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
@@ -837,15 +837,19 @@ impl ObsidianEguiApp {
                             );
                         });
 
-                        // Bottom sub-row: MASTER aligned under BASS + Parallel DUAL AMP aligned MID..PRESENCE
+                        // Bottom sub-row: MASTER aligned under BASS + Preamp Blend aligned MID..PRESENCE
                         let dual_col = Color32::from_rgb(245, 158, 86);
+                        let blend_supported = !matches!(
+                            self.params.channel.value(),
+                            ChannelParam::Acoustic | ChannelParam::Clean
+                        );
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             ui.add_space(14.0);
                             draw_knob(ui, &self.params.output_db, &setter, "MASTER", 42.0, accent);
                             ui.add_space(29.0);
 
-                            // Subtle framed Dual-Amp module (296 px wide: aligns flush with MID..PRESENCE)
+                            // Subtle framed Preamp Blend module (296 px wide: aligns flush with MID..PRESENCE)
                             egui::Frame::NONE
                                 .fill(Color32::from_rgb(13, 14, 18))
                                 .stroke(Stroke::new(1.0, Color32::from_rgb(44, 46, 56)))
@@ -854,55 +858,87 @@ impl ObsidianEguiApp {
                                 .show(ui, |ui| {
                                     ui.set_min_width(272.0);
                                     ui.set_max_width(272.0);
-                                    ui.horizontal_top(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 0.0;
-                                        ui.vertical(|ui| {
-                                            ui.add_space(5.0);
-                                            ui.horizontal(|ui| {
-                                                let dual_on = self.params.dual_amp_enabled.value();
-                                                if pill_toggle(
-                                                    ui,
-                                                    if dual_on { "DUAL AMP ON" } else { "DUAL AMP" },
-                                                    dual_on,
-                                                    dual_col,
-                                                ) {
-                                                    self.set_param(
-                                                        &setter,
-                                                        &self.params.dual_amp_enabled,
-                                                        !dual_on,
-                                                    );
-                                                }
-                                            });
-                                            ui.add_space(5.0);
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 5.0;
-                                                let dv = self.params.dual_amp_voice.value();
-                                                for (v, lbl) in [
-                                                    (DualVoiceParam::Grind5150, "5150"),
-                                                    (DualVoiceParam::RectoModern, "RECTO"),
-                                                    (DualVoiceParam::CleanClarity, "CLEAN"),
-                                                    (DualVoiceParam::Valvestate8100, "8100"),
-                                                ] {
-                                                    if sized_pill(ui, lbl, 46.0, dv == v, dual_col) {
+                                    ui.set_min_height(56.0);
+                                    if blend_supported {
+                                        ui.horizontal_top(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 0.0;
+                                            ui.vertical(|ui| {
+                                                ui.add_space(5.0);
+                                                ui.horizontal(|ui| {
+                                                    let dual_on =
+                                                        self.params.dual_amp_enabled.value();
+                                                    if pill_toggle(
+                                                        ui,
+                                                        if dual_on {
+                                                            "PREAMP BLEND ON"
+                                                        } else {
+                                                            "PREAMP BLEND"
+                                                        },
+                                                        dual_on,
+                                                        dual_col,
+                                                    ) {
                                                         self.set_param(
                                                             &setter,
-                                                            &self.params.dual_amp_voice,
-                                                            v,
+                                                            &self.params.dual_amp_enabled,
+                                                            !dual_on,
                                                         );
                                                     }
-                                                }
+                                                });
+                                                ui.add_space(5.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                                    let dv = self.params.dual_amp_voice.value();
+                                                    for (v, lbl) in [
+                                                        (DualVoiceParam::Grind5150, "5150"),
+                                                        (DualVoiceParam::RectoModern, "RECTO"),
+                                                        (DualVoiceParam::CleanClarity, "CLEAN"),
+                                                        (DualVoiceParam::Valvestate8100, "8100"),
+                                                    ] {
+                                                        if sized_pill(
+                                                            ui,
+                                                            lbl,
+                                                            46.0,
+                                                            dv == v,
+                                                            dual_col,
+                                                        ) {
+                                                            self.set_param(
+                                                                &setter,
+                                                                &self.params.dual_amp_voice,
+                                                                v,
+                                                            );
+                                                        }
+                                                    }
+                                                });
                                             });
+                                            ui.add_space(26.0);
+                                            draw_knob(
+                                                ui,
+                                                &self.params.dual_amp_blend,
+                                                &setter,
+                                                "BLEND",
+                                                36.0,
+                                                dual_col,
+                                            );
                                         });
-                                        ui.add_space(26.0);
-                                        draw_knob(
-                                            ui,
-                                            &self.params.dual_amp_blend,
-                                            &setter,
-                                            "BLEND",
-                                            36.0,
-                                            dual_col,
-                                        );
-                                    });
+                                    } else {
+                                        ui.vertical_centered(|ui| {
+                                            ui.add_space(13.0);
+                                            ui.label(
+                                                egui::RichText::new("PREAMP BLEND")
+                                                    .font(FontId::proportional(9.5))
+                                                    .strong()
+                                                    .color(Color32::from_rgb(108, 114, 130)),
+                                            );
+                                            ui.add_space(2.0);
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "Available on Crunch, Rhythm & Lead",
+                                                )
+                                                .font(FontId::proportional(9.5))
+                                                .color(Color32::from_rgb(86, 92, 108)),
+                                            );
+                                        });
+                                    }
                                 });
                         });
                     });

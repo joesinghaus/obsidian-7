@@ -158,6 +158,15 @@ pub enum AmpChannel {
     Crunch = 4,
 }
 
+impl AmpChannel {
+    /// Parallel Preamp Blend voices (5150, Recto, Clean Attack, 8100) are voiced for
+    /// the driven channels (`Crunch`, `Rhythm`, `Lead`) and bypassed on `Acoustic` and `Clean`.
+    #[inline(always)]
+    pub const fn supports_preamp_blend(self) -> bool {
+        matches!(self, Self::Crunch | Self::Rhythm | Self::Lead)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BoostMode {
     /// Classic Maxon OD808 / TS9: tight low-cut + 1.15 kHz mid push + smooth diode clip
@@ -682,8 +691,8 @@ impl MetalAmp {
             AmpChannel::Lead => self.process_lead_preamp(x, ctrl.gain),
         };
 
-        // Optional Parallel Dual-Amp Blending (runs phase-aligned in the same OS pass!)
-        let target_dual = if ctrl.dual_amp {
+        // Optional Parallel Preamp Blend (runs phase-aligned in the same OS pass on Crunch/Rhythm/Lead)
+        let target_dual = if ctrl.dual_amp && ctrl.channel.supports_preamp_blend() {
             ctrl.dual_blend.clamp(0.0, 1.0)
         } else {
             0.0

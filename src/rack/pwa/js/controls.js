@@ -128,10 +128,18 @@ export function renderState() {
   setSlider('comp_amount', p.comp_amount ?? 0.45, Math.round((p.comp_amount ?? 0.45) * 100) + '%');
   setSlider('comp_mix', p.comp_mix ?? 0.70, Math.round((p.comp_mix ?? 0.70) * 100) + '%');
 
-  // Dual Amp
+  // Parallel Preamp Blend (available on Crunch / Rhythm / Lead only)
+  const blendSupported = p.channel !== 'acoustic' && p.channel !== 'clean';
   const btnDual = document.getElementById('btn-dual');
-  btnDual.textContent = p.dual_amp_enabled ? 'ON' : 'OFF';
-  btnDual.className = 'pill ' + (p.dual_amp_enabled ? 'warn-on' : '');
+  const dualControls = document.getElementById('dual-controls');
+  const dualUnavail = document.getElementById('dual-unavailable');
+  if (btnDual) {
+    btnDual.style.display = blendSupported ? '' : 'none';
+    btnDual.textContent = p.dual_amp_enabled ? 'ON' : 'OFF';
+    btnDual.className = 'pill ' + (p.dual_amp_enabled ? 'warn-on' : '');
+  }
+  if (dualControls) dualControls.style.display = blendSupported ? '' : 'none';
+  if (dualUnavail) dualUnavail.style.display = blendSupported ? 'none' : 'block';
   document.querySelectorAll('[data-dv]').forEach((b) => {
     b.className = 'pill ' + (b.dataset.dv === p.dual_amp_voice ? 'warn-on' : '');
   });

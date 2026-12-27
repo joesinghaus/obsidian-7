@@ -79,7 +79,7 @@
           <div class="hud-led" data-led="wah" style="--led-col:#ffc648;"><span class="dot"></span>WAH</div>
           <div class="hud-led" data-led="comp" style="--led-col:#38c9e0;"><span class="dot"></span>COMP</div>
           <div class="hud-led" data-led="boost" style="--led-col:#3cd47e;"><span class="dot"></span>BOOST</div>
-          <div class="hud-led" data-led="dual" style="--led-col:#f59e56;"><span class="dot"></span>DUAL</div>
+          <div class="hud-led" data-led="dual" style="--led-col:#f59e56;"><span class="dot"></span>BLEND</div>
           <div class="hud-led" data-led="eq" style="--led-col:#f2b63d;"><span class="dot"></span>MARK EQ</div>
           <div class="hud-led" data-led="cab" style="--led-col:#e82436;"><span class="dot"></span>CAB</div>
           <div class="hud-led" data-led="dbl" style="--led-col:#b078ff;"><span class="dot"></span>DOUBLER</div>
@@ -416,20 +416,25 @@
         <div class="gr-bar"><div class="gr-fill" id="comp-gr-bar" style="background:linear-gradient(90deg,#1d8fa8,#38c9e0);"></div></div>
       </div>
 
-      <div class="card">
+      <div class="card" id="card-preamp-blend">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#f59e56"></span>Parallel Dual Amp</div>
+          <div class="card-title"><span class="card-pip" style="background:#f59e56"></span>Preamp Blend</div>
           <button class="pill" id="btn-dual" onclick="toggleBool('dual_amp_enabled')">OFF</button>
         </div>
-        <div class="pill-row" style="margin-bottom:10px;">
-          <button class="pill" data-dv="grind_5150" onclick="patch({dual_amp_voice:'grind_5150'})">5150 Grind</button>
-          <button class="pill" data-dv="recto_modern" onclick="patch({dual_amp_voice:'recto_modern'})">Recto Wall</button>
-          <button class="pill" data-dv="clean_clarity" onclick="patch({dual_amp_voice:'clean_clarity'})">Clean Blend</button>
-          <button class="pill" data-dv="valvestate_8100" onclick="patch({dual_amp_voice:'valvestate_8100'})">8100 Dry</button>
+        <div id="dual-controls">
+          <div class="pill-row" style="margin-bottom:10px;">
+            <button class="pill" data-dv="grind_5150" onclick="patch({dual_amp_voice:'grind_5150'})">5150 Grind</button>
+            <button class="pill" data-dv="recto_modern" onclick="patch({dual_amp_voice:'recto_modern'})">Recto Wall</button>
+            <button class="pill" data-dv="clean_clarity" onclick="patch({dual_amp_voice:'clean_clarity'})">Clean Attack</button>
+            <button class="pill" data-dv="valvestate_8100" onclick="patch({dual_amp_voice:'valvestate_8100'})">8100 Dry</button>
+          </div>
+          <div class="ctrl">
+            <div class="ctrl-top"><span class="ctrl-lbl">LAYER BLEND</span><span class="ctrl-val" id="v-dual_amp_blend">35%</span></div>
+            <input type="range" id="s-dual_amp_blend" min="0" max="1" step="0.01" oninput="setNum('dual_amp_blend', this.value)" />
+          </div>
         </div>
-        <div class="ctrl">
-          <div class="ctrl-top"><span class="ctrl-lbl">AMP B BLEND</span><span class="ctrl-val" id="v-dual_amp_blend">35%</span></div>
-          <input type="range" id="s-dual_amp_blend" min="0" max="1" step="0.01" oninput="setNum('dual_amp_blend', this.value)" />
+        <div id="dual-unavailable" style="display:none;font-size:11.5px;color:var(--muted);padding:12px 2px 6px;">
+          Parallel preamp blend is available on <strong>Crunch</strong>, <strong>Rhythm</strong>, and <strong>Lead</strong> channels (shared Tone Stack &amp; Mark V EQ).
         </div>
       </div>
     </section>

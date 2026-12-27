@@ -177,8 +177,9 @@ export function renderHudState() {
     const bm = { od808: '808', grind33: '33', tc_pre: 'TC', rat_fuzz: 'RAT' }[p.boost_mode] || 'OD';
     cabParts.push(bm);
   }
-  if (p.dual_amp_enabled) {
-    const dv = { grind_5150: '5150', recto_modern: 'RECTO', clean_clarity: 'CLN', valvestate_8100: '8100' }[p.dual_amp_voice] || 'DUAL';
+  const blendActive = !!p.dual_amp_enabled && p.channel !== 'acoustic' && p.channel !== 'clean';
+  if (blendActive) {
+    const dv = { grind_5150: '5150', recto_modern: 'RECTO', clean_clarity: 'CLN', valvestate_8100: '8100' }[p.dual_amp_voice] || 'BLEND';
     cabParts.push(`+${dv}`);
   }
   document.getElementById('hud-cab-line').textContent = cabParts.join(' • ');
@@ -189,7 +190,7 @@ export function renderHudState() {
   setHudLed('wah', !!p.wah_enabled, 'WAH');
   setHudLed('comp', !!p.comp_enabled, 'COMP');
   setHudLed('boost', !!p.boost, p.boost ? bmLbl : 'BOOST');
-  setHudLed('dual', !!p.dual_amp_enabled, 'DUAL');
+  setHudLed('dual', blendActive, 'BLEND');
   setHudLed('eq', !!p.mark_eq_enabled, 'MARK EQ');
   setHudLed('cab', !!p.cab_enabled, p.dual_cab_enabled ? 'CAB A+B' : 'CAB');
   setHudLed('dbl', !!p.doubler_enabled, 'DOUBLER');
