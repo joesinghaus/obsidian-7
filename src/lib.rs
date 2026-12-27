@@ -14,6 +14,7 @@
 pub mod dsp;
 #[cfg(feature = "plugin")]
 pub mod editor;
+pub mod midi_map;
 #[cfg(feature = "plugin")]
 pub mod params;
 pub mod preset;
@@ -37,6 +38,9 @@ use crate::dsp::sneap_eq::PostCabPolish;
 use crate::dsp::tuner::ChromaticTuner;
 use crate::dsp::wah::InductorWah;
 use crate::editor::ObsidianEguiApp;
+use crate::midi_map::{
+    CompiledMidiMap, MidiCcAction, MidiMap, channel_plugin_scene_index, default_midi_map_path,
+};
 use crate::params::{IrSwapGuiHandle, ObsidianParams, SharedTelemetry};
 use nice_plug::prelude::*;
 use nice_plug_egui::{EguiEditor, EguiNiceSettings, RepaintNotifier, create_egui_editor};
@@ -71,7 +75,8 @@ pub struct Obsidian7 {
     tuner: ChromaticTuner,
     tuner_mute_smooth: f32,
 
-    // Real-time FCB1010 MIDI overrides (Wah CC 4/11/27, Volume Swell CC 7, PC 0-3, Stomps CC 20-30)
+    // Real-time JSON-configurable MIDI map & overrides (O(1) zero-allocation lookup table)
+    midi_map: CompiledMidiMap,
     midi_wah_pos: Option<f32>,
     last_param_wah_pos: f32,
     midi_swell_target: f32,
@@ -118,6 +123,7 @@ impl Default for Obsidian7 {
             fx: StereoFxChain::new(sr),
             tuner: ChromaticTuner::new(sr),
             tuner_mute_smooth: 1.0,
+            midi_map: MidiMap::load_or_default(&default_midi_map_path()).compile(),
             midi_wah_pos: None,
             last_param_wah_pos: 0.0,
             midi_swell_target: 1.0,
@@ -314,55 +320,50 @@ impl Plugin for Obsidian7 {
         _aux: &mut AuxiliaryBuffers,
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
-        // 0. Handle incoming FCB1010 / MIDI footswitch & dual expression pedal events
+        // 0. Handle incoming MIDI footswitch & expression pedal events via zero-alloc CompiledMidiMap
         while let Some(event) = context.next_event() {
             match event {
-                NoteEvent::MidiCC { cc, value, .. } => {
-                    let v = value.clamp(0.0, 1.0);
-                    match cc {
-                        // Expression Pedal A (CC 4 Foot, CC 11 Expr, or FCB1010 factory CC 27) -> Auto-Wah
-                        4 | 11 | 27 => {
-                            self.midi_wah_pos = Some(v);
+                NoteEvent::MidiCC {
+                    channel, cc, value, ..
+                } => {
+                    if !self.midi_map.accepts_channel(channel) {
+                        continue;
+                    }
+                    if let Some(action) = self.midi_map.cc_action(cc) {
+                        match action {
+                            MidiCcAction::Wah => {
+                                self.midi_wah_pos = Some(self.midi_map.map_wah_norm(value));
+                            }
+                            MidiCcAction::VolumeSwell => {
+                                self.midi_swell_target = self.midi_map.map_swell_norm(value);
+                            }
+                            MidiCcAction::Tuner => {
+                                let state = self.midi_map.is_toggle_on_norm(value);
+                                self.telemetry.tuner_enabled.store(state, Ordering::Relaxed);
+                            }
+                            _ => {
+                                if let Some(idx) = action.fx_slot_index() {
+                                    let state = self.midi_map.is_toggle_on_norm(value);
+                                    self.midi_fx_override[idx] = Some(state);
+                                    self.telemetry.pending_midi_fx[idx]
+                                        .store(if state { 1 } else { 0 }, Ordering::Relaxed);
+                                }
+                            }
                         }
-                        // Expression Pedal B (CC 7 Volume) -> Pre-FX ambient Volume Swell!
-                        7 => {
-                            self.midi_swell_target = v;
-                        }
-                        // CC 65 -> Built-in Chromatic Tuner + Silent Mute-to-Tune
-                        65 => {
-                            self.telemetry
-                                .tuner_enabled
-                                .store(v >= 0.5, Ordering::Relaxed);
-                        }
-                        // Top-row Stompbox Toggles (CC 20..=26, 28=Harmonizer, 29=Phaser, 30=Tremolo)
-                        20..=26 | 28 | 29 | 30 => {
-                            let idx = match cc {
-                                28 => 7,
-                                29 => 8,
-                                30 => 9,
-                                _ => (cc - 20) as usize,
-                            };
-                            let state = v >= 0.5;
-                            self.midi_fx_override[idx] = Some(state);
-                            self.telemetry.pending_midi_fx[idx]
-                                .store(if state { 1 } else { 0 }, Ordering::Relaxed);
-                        }
-                        _ => {}
                     }
                 }
-                NoteEvent::MidiProgramChange { program, .. } => {
-                    // PC 0 = Acoustic, PC 1 = Clean, PC 2 = Crunch, PC 3 = Rhythm, PC 4 = Lead
-                    let idx = (program % 5) as i32;
-                    self.midi_channel_override = Some(match idx {
-                        0 => AmpChannel::Acoustic,
-                        1 => AmpChannel::Clean,
-                        2 => AmpChannel::Crunch,
-                        3 => AmpChannel::Rhythm,
-                        _ => AmpChannel::Lead,
-                    });
-                    self.telemetry
-                        .pending_midi_scene
-                        .store(idx, Ordering::Relaxed);
+                NoteEvent::MidiProgramChange {
+                    channel, program, ..
+                } => {
+                    if !self.midi_map.accepts_channel(channel) {
+                        continue;
+                    }
+                    if let Some(ch) = self.midi_map.program_channel(program) {
+                        self.midi_channel_override = Some(ch);
+                        self.telemetry
+                            .pending_midi_scene
+                            .store(channel_plugin_scene_index(ch), Ordering::Relaxed);
+                    }
                 }
                 _ => {}
             }

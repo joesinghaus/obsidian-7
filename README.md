@@ -87,15 +87,39 @@ flowchart TD
 - **Lead (`Shadow 4x12 Dark`):** Creamy liquid solo channel paired with a Royer R121 ribbon + off-axis SM57 4×12.
 - **Dual-Cab Engine:** Enable Cab B to blend any two built-in or custom `.wav` IRs in mono or stereo pan spread (`PAN 0–100%`) with off-thread cross-correlation phase/polarity alignment and true-stereo Live Doubler integration (`0%` extra CPU when off).
 
-## FCB1010 / MIDI Control Map
+## FCB1010 / Configurable JSON MIDI Control Map
+
+Both the VST3/CLAP plugin and standalone `obsidian-rack` load a **preset-independent** MIDI map from `~/.config/obsidian-7/midi_map.json` (or `$XDG_CONFIG_HOME/obsidian-7/midi_map.json`, overridable via `OBSIDIAN_MIDI_MAP` or `obsidian-rack --midi-map <path>`). Because the MIDI map is stored separately from presets and setlists, switching songs or importing tones never alters your foot controller layout.
+
+**Default FCB1010 Layout** (seeded automatically to `midi_map.json` on first run):
 
 - **Program Change:**
   - **Preset Mode (`PC 0–4`):** `0` Acoustic • `1` Clean • `2` Crunch • `3` Rhythm • `4` Lead
   - **Song / Setlist Mode (`obsidian-rack`):** Bank×4 (`PC = song*4 + scene`) or 4-scene stepping (`CC 31/32` prev/next song, `CC 64` tap tempo)
 - **Expression Pedal A (`CC 4`, `CC 11`, or `CC 27`):** Auto-Engage Pre-Amp Wah
 - **Expression Pedal B (`CC 7`):** Smooth Pre-FX Volume Swell (preserves Delay & Reverb trails)
-- **Stompbox Toggles (`CC 20–29`, `>=64` ON / `<64` OFF):**
-  - `CC 20` Boost • `CC 21` Mark V EQ • `CC 22` Doubler • `CC 23` Chorus • `CC 24` Delay • `CC 25` Reverb • `CC 26` Room Thump • `CC 27` Harmonizer • `CC 28` Phaser • `CC 29` Tremolo
+- **Stompbox Toggles & Utilities (`>=64` ON / `<64` OFF):**
+  - `CC 20` Boost • `CC 21` Mark V EQ • `CC 22` Doubler • `CC 23` Chorus • `CC 24` Delay • `CC 25` Reverb • `CC 26` Room Thump • `CC 28` Harmonizer • `CC 29` Phaser • `CC 30` Tremolo • `CC 31` Prev Song • `CC 32` Next Song • `CC 64` Tap Tempo • `CC 65` Chromatic Tuner
+
+**Customizing & Hot-Reloading (`midi_map.json` & HTTP API):**
+
+Edit `midi_map.json` directly, import/export it from the PWA (**I/O & RIG → Hardware → MIDI MAP**), or hot-reload it live over HTTP without restarting `obsidian-rack` (`GET/POST /api/midi_map`, `GET /api/midi_map/export`, `POST /api/midi_map/import`, `POST /api/midi_map/reset`):
+
+```json
+{
+  "version": 1,
+  "midi_channel": null,
+  "toggle_threshold": 64,
+  "invert_wah": false,
+  "invert_swell": false,
+  "program_channels": { "0": "acoustic", "1": "clean", "2": "crunch", "3": "rhythm", "4": "lead" },
+  "cc": {
+    "4": "wah", "7": "volume_swell", "20": "boost", "21": "mark_eq",
+    "24": "delay", "25": "reverb", "31": "prev_song", "32": "next_song",
+    "64": "tap_tempo", "65": "tuner"
+  }
+}
+```
 
 ## Build, Test & Install (macOS)
 

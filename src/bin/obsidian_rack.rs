@@ -6,15 +6,18 @@
 //! Usage:
 //!   obsidian-rack --port 8080 --buffer-size 128 --sample-rate 48000
 //!   obsidian-rack --port 8080 --audio-device "M4" --buffer-size 64 --audio-core 3
+//!   obsidian-rack --port 8080 --midi-map ./my_fcb1010.json
 //!   obsidian-rack --port 8080 --bind 0.0.0.0       # expose to Android over LAN Wi-Fi
 //!   obsidian-rack --port 8080 --no-input          # output-only (Mac/PWA testing)
 
+use obsidian_7::midi_map::default_config_dir;
 use obsidian_7::rack::engine::{
     AudioOptions, pin_process_memory, sd_notify, start_hardware,
 };
 use obsidian_7::rack::server::build_router;
 use obsidian_7::rack::state::RackShared;
 use std::net::{SocketAddr, UdpSocket};
+use std::path::PathBuf;
 
 #[tokio::main]
 async fn main() {
@@ -27,6 +30,7 @@ async fn main() {
         "0.0.0.0".to_string()
     };
     let mut audio_opts = AudioOptions::default();
+    let mut midi_map_path: Option<PathBuf> = None;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -56,6 +60,10 @@ async fn main() {
                 audio_opts.audio_core = args[i + 1].parse().ok();
                 i += 2;
             }
+            "--midi-map" if i + 1 < args.len() => {
+                midi_map_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
             "--headless-audio" => {
                 audio_opts.headless = true;
                 i += 1;
@@ -70,7 +78,11 @@ async fn main() {
 
     let pinned_core = audio_opts.audio_core;
     pin_process_memory();
-    let (shared, ir_rx, ir_recycle_tx) = RackShared::new();
+    let (shared, ir_rx, ir_recycle_tx) = if let Some(path) = midi_map_path {
+        RackShared::new_with_midi_map(default_config_dir(), Some(path))
+    } else {
+        RackShared::new()
+    };
     let _hw = start_hardware(shared.clone(), ir_rx, ir_recycle_tx, audio_opts);
 
     let app = build_router(shared.clone());
@@ -113,6 +125,7 @@ async fn main() {
         println!("  Audio Core: CPU Core {core} (SCHED_FIFO 80 on Linux)");
     }
     println!("  MIDI I/O:   {midi_dev}");
+    println!("  MIDI Map:   {}", shared.midi_map_path.display());
     println!("  Active IR:  {active_ir}");
     println!("  Config Dir: {}", shared.config_dir.display());
     println!("  (Open on Android Chrome -> Menu -> 'Add to Home screen')");

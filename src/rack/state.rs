@@ -5,6 +5,9 @@
 use crate::dsp::cab::{
     BuiltinCab, IrSwapPacket, align_ir_to_reference, load_wav_ir, synthesize_builtin_ir,
 };
+use crate::midi_map::{
+    CompiledMidiMap, MidiCcAction, MidiMap, channel_name, default_config_dir,
+};
 use crate::preset::ObsidianPreset;
 use crate::rack::setlist::{
     SetlistState, SongEntry, TapTempoTracker, load_setlist_disk, save_setlist_disk,
@@ -210,6 +213,7 @@ pub enum ServerEvent {
         params: Box<RackParams>,
         presets: Vec<String>,
         setlist: SetlistState,
+        midi_map: MidiMap,
     },
     Telemetry(TelemetrySnapshot),
     Notice {
@@ -226,11 +230,14 @@ pub struct RackShared {
     pub midi_device_name: RwLock<String>,
     pub presets: RwLock<BTreeMap<String, RackParams>>,
     pub setlist: RwLock<SetlistState>,
+    pub midi_map: RwLock<MidiMap>,
+    pub compiled_midi_map: RwLock<CompiledMidiMap>,
     pub tap_tempo: Mutex<TapTempoTracker>,
     pub config_dir: PathBuf,
     pub presets_path: PathBuf,
     pub setlist_path: PathBuf,
     pub last_state_path: PathBuf,
+    pub midi_map_path: PathBuf,
     pub ir_tx: Mutex<rtrb::Producer<IrSwapPacket>>,
     pub ir_recycle_rx: Mutex<rtrb::Consumer<IrSwapPacket>>,
     pub last_ir_a: Mutex<Vec<f32>>,
@@ -250,11 +257,26 @@ impl RackShared {
         rtrb::Consumer<IrSwapPacket>,
         rtrb::Producer<IrSwapPacket>,
     ) {
-        Self::new_in_dir(default_config_dir())
+        let env_override = std::env::var("OBSIDIAN_MIDI_MAP")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        Self::new_with_midi_map(default_config_dir(), env_override)
     }
 
     pub fn new_in_dir(
         config_dir: PathBuf,
+    ) -> (
+        Arc<Self>,
+        rtrb::Consumer<IrSwapPacket>,
+        rtrb::Producer<IrSwapPacket>,
+    ) {
+        Self::new_with_midi_map(config_dir, None)
+    }
+
+    pub fn new_with_midi_map(
+        config_dir: PathBuf,
+        midi_map_override: Option<PathBuf>,
     ) -> (
         Arc<Self>,
         rtrb::Consumer<IrSwapPacket>,
@@ -267,8 +289,15 @@ impl RackShared {
         let presets_path = config_dir.join("presets.json");
         let setlist_path = config_dir.join("setlist.json");
         let last_state_path = config_dir.join("last_state.json");
+        let midi_map_path = midi_map_override.unwrap_or_else(|| config_dir.join("midi_map.json"));
         let presets = load_presets_disk(&presets_path);
         let setlist = load_setlist_disk(&setlist_path);
+        let midi_map = MidiMap::load_or_default(&midi_map_path);
+        if !midi_map_path.exists() {
+            // Seed a clean default template file on first run (ignored if read-only filesystem)
+            let _ = midi_map.save_atomic(&midi_map_path);
+        }
+        let compiled_midi_map = midi_map.compile();
         let mut initial_params = load_last_state_disk(&last_state_path);
         initial_params.demo_loop = false; // Never auto-blare demo loop on boot
         initial_params.reamp_captured_di = false;
@@ -281,11 +310,14 @@ impl RackShared {
             midi_device_name: RwLock::new("No MIDI controller".to_string()),
             presets: RwLock::new(presets),
             setlist: RwLock::new(setlist),
+            midi_map: RwLock::new(midi_map),
+            compiled_midi_map: RwLock::new(compiled_midi_map),
             tap_tempo: Mutex::new(TapTempoTracker::new()),
             config_dir,
             presets_path,
             setlist_path,
             last_state_path,
+            midi_map_path,
             ir_tx: Mutex::new(ir_tx),
             ir_recycle_rx: Mutex::new(ir_recycle_rx),
             last_ir_a: Mutex::new(Vec::new()),
@@ -509,13 +541,49 @@ impl RackShared {
             .map(|m| m.keys().cloned().collect())
             .unwrap_or_default();
         let setlist = self.setlist.read().map(|s| s.clone()).unwrap_or_default();
+        let midi_map = self.get_midi_map();
         if let Ok(txt) = serde_json::to_string(&ServerEvent::State {
             params: Box::new(params),
             presets,
             setlist,
+            midi_map,
         }) {
             let _ = self.ws_tx.send(txt);
         }
+    }
+
+    pub fn get_midi_map(&self) -> MidiMap {
+        self.midi_map.read().map(|m| m.clone()).unwrap_or_default()
+    }
+
+    /// Return a `Copy` snapshot of the compiled O(1) MIDI lookup table (zero heap allocations).
+    #[inline]
+    pub fn get_compiled_midi_map(&self) -> CompiledMidiMap {
+        self.compiled_midi_map
+            .read()
+            .map(|c| *c)
+            .unwrap_or_default()
+    }
+
+    /// Validate, hot-reload, and atomically persist a new independent `midi_map.json`.
+    pub fn replace_midi_map(&self, mut map: MidiMap) -> Result<MidiMap, String> {
+        map.validate()?;
+        map.sanitize();
+        let compiled = map.compile();
+        map.save_atomic(&self.midi_map_path)?;
+        if let Ok(mut g) = self.midi_map.write() {
+            *g = map.clone();
+        }
+        if let Ok(mut g) = self.compiled_midi_map.write() {
+            *g = compiled;
+        }
+        self.broadcast_state();
+        Ok(map)
+    }
+
+    /// Reset the independent MIDI map back to the default FCB1010 layout and persist.
+    pub fn reset_midi_map(&self) -> Result<MidiMap, String> {
+        self.replace_midi_map(MidiMap::default())
     }
 
     pub fn broadcast_notice(&self, level: &str, message: impl Into<String>) {
@@ -778,7 +846,8 @@ impl RackShared {
         self.recall_song_scene(next_idx, 0, false)
     }
 
-    /// Handle incoming MIDI Program Change (`0..=127`) from FCB1010 or compact 4-button controller.
+    /// Handle incoming MIDI Program Change (`0..=127`) from a foot controller.
+    /// Uses Song Mode when enabled, or the compiled `midi_map.json` `program_channels` when OFF.
     pub fn handle_midi_pc(&self, program: u8) {
         let song_mode = self
             .setlist
@@ -792,14 +861,12 @@ impl RackShared {
             return;
         }
 
-        // Classic 5-channel mode when Song Mode is OFF
-        let ch = match program % 5 {
-            0 => "acoustic",
-            1 => "clean",
-            2 => "crunch",
-            3 => "rhythm",
-            _ => "lead",
+        // Preset / Channel Mode when Song Mode is OFF — O(1) CompiledMidiMap lookup
+        let compiled = self.get_compiled_midi_map();
+        let Some(amp_ch) = compiled.program_channel(program) else {
+            return;
         };
+        let ch = channel_name(amp_ch);
         let cab_swap = self
             .params
             .write()
@@ -810,6 +877,101 @@ impl RackShared {
         }
         self.save_last_state();
         self.broadcast_state();
+    }
+
+    /// Dispatch a raw MIDI byte packet (`0xC0` PC or `0xB0` CC) using the live compiled
+    /// O(1) [`CompiledMidiMap`] table.
+    pub fn handle_midi_message(&self, msg: &[u8]) {
+        if msg.is_empty() {
+            return;
+        }
+        let status = msg[0] & 0xF0;
+        let channel = msg[0] & 0x0F;
+        let compiled = self.get_compiled_midi_map();
+        if !compiled.accepts_channel(channel) {
+            return;
+        }
+
+        match status {
+            // Program Change: Song Mode (Bank×4 or Scenes 0-3) or Preset Mode `program_channels`
+            0xC0 if msg.len() >= 2 => {
+                self.handle_midi_pc(msg[1] & 0x7F);
+            }
+            // Control Change (CC)
+            0xB0 if msg.len() >= 3 => {
+                let cc = msg[1] & 0x7F;
+                let val_u7 = msg[2] & 0x7F;
+                let Some(action) = compiled.cc_action(cc) else {
+                    return;
+                };
+                let val_norm = (val_u7 as f32 / 127.0).clamp(0.0, 1.0);
+                let on = compiled.is_toggle_on_u7(val_u7);
+
+                match action {
+                    MidiCcAction::PrevSong => {
+                        if on {
+                            let _ = self.step_song(-1);
+                        }
+                    }
+                    MidiCcAction::NextSong => {
+                        if on {
+                            let _ = self.step_song(1);
+                        }
+                    }
+                    MidiCcAction::TapTempo => {
+                        if on {
+                            let _ = self.trigger_tap_tempo();
+                        }
+                    }
+                    MidiCcAction::Tuner => {
+                        if let Ok(mut p) = self.params.write() {
+                            p.tuner_enabled = on;
+                        }
+                        self.broadcast_state();
+                    }
+                    MidiCcAction::Wah => {
+                        if let Ok(mut p) = self.params.write() {
+                            p.wah_pos = compiled.map_wah_norm(val_norm);
+                        }
+                        self.broadcast_state();
+                    }
+                    MidiCcAction::VolumeSwell => {
+                        if let Ok(mut p) = self.params.write() {
+                            p.swell_pedal = compiled.map_swell_norm(val_norm);
+                        }
+                        self.broadcast_state();
+                    }
+                    MidiCcAction::Boost
+                    | MidiCcAction::MarkEq
+                    | MidiCcAction::Doubler
+                    | MidiCcAction::Chorus
+                    | MidiCcAction::Delay
+                    | MidiCcAction::Reverb
+                    | MidiCcAction::RoomThump
+                    | MidiCcAction::Harmonizer
+                    | MidiCcAction::Phaser
+                    | MidiCcAction::Tremolo => {
+                        if let Ok(mut p) = self.params.write() {
+                            match action {
+                                MidiCcAction::Boost => p.boost = on,
+                                MidiCcAction::MarkEq => p.mark_eq_enabled = on,
+                                MidiCcAction::Doubler => p.doubler_enabled = on,
+                                MidiCcAction::Chorus => p.chorus_enabled = on,
+                                MidiCcAction::Delay => p.delay_enabled = on,
+                                MidiCcAction::Reverb => p.reverb_enabled = on,
+                                MidiCcAction::RoomThump => p.iem_room_thump = on,
+                                MidiCcAction::Harmonizer => p.harm_enabled = on,
+                                MidiCcAction::Phaser => p.phaser_enabled = on,
+                                MidiCcAction::Tremolo => p.trem_enabled = on,
+                                _ => {}
+                            }
+                        }
+                        self.broadcast_state();
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Register a live Tap Tempo tap (from MIDI CC 64 or PWA TAP button) and apply immediately.
@@ -1018,14 +1180,6 @@ impl RackShared {
     }
 }
 
-fn default_config_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("OBSIDIAN7_CONFIG_DIR") {
-        return PathBuf::from(dir);
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".config").join("obsidian-7")
-}
-
 fn load_last_state_disk(path: &Path) -> RackParams {
     if let Ok(txt) = std::fs::read_to_string(path)
         && let Ok(mut p) = serde_json::from_str::<RackParams>(&txt)
@@ -1175,6 +1329,86 @@ mod tests {
             assert_eq!(p.harm_key, 9); // A
             assert!((p.foh_trim_db + 3.5).abs() < 1e-3);
             assert!((p.iem_trim_db - 2.0).abs() < 1e-3);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn midi_map_hot_reloads_and_persists_independently_across_reboot() {
+        let dir = std::env::temp_dir().join("obsidian7_midi_map_rack_test");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Boot 1: default midi_map.json is seeded on first run
+        {
+            let (shared, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+            assert!(dir.join("midi_map.json").is_file());
+            assert_eq!(shared.get_midi_map(), MidiMap::default());
+
+            // Disable Song Mode so PC uses program_channels
+            shared.set_song_mode(Some(false), None);
+
+            // Replace MIDI map live (Channel 2 only, inverted Wah on CC 1, Boost on CC 50 >= 100, PC 9 -> lead)
+            let mut custom = MidiMap {
+                version: 1,
+                midi_channel: Some(2),
+                toggle_threshold: 100,
+                invert_wah: true,
+                invert_swell: true,
+                program_channels: BTreeMap::from([(9, "lead".to_string())]),
+                cc: BTreeMap::from([
+                    (1, MidiCcAction::Wah),
+                    (2, MidiCcAction::VolumeSwell),
+                    (50, MidiCcAction::Boost),
+                ]),
+            };
+            shared.replace_midi_map(custom.clone()).expect("hot reload custom midi map");
+
+            // Message on Channel 1 (0xB0) must be ignored
+            shared.handle_midi_message(&[0xB0, 50, 127]);
+            assert!(shared.params.read().unwrap().boost); // default boost is true, test turning OFF first
+
+            // Turn boost OFF on Channel 2 (0xB1) with value 99 (< threshold 100)
+            shared.handle_midi_message(&[0xB1, 50, 99]);
+            assert!(!shared.params.read().unwrap().boost);
+
+            // Message on Channel 1 (0xB0) trying to turn boost ON must be ignored
+            shared.handle_midi_message(&[0xB0, 50, 127]);
+            assert!(!shared.params.read().unwrap().boost);
+
+            // Message on Channel 2 (0xB1) with value 100 (>= threshold) turns boost ON
+            shared.handle_midi_message(&[0xB1, 50, 100]);
+            assert!(shared.params.read().unwrap().boost);
+
+            // Inverted Wah on CC 1 (0 -> 1.0) and inverted Swell on CC 2 (127 -> 0.0)
+            shared.handle_midi_message(&[0xB1, 1, 0]);
+            assert!((shared.params.read().unwrap().wah_pos - 1.0).abs() < 1e-4);
+            shared.handle_midi_message(&[0xB1, 2, 127]);
+            assert!(shared.params.read().unwrap().swell_pedal.abs() < 1e-4);
+
+            // Custom PC 9 on Channel 2 (0xC1) switches to Lead channel
+            shared.handle_midi_message(&[0xC1, 9]);
+            assert_eq!(shared.params.read().unwrap().channel, "lead");
+
+            // Loading a factory preset must NOT alter the independent MIDI map
+            shared.load_factory_preset("wittr_black").unwrap();
+            custom.sanitize();
+            assert_eq!(shared.get_midi_map(), custom);
+        }
+
+        // Boot 2: fresh RackShared restores custom midi_map.json cleanly
+        {
+            let (restarted, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+            let loaded = restarted.get_midi_map();
+            assert_eq!(loaded.midi_channel, Some(2));
+            assert_eq!(loaded.toggle_threshold, 100);
+            assert!(loaded.invert_wah);
+            assert_eq!(loaded.cc.get(&50), Some(&MidiCcAction::Boost));
+            assert_eq!(loaded.program_channels.get(&9).map(String::as_str), Some("lead"));
+
+            // Reset restores default FCB1010 map
+            restarted.reset_midi_map().unwrap();
+            assert_eq!(restarted.get_midi_map(), MidiMap::default());
         }
 
         let _ = std::fs::remove_dir_all(&dir);

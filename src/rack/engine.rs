@@ -1339,8 +1339,8 @@ fn list_midi_port_names() -> Vec<String> {
         .collect()
 }
 
-/// Listen for FCB1010 MIDI Program Changes (`PC 0–127`), Expression Pedals (`CC 4/11/27` Wah, `CC 7` Swell),
-/// Tap Tempo (`CC 64`), Song Step (`CC 31/32`), and Stompbox Toggles (`CC 20–30`), syncing all PWA clients!
+/// Listen for incoming MIDI Program Changes & Control Changes using the live
+/// JSON-configurable `midi_map.json` (`CompiledMidiMap` O(1) lookup), syncing all PWA clients!
 fn start_midi_listener(shared: Arc<RackShared>) -> Option<(String, midir::MidiInputConnection<()>)> {
     let midi_in = midir::MidiInput::new("Obsidian-7 Rack MIDI").ok()?;
     let ports = midi_in.ports();
@@ -1375,63 +1375,7 @@ fn start_midi_listener(shared: Arc<RackShared>) -> Option<(String, midir::MidiIn
             port,
             "obsidian-7-fcb1010",
             move |_ts, msg, _| {
-                if msg.is_empty() {
-                    return;
-                }
-                let status = msg[0] & 0xF0;
-                match status {
-                    // Program Change: Song Mode (Bank×4 or Scenes 0-3) or Classic Channels (PC 0-4)
-                    0xC0 if msg.len() >= 2 => {
-                        shared_cb.handle_midi_pc(msg[1]);
-                    }
-                    // Control Change (CC)
-                    0xB0 if msg.len() >= 3 => {
-                        let cc = msg[1];
-                        let val = (msg[2] as f32 / 127.0).clamp(0.0, 1.0);
-                        let on = msg[2] >= 64;
-                        match cc {
-                            31 if on => {
-                                let _ = shared_cb.step_song(-1);
-                            }
-                            32 if on => {
-                                let _ = shared_cb.step_song(1);
-                            }
-                            64 if on => {
-                                let _ = shared_cb.trigger_tap_tempo();
-                            }
-                            65 => {
-                                if let Ok(mut p) = shared_cb.params.write() {
-                                    p.tuner_enabled = on;
-                                }
-                                shared_cb.broadcast_state();
-                            }
-                            _ => {
-                                let mut changed = true;
-                                if let Ok(mut p) = shared_cb.params.write() {
-                                    match cc {
-                                        4 | 11 | 27 => p.wah_pos = val,
-                                        7 => p.swell_pedal = val,
-                                        20 => p.boost = on,
-                                        21 => p.mark_eq_enabled = on,
-                                        22 => p.doubler_enabled = on,
-                                        23 => p.chorus_enabled = on,
-                                        24 => p.delay_enabled = on,
-                                        25 => p.reverb_enabled = on,
-                                        26 => p.iem_room_thump = on,
-                                        28 => p.harm_enabled = on,
-                                        29 => p.phaser_enabled = on,
-                                        30 => p.trem_enabled = on,
-                                        _ => changed = false,
-                                    }
-                                }
-                                if changed {
-                                    shared_cb.broadcast_state();
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+                shared_cb.handle_midi_message(msg);
             },
             (),
         )

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Backup, restore, and push Obsidian-7 Pi 5 runtime data (/var/lib/obsidian-7):
-# presets, setlists, last_state.json, and custom .wav cabinet IRs.
+# presets, setlists, midi_map.json, last_state.json, and custom .wav cabinet IRs.
 #
 # Usage:
 #   ./deploy/pi5/sync_data.sh backup [pi@host] [local_dir]

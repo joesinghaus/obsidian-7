@@ -2,6 +2,7 @@
 //! and handling real-time parameter updates, presets, and `.wav` cab IR uploads.
 
 use crate::dsp::cab::BuiltinCab;
+use crate::midi_map::MidiMap;
 use crate::rack::diagnostics::{
     OfflineRenderRequest, lin_to_dbfs, render_offline_reamp, write_and_analyze_4tap,
 };
@@ -135,6 +136,10 @@ pub fn build_router(shared: Arc<RackShared>) -> Router {
         .route("/api/preset/import", post(api_import_preset))
         .route("/api/setlist/export", get(api_export_setlist))
         .route("/api/setlist/import", post(api_import_setlist))
+        .route("/api/midi_map", get(api_get_midi_map).post(api_set_midi_map))
+        .route("/api/midi_map/export", get(api_export_midi_map))
+        .route("/api/midi_map/import", post(api_import_midi_map))
+        .route("/api/midi_map/reset", post(api_reset_midi_map))
         .route("/api/ir", post(api_upload_ir))
         .route("/api/ir_b", post(api_upload_ir_b))
         .route("/api/radio/status", get(api_radio_status))
@@ -174,11 +179,13 @@ async fn api_get_state(State(shared): State<Arc<RackShared>>) -> impl IntoRespon
         .map(|m| m.keys().cloned().collect())
         .unwrap_or_default();
     let setlist = shared.setlist.read().map(|s| s.clone()).unwrap_or_default();
+    let midi_map = shared.get_midi_map();
     let telemetry = shared.telemetry_snapshot();
     Json(serde_json::json!({
         "params": params,
         "presets": presets,
         "setlist": setlist,
+        "midi_map": midi_map,
         "telemetry": telemetry,
     }))
 }
@@ -397,6 +404,115 @@ async fn api_import_setlist(
     )
 }
 
+async fn api_get_midi_map(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
+    Json(shared.get_midi_map())
+}
+
+async fn api_export_midi_map(State(shared): State<Arc<RackShared>>) -> Response {
+    let map = shared.get_midi_map();
+    let json = serde_json::to_string_pretty(&map).unwrap_or_else(|_| "{}".to_string());
+    (
+        [
+            (header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"obsidian7_midi_map.json\"",
+            ),
+        ],
+        json,
+    )
+        .into_response()
+}
+
+async fn api_set_midi_map(
+    State(shared): State<Arc<RackShared>>,
+    body: String,
+) -> impl IntoResponse {
+    let parsed: MidiMap = match serde_json::from_str(&body) {
+        Ok(m) => m,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": format!("Invalid MIDI map JSON: {e}") })),
+            );
+        }
+    };
+    match shared.replace_midi_map(parsed) {
+        Ok(saved) => {
+            shared.broadcast_notice("ok", "Updated MIDI map (live)");
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "midi_map": saved })),
+            )
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn api_import_midi_map(
+    State(shared): State<Arc<RackShared>>,
+    mut multipart: Multipart,
+) -> impl IntoResponse {
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if let Ok(bytes) = field.bytes().await {
+            let txt = match std::str::from_utf8(&bytes) {
+                Ok(s) => s,
+                Err(_) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "ok": false, "error": "MIDI map file is not valid UTF-8" })),
+                    );
+                }
+            };
+            let parsed: MidiMap = match serde_json::from_str(txt) {
+                Ok(m) => m,
+                Err(e) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "ok": false, "error": format!("Invalid MIDI map JSON: {e}") })),
+                    );
+                }
+            };
+            return match shared.replace_midi_map(parsed) {
+                Ok(saved) => {
+                    shared.broadcast_notice("ok", "Imported MIDI map (live)");
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({ "ok": true, "midi_map": saved })),
+                    )
+                }
+                Err(e) => (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "ok": false, "error": e })),
+                ),
+            };
+        }
+    }
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "ok": false, "error": "No MIDI map .json file received" })),
+    )
+}
+
+async fn api_reset_midi_map(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
+    match shared.reset_midi_map() {
+        Ok(saved) => {
+            shared.broadcast_notice("ok", "Reset MIDI map to FCB1010 defaults");
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "midi_map": saved })),
+            )
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
 async fn api_upload_ir(
     State(shared): State<Arc<RackShared>>,
     mut multipart: Multipart,
@@ -527,6 +643,7 @@ async fn api_diagnostics(State(shared): State<Arc<RackShared>>) -> impl IntoResp
             "capture_4tap": "POST /api/capture?secs=10 (2..30s aligned raw_di/pre_cab/post_cab/final_out WAVs + 8-band spectra)",
             "offline_render": "POST /api/render ({source, label, patch, channel_with_defaults, factory_preset} -> instant offline re-amp + spectral diff)",
             "reamp_toggle": "POST /api/reamp ({enabled?: bool} -> loop last captured DI live through amp)",
+            "midi_map": "GET/POST /api/midi_map, GET /api/midi_map/export, POST /api/midi_map/import, POST /api/midi_map/reset",
         }
     }))
 }
@@ -837,10 +954,12 @@ async fn handle_ws(mut socket: WebSocket, shared: Arc<RackShared>) {
         .map(|m| m.keys().cloned().collect())
         .unwrap_or_default();
     let init_setlist = shared.setlist.read().map(|s| s.clone()).unwrap_or_default();
+    let init_midi_map = shared.get_midi_map();
     if let Ok(txt) = serde_json::to_string(&ServerEvent::State {
         params: Box::new(init_params),
         presets: init_presets,
         setlist: init_setlist,
+        midi_map: init_midi_map,
     }) && socket.send(Message::Text(txt.into())).await.is_err()
     {
         return;
