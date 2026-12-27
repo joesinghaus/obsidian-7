@@ -22,23 +22,48 @@ Voiced for tight, harmonically articulate 7-string metal, progressive crunch, sh
 
 ## Signal Chain
 
-```text
-Input -> DI Sidechain Noise Gate -> Chromatic Tuner (Pre-Gate) ->
-Drop-Tune Pitch (-12..+12 st) -> Auto-Engage Inductor Wah ->
-Switchable Boost (OD808 / Grind 33 / TC Pre / RAT Fuzz) ->
-4x Polyphase ADAA Oversampled 5-Channel Amp
-  (Acoustic / Clean / Crunch / Rhythm / Lead)
-  [+ Parallel Dual-Amp: 5150 Grind / Recto Modern / Clean Clarity / Valvestate 8100] ->
-Mesa Mark V 5-Band Graphic EQ (80 / 240 / 750 / 2200 / 6600 Hz) ->
-Zero-Latency Partitioned FFT Dual-Cab Engine (Cab A + Optional Cab B, Auto Phase-Aligned)
-  (Obsidian 4x12 V30 / Shadow 4x12 Dark / Greenback 4x12 Vintage /
-   Glass 2x12 Open / Acoustic Dreadnought / Custom .WAV IRs)
-  [Blend A <-> B + Stereo Pan Spread] ->
-170 Hz Dynamic Chug Tamer + Switchable Mix Cut (FOH) / Room Thump (IEM) ->
-Pre-FX Volume Swell (CC 7) -> True-Stereo Live Doubler ->
-Diatonic Pitch Harmonizer -> Stereo Phaser -> Analog BBD Chorus ->
-Optical Stereo Tremolo -> Ducking Stereo Tape Delay (BPM Sync + Trails) ->
-Dattorro Shimmer Reverb (Trails) -> Soft-Envelope Safety Limiter -> Output
+```mermaid
+flowchart TD
+    subgraph PRE["1. Input & Pre-Amp"]
+        direction LR
+        in["Guitar DI"] --> gate["DI Noise Gate"]
+        in -. pre-gate .-> tuner["Chromatic Tuner"]
+        gate --> drop["Drop-Tune (-12..+12 st)"]
+        drop --> wah["Auto-Engage Wah"]
+        wah --> boost["Boost (808 / 33 / TC / RAT)"]
+    end
+
+    subgraph CORE["2. Amp, Mark V EQ & Dual Cab"]
+        direction LR
+        amp["4x ADAA 5-Channel Amp"] --> sum_amp["Amp Blend"]
+        dual["Parallel Dual-Amp (5150 / Recto / Clean / 8100)"] -. optional .-> sum_amp
+        sum_amp --> geq["Mark V 5-Band EQ"]
+        geq --> cab_a["Cab A FFT IR"]
+        geq -. optional .-> cab_b["Cab B FFT IR (Phase-Aligned)"]
+        cab_a --> cab_mix["Cab Blend & Pan"]
+        cab_b -.-> cab_mix
+        cab_mix --> chug["170 Hz Chug Tamer"]
+    end
+
+    subgraph FX["3. Stereo Post-FX Rack"]
+        direction LR
+        swell["Volume Swell (CC 7)"] --> dbl["Stereo Doubler"]
+        dbl --> harm["Diatonic Harmonizer"]
+        harm --> mod["Phaser • BBD Chorus • Tremolo"]
+        mod --> time["Ducking Delay • Shimmer Reverb"]
+    end
+
+    subgraph OUT["4. Output & Live 4-Out Split"]
+        direction LR
+        foh["FOH Outs 1-2 (Mix Cut)"] --> lim["Safety Limiter"]
+        iem["IEM Outs 3-4 (Room Thump)"] --> lim
+    end
+
+    boost --> amp
+    boost -.-> dual
+    chug --> swell
+    time --> foh
+    time --> iem
 ```
 
 ## Channels & Built-In Physical Cabinets
