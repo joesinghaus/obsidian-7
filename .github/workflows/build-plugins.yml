@@ -19,7 +19,7 @@ jobs:
     name: macOS Universal (VST3/CLAP + Rack)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust toolchain (arm64 + x86_64)
         uses: dtolnay/rust-toolchain@stable
@@ -61,7 +61,7 @@ jobs:
           tar -czf "$GITHUB_WORKSPACE/Obsidian-7-Rack-macOS-Universal.tar.gz" -C dist-rack obsidian-rack
 
       - name: Upload macOS plugin artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Obsidian-7-macOS-Universal
           path: Obsidian-7-macOS-Universal.zip
@@ -69,7 +69,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload macOS standalone rack artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Obsidian-7-Rack-macOS-Universal
           path: Obsidian-7-Rack-macOS-Universal.tar.gz
@@ -80,7 +80,7 @@ jobs:
     name: Windows x64 (VST3/CLAP)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust toolchain (MSVC)
         uses: dtolnay/rust-toolchain@stable
@@ -110,7 +110,7 @@ jobs:
             -Force
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Obsidian-7-Windows-x64
           path: Obsidian-7-Windows-x64.zip
@@ -121,7 +121,7 @@ jobs:
     name: Linux x86_64 (Standalone Rack)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install ALSA build headers
         run: |
@@ -151,7 +151,7 @@ jobs:
           tar -czf "$GITHUB_WORKSPACE/Obsidian-7-Rack-Linux-x86_64.tar.gz" -C target/release obsidian-rack
 
       - name: Upload Linux x86_64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Obsidian-7-Rack-Linux-x86_64
           path: Obsidian-7-Rack-Linux-x86_64.tar.gz
@@ -164,7 +164,7 @@ jobs:
     container:
       image: rust:1-bookworm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install ALSA build headers (Bookworm glibc 2.36)
         run: |
@@ -187,7 +187,7 @@ jobs:
           tar -czf "$GITHUB_WORKSPACE/Obsidian-7-Rack-Pi5-aarch64.tar.gz" -C target/release obsidian-rack
 
       - name: Upload Pi 5 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Obsidian-7-Rack-Pi5-aarch64
           path: Obsidian-7-Rack-Pi5-aarch64.tar.gz
@@ -201,13 +201,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           files: |
