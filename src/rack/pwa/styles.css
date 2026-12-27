@@ -705,6 +705,155 @@ input[type="range"]:disabled { opacity: 0.42; cursor: not-allowed; }
   #page-io .card:nth-child(1), #page-io .card:nth-child(2) { align-self: stretch; }
   #page-io .preset-item { padding: 5px 8px; margin-top: 4px; font-size: 12px; }
   #page-io .text-in { padding: 5px 8px; font-size: 12px; }
+  #page-io #midi-studio-card { grid-column: 1 / -1; }
 
   .toast { bottom: 14px; left: calc(50% + 32px); }
+}
+
+/* MIDI Studio & Visual FCB1010 Pedalboard */
+.midi-last-chip {
+  font-family: ui-monospace, monospace; font-size: 10.5px; color: #cbd5e1;
+  background: #0a0b10; border: 1px solid #262936; border-radius: 3px;
+  padding: 2px 7px; white-space: nowrap; max-width: 58%; overflow: hidden; text-overflow: ellipsis;
+}
+.midi-seg {
+  display: inline-flex; width: 100%; gap: 2px; padding: 3px;
+  background: #08090d; border: 1px solid #232632; border-radius: 4px;
+  margin-bottom: 10px;
+}
+.midi-seg-sm { width: auto; margin-bottom: 0; padding: 2px; }
+.midi-seg-btn {
+  flex: 1; padding: 6px 10px; border: 1px solid transparent; border-radius: 3px;
+  background: transparent; color: #7e8394; font-size: 10.5px; font-weight: 800;
+  letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer;
+  white-space: nowrap; transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.midi-seg-sm .midi-seg-btn { flex: 0 1 auto; padding: 4px 8px; font-size: 10px; letter-spacing: 0.04em; }
+.midi-seg-btn:hover { color: #cbd5e1; }
+.midi-seg-btn.active {
+  background: linear-gradient(180deg, #222531 0%, #171922 100%);
+  border-color: #3a3f52; color: #f8fafc;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.07);
+}
+.midi-pane { display: none; }
+.midi-pane.active { display: block; }
+.midi-pane-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 7px;
+}
+.midi-subtle { font-size: 11px; color: #7e8394; }
+.midi-ghost-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 4px 9px; border-radius: 3px;
+  border: 1px solid #2a2d3a; background: #0f1016; color: #aeb4c4;
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.03em;
+  cursor: pointer; white-space: nowrap; transition: border-color 0.12s, color 0.12s;
+}
+.midi-ghost-btn:hover { border-color: #464b60; color: #f1f5f9; }
+.midi-feed {
+  background: #07080b; border: 1px solid #222531; border-radius: 4px;
+  padding: 9px 10px; font-family: ui-monospace, monospace; font-size: 11.5px;
+  line-height: 1.55; min-height: 68px; max-height: 150px; overflow-y: auto; color: #8c92a4;
+}
+
+/* Categorized MIDI Learn grid */
+.midi-learn-sec { margin-bottom: 10px; }
+.midi-learn-sec:last-child { margin-bottom: 0; }
+.midi-learn-hd {
+  font-size: 9.5px; font-weight: 800; letter-spacing: 0.1em; color: #6e7488;
+  text-transform: uppercase; margin: 0 0 5px 2px;
+}
+.midi-learn-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 5px;
+}
+.midi-learn-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  background: #0b0c11; border: 1px solid #20222d; border-radius: 3px;
+  padding: 5px 7px; font-size: 11px; transition: border-color 0.12s;
+}
+.midi-learn-row.armed { border-color: #f59e0b; background: rgba(245,158,11,0.06); }
+.midi-learn-info { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.midi-learn-lbl { color: #d8dce8; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.midi-learn-code { font-family: ui-monospace, monospace; font-size: 10px; color: #6e7488; white-space: nowrap; }
+.midi-learn-code.mapped { color: #7dd3fc; }
+.midi-learn-code.mapped-cc { color: #6ee7b7; }
+.midi-learn-btn {
+  padding: 2px 7px; border-radius: 3px; border: 1px solid #2b2e3c;
+  background: transparent; color: #8c92a4; font-size: 9.5px; font-weight: 800;
+  letter-spacing: 0.05em; cursor: pointer; flex-shrink: 0;
+}
+.midi-learn-btn:hover { border-color: #4b5066; color: #e2e8f0; }
+.midi-learn-btn.armed {
+  border-color: #f59e0b; background: #f59e0b; color: #09090c;
+}
+.midi-footer-bar {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin-top: 10px; padding-top: 9px; border-top: 1px solid #1e202b;
+}
+
+/* Visual 5x2 FCB1010 Pedalboard */
+.fcb-top-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 6px; flex-wrap: wrap; margin-bottom: 9px;
+}
+.fcb-board-wrap {
+  background: #07080b; border: 1px solid #222531; border-radius: 4px;
+  padding: 8px; margin-bottom: 9px;
+}
+.fcb-row {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px;
+}
+.fcb-row + .fcb-row { margin-top: 5px; }
+.fcb-pedal {
+  background: linear-gradient(180deg, #161822 0%, #0f1017 100%);
+  border: 1px solid #282b38; border-radius: 3px;
+  padding: 5px 5px 6px; min-height: 48px;
+  display: flex; flex-direction: column; justify-content: space-between; gap: 3px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.04);
+}
+.fcb-pedal-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 2px;
+}
+.fcb-num {
+  font-family: ui-monospace, monospace; font-size: 9px; font-weight: 800;
+  color: #6e7488;
+}
+.fcb-dot { width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; }
+.fcb-dot.pc { background: #38bdf8; }
+.fcb-dot.tog { background: #4cd982; }
+.fcb-dot.trig { background: #f59e0b; }
+.fcb-name {
+  font-size: 10.5px; font-weight: 700; color: #e2e8f0; line-height: 1.15;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.fcb-code {
+  font-family: ui-monospace, monospace; font-size: 9px; color: #7e8394;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.fcb-expr-bar {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 6px; margin-top: 7px; padding-top: 6px; border-top: 1px solid #1a1c26;
+  font-size: 10px; color: #7e8394; font-family: ui-monospace, monospace;
+}
+.fcb-flash-row {
+  display: flex; align-items: stretch; gap: 6px; flex-wrap: wrap; margin-bottom: 8px;
+}
+.fcb-port-sel { flex: 1; min-width: 140px; font-size: 11.5px; padding: 5px 8px; min-height: 28px; }
+.fcb-flash-row .midi-ghost-btn,
+.fcb-flash-row .pill { min-height: 28px; }
+.fcb-help {
+  font-size: 10.5px; color: #7e8394; line-height: 1.5;
+}
+.fcb-help summary { cursor: pointer; color: #94a3b8; font-weight: 600; }
+.fcb-help ol { margin: 5px 0 0 18px; padding: 0; }
+.fcb-help li { margin-bottom: 2px; }
+
+@media (max-width: 460px) {
+  .fcb-row { gap: 4px; }
+  .fcb-pedal { padding: 4px 4px 5px; min-height: 44px; }
+  .fcb-name { font-size: 9.5px; }
+  .fcb-code { font-size: 8.5px; }
+  .midi-learn-grid { grid-template-columns: 1fr 1fr; gap: 4px; }
+  .midi-learn-row { padding: 4px 5px; font-size: 10px; }
+  .midi-learn-btn { padding: 2px 5px; font-size: 9px; }
 }

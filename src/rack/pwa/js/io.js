@@ -22,18 +22,58 @@ const MIDI_ACTION_LABELS = {
   tuner: 'Tuner',
 };
 
-const MIDI_ACTION_ORDER = [
-  'boost', 'compressor', 'mark_eq', 'delay', 'reverb',
-  'harmonizer', 'phaser', 'tremolo', 'chorus', 'doubler',
-  'room_thump', 'wah', 'volume_swell', 'prev_song', 'next_song',
-  'tap_tempo', 'tuner',
+const MIDI_LEARN_GROUPS = [
+  {
+    title: 'FX Stomps (CC)',
+    actions: [
+      'boost', 'compressor', 'mark_eq', 'delay', 'reverb',
+      'harmonizer', 'phaser', 'tremolo', 'chorus', 'doubler',
+    ],
+  },
+  {
+    title: 'Rig & Expression (CC)',
+    actions: [
+      'prev_song', 'next_song', 'tap_tempo', 'tuner',
+      'room_thump', 'wah', 'volume_swell',
+    ],
+  },
 ];
 
 const MIDI_CHANNEL_ORDER = ['acoustic', 'clean', 'crunch', 'rhythm', 'lead'];
 
+const FCB_SHORT_LABELS = {
+  'Prev Song': '◀ Song',
+  'Next Song': 'Song ▶',
+  'Stage Tuner': 'Tuner',
+  'Tap Tempo': 'Tap',
+  'Mark V EQ': 'Mark EQ',
+  Compressor: 'Comp',
+  Harmonizer: 'Harm',
+};
+
 let midiLedTimer = null;
 let fcbLayoutsCache = [];
 let selectedFcbLayout = 'stage_all_in_one';
+let selectedFcbBank = 0;
+
+export function switchMidiTab(tab) {
+  document.querySelectorAll('[data-midi-tab]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.midiTab === tab);
+  });
+  ['monitor', 'learn', 'fcb'].forEach((t) => {
+    const pane = document.getElementById(`midi-pane-${t}`);
+    if (pane) pane.classList.toggle('active', t === tab);
+  });
+  if (tab === 'fcb') refreshFcb1010Info();
+}
+
+export function selectFcbBank(bank) {
+  selectedFcbBank = bank === 1 ? 1 : 0;
+  document.querySelectorAll('[data-fcb-bank]').forEach((b) => {
+    b.classList.toggle('active', Number(b.dataset.fcbBank) === selectedFcbBank);
+  });
+  renderFcbPreview();
+}
 
 export function flashMidiLed() {
   const led = document.getElementById('midi-led');
@@ -49,8 +89,24 @@ export function flashMidiLed() {
 
 export function renderMidiMonitor() {
   const feed = document.getElementById('midi-monitor-feed');
-  if (!feed) return;
+  const chip = document.getElementById('midi-last-chip');
   const evs = store.midiEvents || [];
+
+  if (chip) {
+    if (!evs.length) {
+      chip.style.display = 'none';
+    } else {
+      const last = evs[evs.length - 1];
+      const kind = String(last.kind || '').toUpperCase();
+      const act = last.mapped_action
+        ? ` → ${MIDI_ACTION_LABELS[last.mapped_action] || last.mapped_action}`
+        : '';
+      chip.textContent = `${kind} ${last.number}${act}`;
+      chip.style.display = 'inline-block';
+    }
+  }
+
+  if (!feed) return;
   if (!evs.length) {
     feed.innerHTML = 'Waiting for MIDI input... stomp a pedal or move Exp A/B.';
     return;
@@ -58,9 +114,11 @@ export function renderMidiMonitor() {
   const rows = evs.slice().reverse().map((e) => {
     const kind = String(e.kind || '').toUpperCase();
     const valPart = e.value !== null && e.value !== undefined ? ` = ${e.value}` : '';
-    const act = e.mapped_action ? ` &rarr; <strong style="color:${e.learned ? '#fbbf24' : '#e2e8f0'};">${MIDI_ACTION_LABELS[e.mapped_action] || e.mapped_action}</strong>` : ' <span style="color:#64748b;">(unmapped)</span>';
+    const act = e.mapped_action
+      ? ` &rarr; <strong style="color:${e.learned ? '#fbbf24' : '#e2e8f0'};">${MIDI_ACTION_LABELS[e.mapped_action] || e.mapped_action}</strong>`
+      : ' <span style="color:#64748b;">(unmapped)</span>';
     const badge = e.learned ? ' <span style="color:#fbbf24;font-weight:700;">[LEARNED]</span>' : '';
-    return `<div><span style="color:#64748b;">Ch ${e.channel}</span> <code style="color:#38bdf8;">${kind} ${e.number}${valPart}</code>${act}${badge}</div>`;
+    return `<div><span style="color:#64748b;">Ch ${e.channel}</span> <code style="color:#7dd3fc;">${kind} ${e.number}${valPart}</code>${act}${badge}</div>`;
   });
   feed.innerHTML = rows.join('');
 }
@@ -108,8 +166,8 @@ export function renderMidiMap() {
   const midiMap = store.midiMap;
   if (!metaEl || !bodyEl || !midiMap) return;
 
-  const chTxt = midiMap.midi_channel ? `Ch ${midiMap.midi_channel}` : 'Omni (All Ch)';
-  const thrTxt = `Toggle >= ${midiMap.toggle_threshold ?? 64}`;
+  const chTxt = midiMap.midi_channel ? `Ch ${midiMap.midi_channel}` : 'Omni';
+  const thrTxt = `Toggle ≥ ${midiMap.toggle_threshold ?? 64}`;
   const inv = [];
   if (midiMap.invert_wah) inv.push('Inv Wah');
   if (midiMap.invert_swell) inv.push('Inv Swell');
@@ -126,31 +184,38 @@ export function renderMidiMap() {
     pcByChannel[String(ch).toLowerCase()] = Number(pc);
   }
 
-  const cards = [];
-  for (const ch of MIDI_CHANNEL_ORDER) {
+  const chRows = MIDI_CHANNEL_ORDER.map((ch) => {
     const pc = pcByChannel[ch];
     const armed = !!(learn && learn.kind === 'pc' && learn.channel === ch);
     const valTxt = pc !== undefined ? `PC ${pc}` : '--';
-    cards.push(
-      `<div style="display:flex;align-items:center;justify-content:space-between;background:#0a0b10;border:1px solid ${armed ? '#fbbf24' : '#232530'};border-radius:3px;padding:4px 6px;font-size:10.5px;">` +
-      `<span><strong style="color:var(--text);">${ch.toUpperCase()}</strong> <code style="color:#38bdf8;">${valTxt}</code></span>` +
-      `<button class="pill ${armed ? 'warn-on' : ''}" style="padding:2px 6px;font-size:9.5px;" onclick="armMidiLearn('pc','${ch}')">${armed ? 'STOMP...' : 'LEARN'}</button>` +
+    const label = ch.charAt(0).toUpperCase() + ch.slice(1);
+    return (
+      `<div class="midi-learn-row${armed ? ' armed' : ''}">` +
+      `<span class="midi-learn-info"><span class="midi-learn-lbl">${label}</span><span class="midi-learn-code${pc !== undefined ? ' mapped' : ''}">${valTxt}</span></span>` +
+      `<button class="midi-learn-btn${armed ? ' armed' : ''}" onclick="armMidiLearn('pc','${ch}')">${armed ? 'STOMP…' : 'LEARN'}</button>` +
       `</div>`
     );
-  }
-  for (const act of MIDI_ACTION_ORDER) {
-    const ccs = (ccByAction[act] || []).sort((a, b) => a - b);
-    const armed = !!(learn && learn.kind === 'cc' && learn.action === act);
-    const valTxt = ccs.length ? `CC ${ccs.join('/')}` : '--';
-    const lbl = MIDI_ACTION_LABELS[act] || act;
-    cards.push(
-      `<div style="display:flex;align-items:center;justify-content:space-between;background:#0a0b10;border:1px solid ${armed ? '#fbbf24' : '#232530'};border-radius:3px;padding:4px 6px;font-size:10.5px;">` +
-      `<span><strong style="color:var(--text);">${lbl}</strong> <code style="color:#4cd982;">${valTxt}</code></span>` +
-      `<button class="pill ${armed ? 'warn-on' : ''}" style="padding:2px 6px;font-size:9.5px;" onclick="armMidiLearn('cc','${act}')">${armed ? 'STOMP...' : 'LEARN'}</button>` +
-      `</div>`
-    );
-  }
-  bodyEl.innerHTML = cards.join('');
+  }).join('');
+
+  const ccSections = MIDI_LEARN_GROUPS.map((grp) => {
+    const rows = grp.actions.map((act) => {
+      const ccs = (ccByAction[act] || []).sort((a, b) => a - b);
+      const armed = !!(learn && learn.kind === 'cc' && learn.action === act);
+      const valTxt = ccs.length ? `CC ${ccs.join('/')}` : '--';
+      const lbl = MIDI_ACTION_LABELS[act] || act;
+      return (
+        `<div class="midi-learn-row${armed ? ' armed' : ''}">` +
+        `<span class="midi-learn-info"><span class="midi-learn-lbl">${lbl}</span><span class="midi-learn-code${ccs.length ? ' mapped-cc' : ''}">${valTxt}</span></span>` +
+        `<button class="midi-learn-btn${armed ? ' armed' : ''}" onclick="armMidiLearn('cc','${act}')">${armed ? 'STOMP…' : 'LEARN'}</button>` +
+        `</div>`
+      );
+    }).join('');
+    return `<div class="midi-learn-sec"><div class="midi-learn-hd">${grp.title}</div><div class="midi-learn-grid">${rows}</div></div>`;
+  }).join('');
+
+  bodyEl.innerHTML =
+    `<div class="midi-learn-sec"><div class="midi-learn-hd">Channels (PC)</div><div class="midi-learn-grid">${chRows}</div></div>` +
+    ccSections;
 }
 
 export async function refreshFcb1010Info() {
@@ -179,7 +244,7 @@ export async function refreshFcb1010Info() {
 export function selectFcbLayout(id) {
   selectedFcbLayout = id;
   document.querySelectorAll('[data-fcb-layout]').forEach((b) => {
-    b.classList.toggle('fx-on', b.dataset.fcbLayout === id);
+    b.classList.toggle('active', b.dataset.fcbLayout === id);
   });
   renderFcbPreview();
 }
@@ -189,17 +254,37 @@ function renderFcbPreview() {
   if (!el) return;
   const lay = fcbLayoutsCache.find((l) => l.id === selectedFcbLayout) || fcbLayoutsCache[0];
   if (!lay) return;
-  const fmtRow = (pedals) => pedals.map((p) => `[${p.pedal}] ${p.label} (${p.midi})`).join('  |  ');
-  const b0Top = lay.bank0.slice(5, 10);
-  const b0Bot = lay.bank0.slice(0, 5);
-  const b1Top = lay.bank1.slice(5, 10);
-  const b1Bot = lay.bank1.slice(0, 5);
+
+  const bankPedals = selectedFcbBank === 1 ? lay.bank1 : lay.bank0;
+  const topRow = bankPedals.slice(5, 10);
+  const botRow = bankPedals.slice(0, 5);
+
+  const renderTile = (p) => {
+    const midiRaw = String(p.midi || '');
+    const shortCode = midiRaw.replace(/\s*\(.*\)$/, '');
+    const kindClass = midiRaw.startsWith('PC')
+      ? 'pc'
+      : (midiRaw.includes('127/0') ? 'tog' : 'trig');
+    const name = FCB_SHORT_LABELS[p.label] || p.label;
+    return (
+      `<div class="fcb-pedal" title="Pedal ${p.pedal}: ${p.label} — ${midiRaw}">` +
+      `<div class="fcb-pedal-top"><span class="fcb-num">${p.pedal}</span><span class="fcb-dot ${kindClass}"></span></div>` +
+      `<div class="fcb-name">${name}</div>` +
+      `<div class="fcb-code">${shortCode}</div>` +
+      `</div>`
+    );
+  };
+
+  const expA = String(lay.exp_a || '').replace(/,\s*0-127\)/, ')');
+  const expB = String(lay.exp_b || '').replace(/,\s*0-127\)/, ')');
+
   el.innerHTML =
-    `<div style="color:#38bdf8;font-weight:700;margin-bottom:3px;">${lay.label} &bull; MIDI Ch ${lay.midi_channel} &bull; Exp A: ${lay.exp_a} &bull; Exp B: ${lay.exp_b}</div>` +
-    `<div><strong style="color:#fbbf24;">Bank 00 Top (6-10):</strong> ${fmtRow(b0Top)}</div>` +
-    `<div><strong style="color:#4cd982;">Bank 00 Bot (1-5):</strong>  ${fmtRow(b0Bot)}</div>` +
-    `<div style="margin-top:3px;color:#94a3b8;"><strong>Bank 01 Top (6-10):</strong> ${fmtRow(b1Top)}</div>` +
-    `<div style="color:#94a3b8;"><strong>Bank 01 Bot (1-5):</strong>  ${fmtRow(b1Bot)}</div>`;
+    `<div class="fcb-row">${topRow.map(renderTile).join('')}</div>` +
+    `<div class="fcb-row">${botRow.map(renderTile).join('')}</div>` +
+    `<div class="fcb-expr-bar">` +
+    `<span>Ch ${lay.midi_channel} &bull; Exp A: ${expA}</span>` +
+    `<span>Exp B: ${expB}</span>` +
+    `</div>`;
 }
 
 export function downloadFcbSysex() {
