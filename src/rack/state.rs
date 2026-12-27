@@ -886,7 +886,7 @@ impl RackShared {
 
     /// Recall a Song & Scene (`0..song.scenes.len()`) with 0 ms glitch-free switching:
     /// - Preserves rack-local FOH/IEM output trims, mutes, Room Thump/Mix Cut routing, and demo loop.
-    /// - Enforces song-wide globals (`harm_key`, `harm_scale`, `drop_semitones`, and `bpm` unless
+    /// - Enforces song-wide globals (`harm_key`, `harm_scale`, and `bpm` unless
     ///   `keep_live_bpm` is true while staying inside the same song after a live Tap Tempo).
     /// - Only hot-swaps the cabinet IR when the selected cab/WAV actually changes.
     pub fn recall_song_scene(
@@ -895,7 +895,7 @@ impl RackShared {
         scene_idx: usize,
         keep_live_bpm: bool,
     ) -> Result<(String, String), String> {
-        let (song_name, scene_name, mut target, song_bpm, song_key, song_scale, song_drop) = {
+        let (song_name, scene_name, mut target, song_bpm, song_key, song_scale) = {
             let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
             if song_idx >= sl.songs.len() {
                 return Err("Song index out of range".to_string());
@@ -916,7 +916,6 @@ impl RackShared {
                 song.bpm,
                 song.harm_key,
                 song.harm_scale.clone(),
-                song.drop_semitones,
             );
             let _ = save_setlist_disk(&self.setlist_path, &sl);
             res
@@ -947,7 +946,6 @@ impl RackShared {
             target.bpm = if keep_live_bpm { live_bpm } else { song_bpm };
             target.harm_key = song_key;
             target.harm_scale = song_scale;
-            target.drop_semitones = song_drop;
             target.clamp_all();
             let mut preserved_bank = p.channel_bank.clone();
             *preserved_bank.get_mut(&target.tone.channel) = target.tone.capture_channel_strip();
@@ -1440,7 +1438,6 @@ impl RackShared {
             snap.bpm = song.bpm;
             snap.harm_key = song.harm_key;
             snap.harm_scale = song.harm_scale.clone();
-            snap.drop_semitones = song.drop_semitones;
             snap.clamp_all();
             song.scenes.push(SceneSlot {
                 name: sc_name.clone(),
@@ -1541,7 +1538,6 @@ impl RackShared {
         bpm: f32,
         harm_key: i32,
         harm_scale: String,
-        drop_semitones: i32,
     ) -> Result<usize, String> {
         let clean = name.trim();
         if clean.is_empty() {
@@ -1562,7 +1558,6 @@ impl RackShared {
                 bpm,
                 harm_key,
                 &harm_scale,
-                drop_semitones,
             );
             sl.songs.push(song);
             let idx = sl.songs.len() - 1;
@@ -1573,7 +1568,6 @@ impl RackShared {
         Ok(idx)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn update_song_meta(
         &self,
         song_idx: usize,
@@ -1581,7 +1575,6 @@ impl RackShared {
         bpm: f32,
         harm_key: i32,
         harm_scale: String,
-        drop_semitones: i32,
         scene_names: Option<Vec<String>>,
     ) -> Result<(), String> {
         let is_active = {
@@ -1598,7 +1591,6 @@ impl RackShared {
             song.bpm = bpm.clamp(40.0, 260.0);
             song.harm_key = harm_key.clamp(0, 11);
             song.harm_scale = harm_scale.clone();
-            song.drop_semitones = drop_semitones.clamp(-12, 12);
             if let Some(names) = scene_names {
                 for (i, n) in names.into_iter().enumerate().take(song.scenes.len()) {
                     let c = n.trim();
@@ -1611,7 +1603,6 @@ impl RackShared {
                 sc.params.bpm = song.bpm;
                 sc.params.harm_key = song.harm_key;
                 sc.params.harm_scale = song.harm_scale.clone();
-                sc.params.drop_semitones = song.drop_semitones;
             }
             save_setlist_disk(&self.setlist_path, &sl)?;
             active
@@ -1622,7 +1613,6 @@ impl RackShared {
                 p.bpm = bpm.clamp(40.0, 260.0);
                 p.harm_key = harm_key.clamp(0, 11);
                 p.harm_scale = harm_scale;
-                p.drop_semitones = drop_semitones.clamp(-12, 12);
             }
             self.save_last_state();
         }
@@ -1716,7 +1706,6 @@ fn load_presets_disk(path: &Path) -> BTreeMap<String, RackParams> {
 
     let mut drop_a = RackParams::default();
     drop_a.apply_channel_defaults("rhythm");
-    drop_a.drop_semitones = -2;
     drop_a.boost_mode = "grind33".to_string();
     drop_a.dual_amp_enabled = true;
     drop_a.apply_mark_eq_preset("v_scoop");
@@ -1823,12 +1812,11 @@ mod tests {
             assert!((p.foh_trim_db + 3.5).abs() < 1e-3);
         }
 
-        // Advance to Song 02 ("Drop-A Crusher", 118 BPM, Drop -2) via step_song(+1)
+        // Advance to Song 02 ("Drop-A Crusher", 118 BPM, A Nat Min) via step_song(+1)
         shared.step_song(1).unwrap();
         {
             let p = shared.params.read().unwrap();
             assert!((p.bpm - 118.0).abs() < 1e-3, "New song must restore its own saved BPM");
-            assert_eq!(p.drop_semitones, -2);
             assert_eq!(p.harm_key, 9); // A
             assert!((p.foh_trim_db + 3.5).abs() < 1e-3);
             assert!((p.iem_trim_db - 2.0).abs() < 1e-3);

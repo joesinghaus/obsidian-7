@@ -1,7 +1,7 @@
 //! **Obsidian-7** — 3-Channel 7-String Metal Guitar Amplifier & Rack (VST3 & CLAP).
 //!
 //! Full zero-allocation real-time signal chain:
-//! `Input -> DI Noise Gate -> Drop-Tune Pitch Shifter -> Auto-Engage Inductor Wah ->`
+//! `Input -> DI Noise Gate -> Auto-Engage Inductor Wah ->`
 //! `Switchable Boost (OD808 / Grind 33 / TC Pre) -> 4x Oversampled 3-Channel Amp`
 //! `(+ Parallel Dual-Amp Blend) -> Mesa Mark V 5-Band Graphic EQ -> Partitioned FFT`
 //! `Cab IR Convolver -> 170 Hz Dynamic Chug Tamer + Room Thump / Mix Cut ->`
@@ -30,7 +30,6 @@ use crate::dsp::cab::{
 };
 use crate::dsp::compressor::PreAmpCompressor;
 use crate::dsp::delay::DelaySubdivision;
-use crate::dsp::drop_tune::DropTuner;
 use crate::dsp::fx_chain::{StereoFxChain, StereoFxParams};
 use crate::dsp::gate::NoiseGate;
 use crate::dsp::harmonizer::{HarmInterval, HarmScale};
@@ -61,7 +60,6 @@ pub struct Obsidian7 {
 
     // Dual-channel pre-cab DSP instances (supports mono-to-stereo & stereo tracking)
     gates: [NoiseGate; 2],
-    drop_tuners: [DropTuner; 2],
     wahs: [InductorWah; 2],
     comps: [PreAmpCompressor; 2],
     amps: [MetalAmp; 2],
@@ -120,7 +118,6 @@ impl Default for Obsidian7 {
             ir_rx,
             ir_recycle_tx,
             gates: [NoiseGate::new(sr), NoiseGate::new(sr)],
-            drop_tuners: [DropTuner::new(sr), DropTuner::new(sr)],
             wahs: [InductorWah::new(sr), InductorWah::new(sr)],
             comps: [PreAmpCompressor::new(sr), PreAmpCompressor::new(sr)],
             amps: [MetalAmp::new(sr as f64), MetalAmp::new(sr as f64)],
@@ -301,7 +298,6 @@ impl Plugin for Obsidian7 {
 
         for ch in 0..2 {
             self.gates[ch].set_sample_rate(self.sample_rate);
-            self.drop_tuners[ch].set_sample_rate(self.sample_rate);
             self.wahs[ch].set_sample_rate(self.sample_rate);
             self.comps[ch].set_sample_rate(self.sample_rate);
             self.amps[ch].set_sample_rate(self.sample_rate as f64);
@@ -321,7 +317,6 @@ impl Plugin for Obsidian7 {
     fn reset(&mut self) {
         for ch in 0..2 {
             self.gates[ch].reset();
-            self.drop_tuners[ch].reset();
             self.wahs[ch].reset();
             self.comps[ch].reset();
             self.amps[ch].reset();
@@ -473,7 +468,6 @@ impl Plugin for Obsidian7 {
         let boost_mode = self.params.boost_mode.value().into();
         let dual_amp = self.params.dual_amp_enabled.value();
         let dual_voice = self.params.dual_amp_voice.value().into();
-        let drop_semi = self.params.drop_semitones.value();
         let wah_on = self.params.wah_enabled.value();
         let wah_auto = self.params.wah_auto_engage.value();
         let cab_enabled = self.params.cab_enabled.value();
@@ -499,12 +493,11 @@ impl Plugin for Obsidian7 {
         while offset < num_samples {
             let chunk = (num_samples - offset).min(max_chunk);
 
-            // Step A: Gate -> Drop-Tune -> Auto-Engage Wah -> 4x Amp (+ Dual Amp) -> Mark V 5-Band EQ
+            // Step A: Gate -> Auto-Engage Wah -> Pre-Amp Comp -> 4x Amp (+ Dual Amp) -> Mark V 5-Band EQ
             for i in 0..chunk {
                 let in_gain = util::db_to_gain(self.params.input_db.smoothed.next());
                 let gate_thresh = self.params.gate_thresh_db.smoothed.next();
                 let gate_rel = self.params.gate_release_ms.smoothed.next();
-                let drop_mix = self.params.drop_mix.smoothed.next();
                 let param_wah_pos = self.params.wah_pos.smoothed.next();
                 if (param_wah_pos - self.last_param_wah_pos).abs() > 0.002 {
                     self.last_param_wah_pos = param_wah_pos;
@@ -566,9 +559,8 @@ impl Plugin for Obsidian7 {
                         }
                     }
 
-                    let pitched = self.drop_tuners[ch].process(gated, drop_semi, drop_mix);
                     let (wahed, w_act) =
-                        self.wahs[ch].process(pitched, wah_on, wah_auto, wah_pos, wah_q);
+                        self.wahs[ch].process(gated, wah_on, wah_auto, wah_pos, wah_q);
                     if ch == 0 {
                         any_wah_active |= w_act;
                     }
@@ -820,7 +812,7 @@ impl Plugin for Obsidian7 {
 impl ClapPlugin for Obsidian7 {
     const CLAP_ID: &'static str = "com.obsidian-audio.obsidian-7";
     const CLAP_DESCRIPTION: Option<&'static str> = Some(
-        "5-channel 7-string metal guitar amp with Dual-Cab IR, Mark V 5-band EQ, Wah, Drop-Tune & stereo FX",
+        "5-channel 7-string metal guitar amp with Dual-Cab IR, Mark V 5-band EQ, Wah & stereo FX",
     );
     const CLAP_MANUAL_URL: Option<&'static str> = Some(Self::URL);
     const CLAP_SUPPORT_URL: Option<&'static str> = None;
@@ -858,7 +850,6 @@ mod tests {
     use crate::dsp::chorus::StereoChorus;
     use crate::dsp::delay::DuckingStereoDelay;
     use crate::dsp::doubler::StereoDoubler;
-    use crate::dsp::drop_tune::DropTuner;
     use crate::dsp::gate::NoiseGate;
     use crate::dsp::harmonizer::{DiatonicHarmonizer, HarmInterval, HarmScale};
     use crate::dsp::mark_eq::MarkGraphicEq;
@@ -1238,30 +1229,6 @@ mod tests {
         }
         let ratio_db = 10.0 * (hi_sq / lo_sq.max(1e-12)).log10();
         assert!(ratio_db > 8.0, "Wah toe resonance too weak: {ratio_db:.1} dB");
-    }
-
-    #[test]
-    fn drop_tuner_bypasses_at_zero_and_shifts_down_cleanly() {
-        let sr = 48_000.0;
-        let mut dt = DropTuner::new(sr);
-        assert_eq!(dt.process(0.42, 0, 1.0), 0.42);
-
-        // Drop 440 Hz down -12 semitones -> should produce strong 220 Hz energy!
-        let mut out = Vec::with_capacity(8192);
-        for n in 0..8192 {
-            let x = 0.5 * (2.0 * PI * 440.0 * n as f32 / sr).sin();
-            out.push(dt.process(x, -12, 1.0));
-        }
-        let dft = |f: f32| -> f32 {
-            let (mut re, mut im) = (0.0_f64, 0.0_f64);
-            for (i, &s) in out[3000..].iter().enumerate() {
-                let ph = 2.0 * std::f64::consts::PI * (f as f64) * (i as f64) / (sr as f64);
-                re += (s as f64) * ph.cos();
-                im -= (s as f64) * ph.sin();
-            }
-            ((re * re + im * im).sqrt() / (out.len() - 3000) as f64) as f32
-        };
-        assert!(dft(220.0) > dft(440.0) * 3.0, "Drop-tune -12 st did not shift to 220 Hz");
     }
 
     #[test]

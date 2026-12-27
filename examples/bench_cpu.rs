@@ -6,7 +6,6 @@ use obsidian_7::dsp::cab::{BuiltinCab, CabConvolver, synthesize_builtin_ir};
 use obsidian_7::dsp::chorus::StereoChorus;
 use obsidian_7::dsp::delay::DuckingStereoDelay;
 use obsidian_7::dsp::doubler::StereoDoubler;
-use obsidian_7::dsp::drop_tune::DropTuner;
 use obsidian_7::dsp::gate::NoiseGate;
 use obsidian_7::dsp::mark_eq::MarkGraphicEq;
 use obsidian_7::dsp::reverb::StudioReverb;
@@ -36,7 +35,6 @@ fn main() {
 
     let run_bench = |label: &str, channels: usize, oversample: bool, dual: bool, all_fx: bool| {
         let mut gates = [NoiseGate::new(sr), NoiseGate::new(sr)];
-        let mut drops = [DropTuner::new(sr), DropTuner::new(sr)];
         let mut wahs = [InductorWah::new(sr), InductorWah::new(sr)];
         let mut amps = [MetalAmp::new(sr as f64), MetalAmp::new(sr as f64)];
         let mut geqs = [MarkGraphicEq::new(sr as f64), MarkGraphicEq::new(sr as f64)];
@@ -65,8 +63,7 @@ fn main() {
             for i in 0..block {
                 for ch in 0..channels {
                     let (g, _) = gates[ch].process(input[i], -56.0, 55.0);
-                    let d = drops[ch].process(g, if all_fx { -2 } else { 0 }, 1.0);
-                    let (w, _) = wahs[ch].process(d, all_fx, false, 0.55, 0.5);
+                    let (w, _) = wahs[ch].process(g, all_fx, false, 0.55, 0.5);
                     let a = amps[ch].process(w, &ctrl);
                     bufs[ch][i] = geqs[ch].process(a, all_fx, geq_gains);
                 }
@@ -81,8 +78,7 @@ fn main() {
             for i in 0..block {
                 for ch in 0..channels {
                     let (g, _) = gates[ch].process(input[i], -56.0, 55.0);
-                    let d = drops[ch].process(g, if all_fx { -2 } else { 0 }, 1.0);
-                    let (w, _) = wahs[ch].process(d, all_fx, false, 0.55, 0.5);
+                    let (w, _) = wahs[ch].process(g, all_fx, false, 0.55, 0.5);
                     let a = amps[ch].process(w, &ctrl);
                     bufs[ch][i] = geqs[ch].process(a, all_fx, geq_gains);
                 }

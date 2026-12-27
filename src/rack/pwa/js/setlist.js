@@ -114,8 +114,7 @@ export function renderStage(curBpm, effMs) {
   document.getElementById('st-song-name').textContent = song.name;
   const kLbl = KEY_LABELS[song.harm_key || 0] || 'E';
   const sLbl = SCALE_LABELS[song.harm_scale] || 'Nat Min';
-  const dLbl = song.drop_semitones ? `Drop ${song.drop_semitones > 0 ? '+' : ''}${song.drop_semitones}st` : 'Std';
-  document.getElementById('st-song-meta').textContent = `${Math.round(song.bpm)} BPM • ${kLbl} ${sLbl} • ${dLbl}`;
+  document.getElementById('st-song-meta').textContent = `${Math.round(song.bpm)} BPM • ${kLbl} ${sLbl}`;
 
   const nextIdx = (sIdx + 1) % songs.length;
   document.getElementById('st-next-song').textContent =
@@ -159,7 +158,6 @@ export function renderStage(curBpm, effMs) {
     row.className = 'song-row' + (idx === sIdx ? ' active' : '');
     const kn = KEY_LABELS[s.harm_key || 0] || 'E';
     const sn = SCALE_LABELS[s.harm_scale] || 'Nat Min';
-    const dr = s.drop_semitones ? ` • ${s.drop_semitones}st` : '';
     const sScenes = s.scenes || [];
     const scNames = sScenes.map((x, k) => `${k + 1}:${x.name}`).join('  ');
 
@@ -175,7 +173,7 @@ export function renderStage(curBpm, effMs) {
     tDiv.textContent = s.name;
     const subDiv = document.createElement('div');
     subDiv.className = 'song-info-sub';
-    subDiv.textContent = `${Math.round(s.bpm)} BPM • ${kn} ${sn}${dr} • ${sScenes.length} sc`;
+    subDiv.textContent = `${Math.round(s.bpm)} BPM • ${kn} ${sn} • ${sScenes.length} sc`;
     const scDiv = document.createElement('div');
     scDiv.className = 'song-info-sub';
     scDiv.style.color = '#7c8ba6';
@@ -261,7 +259,6 @@ export function openSongEditor(idx) {
     document.getElementById('ed-title').textContent = 'ADD NEW SONG';
     document.getElementById('ed-name').value = '';
     document.getElementById('ed-bpm').value = '130';
-    document.getElementById('ed-drop').value = '0';
     document.getElementById('ed-key').value = '4';
     document.getElementById('ed-scale').value = 'nat_min';
     renderEditorScenes(-1, true);
@@ -270,7 +267,6 @@ export function openSongEditor(idx) {
     document.getElementById('ed-title').textContent = `EDIT SONG ${pad2(idx + 1)}`;
     document.getElementById('ed-name').value = s.name;
     document.getElementById('ed-bpm').value = Math.round(s.bpm);
-    document.getElementById('ed-drop').value = String(s.drop_semitones || 0);
     document.getElementById('ed-key').value = String(s.harm_key || 0);
     document.getElementById('ed-scale').value = s.harm_scale || 'nat_min';
     renderEditorScenes(idx, true);
@@ -288,15 +284,14 @@ export function submitSongEditor() {
   const name = document.getElementById('ed-name').value.trim();
   if (!name) return showToast('Enter a song title');
   const bpm = parseFloat(document.getElementById('ed-bpm').value) || 120;
-  const drop_semitones = parseInt(document.getElementById('ed-drop').value, 10) || 0;
   const harm_key = parseInt(document.getElementById('ed-key').value, 10) || 0;
   const harm_scale = document.getElementById('ed-scale').value || 'nat_min';
   if (editingSongIdx === null || editingSongIdx < 0) {
-    send({ cmd: 'add_song', name, bpm, harm_key, harm_scale, drop_semitones });
+    send({ cmd: 'add_song', name, bpm, harm_key, harm_scale });
   } else {
     const inputs = Array.from(document.querySelectorAll('#ed-scenes-list .ed-sc-input'));
     const scene_names = inputs.map((el, i) => el.value.trim() || `SCENE ${i + 1}`);
-    send({ cmd: 'update_song_meta', song_idx: editingSongIdx, name, bpm, harm_key, harm_scale, drop_semitones, scene_names });
+    send({ cmd: 'update_song_meta', song_idx: editingSongIdx, name, bpm, harm_key, harm_scale, scene_names });
   }
   closeSongEditor();
 }

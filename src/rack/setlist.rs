@@ -2,7 +2,7 @@
 //! and real-time Tap Tempo tracker for **Obsidian-7 Rack**.
 //!
 //! Designed around live touring workflows:
-//! - Each **Song** stores song-wide globals (`bpm`, `harm_key`, `harm_scale`, `drop_semitones`)
+//! - Each **Song** stores song-wide globals (`bpm`, `harm_key`, `harm_scale`)
 //!   plus **1 to 10 Scenes** (`PC 0..N-1` per song) for 0 ms glitch-free switching with full
 //!   Delay/Reverb Trails, and Prev/Next Song navigation (MIDI CCs or PWA `◀ / ▶`).
 //! - Switching scenes inside the same song preserves any live **Tap Tempo** BPM override
@@ -28,7 +28,6 @@ pub struct SongEntry {
     pub bpm: f32,
     pub harm_key: i32,
     pub harm_scale: String,
-    pub drop_semitones: i32,
     pub scenes: Vec<SceneSlot>,
 }
 
@@ -36,14 +35,12 @@ impl SongEntry {
     pub fn clamp_globals(&mut self) {
         self.bpm = self.bpm.clamp(40.0, 260.0);
         self.harm_key = self.harm_key.clamp(0, 11);
-        self.drop_semitones = self.drop_semitones.clamp(-12, 12);
         if self.scenes.is_empty() {
             let mut p = RackParams::default();
             p.apply_channel_defaults("rhythm");
             p.bpm = self.bpm;
             p.harm_key = self.harm_key;
             p.harm_scale = self.harm_scale.clone();
-            p.drop_semitones = self.drop_semitones;
             self.scenes.push(SceneSlot {
                 name: "RHYTHM".to_string(),
                 params: p,
@@ -57,21 +54,19 @@ impl SongEntry {
     }
 
     /// Build a new song with 4 practical starter scenes (Rhythm, Lead, Clean, Acoustic)
-    /// locked to the song's BPM, Harmonizer key/scale, and Drop-Tune offset.
+    /// locked to the song's BPM and Harmonizer key/scale.
     pub fn new_template(
         id: String,
         name: String,
         bpm: f32,
         harm_key: i32,
         harm_scale: &str,
-        drop_semitones: i32,
     ) -> Self {
         let mut s1 = RackParams::default();
         s1.apply_channel_defaults("rhythm");
         s1.bpm = bpm;
         s1.harm_key = harm_key;
         s1.harm_scale = harm_scale.to_string();
-        s1.drop_semitones = drop_semitones;
         s1.delay_sync = "1/8d".to_string();
 
         let mut s2 = RackParams::default();
@@ -79,7 +74,6 @@ impl SongEntry {
         s2.bpm = bpm;
         s2.harm_key = harm_key;
         s2.harm_scale = harm_scale.to_string();
-        s2.drop_semitones = drop_semitones;
         s2.delay_enabled = true;
         s2.delay_sync = "1/4".to_string();
 
@@ -88,7 +82,6 @@ impl SongEntry {
         s3.bpm = bpm;
         s3.harm_key = harm_key;
         s3.harm_scale = harm_scale.to_string();
-        s3.drop_semitones = drop_semitones;
         s3.delay_enabled = true;
         s3.delay_sync = "1/8d".to_string();
         s3.reverb_shimmer = 0.22;
@@ -98,7 +91,6 @@ impl SongEntry {
         s4.bpm = bpm;
         s4.harm_key = harm_key;
         s4.harm_scale = harm_scale.to_string();
-        s4.drop_semitones = drop_semitones;
         s4.delay_sync = "1/4".to_string();
 
         let mut song = Self {
@@ -107,7 +99,6 @@ impl SongEntry {
             bpm,
             harm_key,
             harm_scale: harm_scale.to_string(),
-            drop_semitones,
             scenes: vec![
                 SceneSlot {
                     name: "RHYTHM".to_string(),
@@ -149,14 +140,13 @@ impl Default for SetlistState {
 
 impl SetlistState {
     pub fn factory_default() -> Self {
-        // Song 01: Song 1 (142 BPM, D Natural Minor, Standard 7-string)
+        // Song 01: Song 1 (142 BPM, D Natural Minor)
         let mut song1 = SongEntry::new_template(
             "song_01".to_string(),
             "Song 1".to_string(),
             142.0,
             2, // D
             "nat_min",
-            0,
         );
         song1.scenes[1].name = "LEAD +3rd".to_string();
         song1.scenes[1].params.harm_interval = "third_up".to_string();
@@ -164,14 +154,13 @@ impl SetlistState {
         song1.scenes[2].name = "CLEAN SHIM".to_string();
         song1.scenes[2].params.reverb_shimmer = 0.28;
 
-        // Song 02: Drop-A Crusher (118 BPM, A Natural Minor, Drop -2 st)
+        // Song 02: Drop-A Crusher (118 BPM, A Natural Minor)
         let mut song2 = SongEntry::new_template(
             "song_02".to_string(),
             "Drop-A Crusher".to_string(),
             118.0,
             9, // A
             "nat_min",
-            -2,
         );
         song2.scenes[0].name = "DROP-A WALL".to_string();
         song2.scenes[0].params.boost_mode = "grind33".to_string();
@@ -186,20 +175,18 @@ impl SetlistState {
         song2.scenes[2].params.trem_stereo = 1.0;
         song2.scenes[3].name = "PHASER CLN".to_string();
         song2.scenes[3].params.apply_channel_defaults("clean");
-        song2.scenes[3].params.drop_semitones = -2;
         song2.scenes[3].params.bpm = 118.0;
         song2.scenes[3].params.harm_key = 9;
         song2.scenes[3].params.chorus_enabled = false;
         song2.scenes[3].params.phaser_enabled = true;
 
-        // Song 03: Atmospheric Ballad (86 BPM, E Natural Minor, Standard)
+        // Song 03: Atmospheric Ballad (86 BPM, E Natural Minor)
         let mut song3 = SongEntry::new_template(
             "song_03".to_string(),
             "Atmospheric Ballad".to_string(),
             86.0,
             4, // E
             "nat_min",
-            0,
         );
         // Put Acoustic as Scene 1, Clean Shimmer as Scene 2, Big Rhythm as Scene 3, Singing Lead as Scene 4
         let ac = song3.scenes[3].params.clone();

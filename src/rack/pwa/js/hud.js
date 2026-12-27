@@ -184,11 +184,10 @@ export function renderHudState() {
   document.getElementById('hud-cab-line').textContent = cabParts.join(' • ');
 
   // 12 Signal Chain LEDs
-  const dt = p.drop_semitones || 0;
   const bmLbl = { od808: '808', grind33: '33', tc_pre: 'TC', rat_fuzz: 'RAT' }[p.boost_mode] || 'BOOST';
   setHudLed('gate', (p.gate_thresh_db ?? -56) > -79.5, 'GATE');
-  setHudLed('drop', dt !== 0, dt ? `DROP ${dt}` : 'DROP');
   setHudLed('wah', !!p.wah_enabled, 'WAH');
+  setHudLed('comp', !!p.comp_enabled, 'COMP');
   setHudLed('boost', !!p.boost, p.boost ? bmLbl : 'BOOST');
   setHudLed('dual', !!p.dual_amp_enabled, 'DUAL');
   setHudLed('eq', !!p.mark_eq_enabled, 'MARK EQ');
@@ -253,8 +252,7 @@ export function renderHudState() {
   setTxt('hud-song-name', song.name);
   const kLbl = KEY_LABELS[song.harm_key || 0] || 'E';
   const sLbl = SCALE_LABELS[song.harm_scale] || 'Nat Min';
-  const dLbl = song.drop_semitones ? `Drop ${song.drop_semitones > 0 ? '+' : ''}${song.drop_semitones}st` : 'Std';
-  setTxt('hud-song-meta', `${Math.round(song.bpm)} BPM • ${kLbl} ${sLbl} • ${dLbl}`);
+  setTxt('hud-song-meta', `${Math.round(song.bpm)} BPM • ${kLbl} ${sLbl}`);
 
   const activeSc = scenes[scIdx];
   setTxt('hud-scene-name', `SCENE ${scIdx + 1} • ${(activeSc && activeSc.name) || 'SCENE ' + (scIdx + 1)}`);

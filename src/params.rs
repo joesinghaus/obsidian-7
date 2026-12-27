@@ -403,13 +403,7 @@ pub struct ObsidianParams {
     #[id = "gate_rel"]
     pub gate_release_ms: FloatParam,
 
-    // --- Pre-amp Stompboxes: Drop-Tune & Auto-Engage Wah ---
-    #[id = "drop_semi"]
-    pub drop_semitones: IntParam,
-
-    #[id = "drop_mix"]
-    pub drop_mix: FloatParam,
-
+    // --- Pre-amp Stompbox: Auto-Engage Wah ---
     #[id = "wah_on"]
     pub wah_enabled: BoolParam,
 
@@ -709,24 +703,6 @@ impl Default for ObsidianParams {
             .with_smoother(SmoothingStyle::Linear(10.0))
             .with_unit(" ms")
             .with_value_to_string(formatters::v2s_f32_rounded(0)),
-
-            drop_semitones: IntParam::new("Drop Tune", 0, IntRange::Linear { min: -12, max: 12 })
-                .with_value_to_string(Arc::new(|v| {
-                    if v == 0 {
-                        "OFF".to_string()
-                    } else {
-                        format!("{v:+} st")
-                    }
-                })),
-
-            drop_mix: FloatParam::new(
-                "Drop Mix",
-                1.0,
-                FloatRange::Linear { min: 0.0, max: 1.0 },
-            )
-            .with_smoother(SmoothingStyle::Linear(12.0))
-            .with_value_to_string(formatters::v2s_f32_percentage(0))
-            .with_string_to_value(formatters::s2v_f32_percentage()),
 
             wah_enabled: BoolParam::new("Wah Engage", false),
             wah_auto_engage: BoolParam::new("Wah Auto-Engage", true),

@@ -74,7 +74,7 @@ const MANIFEST_JSON: &str = r##"{
 }"##;
 
 const SERVICE_WORKER_JS: &str = r#"
-const CACHE = 'obsidian7-pwa-v12';
+const CACHE = 'obsidian7-pwa-v13';
 const ASSETS = [
   '/',
   '/styles.css',
@@ -171,7 +171,6 @@ enum ClientCommand {
         bpm: f32,
         harm_key: i32,
         harm_scale: String,
-        drop_semitones: i32,
     },
     UpdateSongMeta {
         song_idx: usize,
@@ -179,7 +178,6 @@ enum ClientCommand {
         bpm: f32,
         harm_key: i32,
         harm_scale: String,
-        drop_semitones: i32,
         scene_names: Option<Vec<String>>,
     },
     MoveSong { from_idx: usize, to_idx: usize },
@@ -1607,8 +1605,7 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             bpm,
             harm_key,
             harm_scale,
-            drop_semitones,
-        } => match shared.add_song(name.clone(), bpm, harm_key, harm_scale, drop_semitones) {
+        } => match shared.add_song(name.clone(), bpm, harm_key, harm_scale) {
             Ok(idx) => shared.broadcast_notice("ok", format!("Added Song {:02}: {name}", idx + 1)),
             Err(e) => shared.broadcast_notice("err", e),
         },
@@ -1618,7 +1615,6 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             bpm,
             harm_key,
             harm_scale,
-            drop_semitones,
             scene_names,
         } => match shared.update_song_meta(
             song_idx,
@@ -1626,7 +1622,6 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             bpm,
             harm_key,
             harm_scale,
-            drop_semitones,
             scene_names,
         ) {
             Ok(()) => shared.broadcast_notice("ok", "Updated song settings"),

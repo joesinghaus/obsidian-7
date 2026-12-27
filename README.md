@@ -10,7 +10,7 @@ Voiced for tight, harmonically articulate 7-string metal, progressive crunch, sh
 
 ![Obsidian-7 VST3/CLAP — Rhythm Channel, Mark V 5-Band EQ & Dual-Cab Convolver](docs/screenshots/vst-eq-cab-rhythm.png)
 
-| Lead Channel — Drop-Tune, Wah & Stereo FX Rack | Clean Channel — Diatonic Harmonizer, Phaser & Tremolo |
+| Lead Channel — Wah & Stereo FX Rack | Clean Channel — Diatonic Harmonizer, Phaser & Tremolo |
 | :---: | :---: |
 | ![Obsidian-7 VST3/CLAP — Lead Channel & Stereo FX](docs/screenshots/vst-pedals-fx-lead.png) | ![Obsidian-7 VST3/CLAP — Clean Channel & Harmonizer](docs/screenshots/vst-harm-phaser-clean.png) |
 
@@ -40,8 +40,7 @@ flowchart TD
         direction LR
         in["Guitar DI"] --> gate["DI Noise Gate"]
         in -. pre-gate .-> tuner["Chromatic Tuner"]
-        gate --> drop["Drop-Tune (-12..+12 st)"]
-        drop --> wah["Auto-Engage Wah"]
+        gate --> wah["Auto-Engage Wah"]
         wah --> comp["Pre-Amp Comp"]
         comp --> boost["Boost (808 / 33 / TC / RAT)"]
     end

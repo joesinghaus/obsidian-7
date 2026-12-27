@@ -285,13 +285,6 @@ fn main() {
             p.tone.mark_eq_80 = (lfo - 0.5) * 24.0;
             p.tone.mark_eq_750 = (0.5 - lfo) * 24.0;
             p.tone.mark_eq_2200 = (lfo - 0.5) * 24.0;
-            // Step drop-tune periodically
-            p.tone.drop_semitones = match (b / 180) % 4 {
-                0 => 0,
-                1 => -2,
-                2 => -5,
-                _ => 2,
-            };
 
             let di = gen_guitar_di(block, &[73.42, 110.0, 146.83], 0.28, b * block);
             dsp.process_block(&di, &mut out_buf, 4, &p, &shared);
@@ -580,7 +573,6 @@ fn main() {
             g.tone.dual_cab_enabled = true;
             g.tone.cab_spread = 0.75;
             g.tone.chug_tamer = 0.55;
-            g.tone.drop_semitones = -2;
             g.tone.wah_enabled = true;
             g.tone.doubler_enabled = true;
             g.tone.harm_enabled = true;

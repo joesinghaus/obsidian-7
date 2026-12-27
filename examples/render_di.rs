@@ -8,7 +8,6 @@ use obsidian_7::dsp::cab::{BuiltinCab, CabConvolver, synthesize_builtin_ir};
 use obsidian_7::dsp::chorus::StereoChorus;
 use obsidian_7::dsp::delay::DuckingStereoDelay;
 use obsidian_7::dsp::doubler::StereoDoubler;
-use obsidian_7::dsp::drop_tune::DropTuner;
 use obsidian_7::dsp::gate::NoiseGate;
 use obsidian_7::dsp::mark_eq::MarkGraphicEq;
 use obsidian_7::dsp::reverb::StudioReverb;
@@ -469,17 +468,16 @@ fn main() {
         analyze("RENDER LEAD Sample4.wav (+Reverb)", &l, sr_l);
         save_wav_stereo(&renders_dir.join("render_lead_sample4.wav"), &l, &r, sr_l);
 
-        // Showcase render: 131/133 Rhythm with Mark V V-Scoop + Dual Amp (5150 Grind) + Drop -2 (Drop A!)
-        let drop_ctrl = AmpControl {
+        // Showcase render: 131/133 Rhythm with Mark V V-Scoop + Dual Amp (5150 Grind)
+        let dual_ctrl = AmpControl {
             dual_amp: true,
             dual_voice: DualAmpVoice::Grind5150,
             dual_blend: 0.35,
             boost_mode: BoostMode::Grind33,
             ..rhythm_ctrl
         };
-        let render_showcase = |di: &[f32], sr: u32, drop_st: i32| -> Vec<f32> {
+        let render_showcase = |di: &[f32], sr: u32| -> Vec<f32> {
             let mut gate = NoiseGate::new(sr as f32);
-            let mut dt = DropTuner::new(sr as f32);
             let mut wah = InductorWah::new(sr as f32);
             let mut amp = MetalAmp::new(sr as f64);
             let mut geq = MarkGraphicEq::new(sr as f64);
@@ -490,9 +488,8 @@ fn main() {
             let mut out = Vec::with_capacity(di.len());
             for &s in di {
                 let (g, _) = gate.process(s, -56.0, 50.0);
-                let p = dt.process(g, drop_st, 1.0);
-                let (w, _) = wah.process(p, false, false, 0.0, 0.5);
-                let a = amp.process(w, &drop_ctrl);
+                let (w, _) = wah.process(g, false, false, 0.0, 0.5);
+                let a = amp.process(w, &dual_ctrl);
                 out.push(geq.process(a, true, [2.5, -1.0, -4.5, 3.0, 1.5]));
             }
             cab.process_block_in_place(&mut out);
@@ -501,11 +498,11 @@ fn main() {
             }
             out
         };
-        let sh_l = render_showcase(&di_131, sr_131, -2);
-        let sh_r = render_showcase(&di_133, sr_131, -2);
-        analyze("RENDER 131/133 MARK V + DUAL AMP + DROP -2st", &sh_l, sr_131);
+        let sh_l = render_showcase(&di_131, sr_131);
+        let sh_r = render_showcase(&di_133, sr_131);
+        analyze("RENDER 131/133 MARK V + DUAL AMP", &sh_l, sr_131);
         save_wav_stereo(
-            &renders_dir.join("render_131_133_markv_dual_dropA.wav"),
+            &renders_dir.join("render_131_133_markv_dual.wav"),
             &sh_l,
             &sh_r,
             sr_131,

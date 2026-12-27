@@ -170,14 +170,7 @@ export function renderState() {
 
   setSlider('chug_tamer', p.chug_tamer, Math.round(p.chug_tamer * 100) + '%');
 
-  // Drop-Tune & Wah
-  const dt = p.drop_semitones || 0;
-  setSlider('drop_semitones', dt, dt === 0 ? 'OFF' : (dt > 0 ? '+' : '') + dt + ' st');
-  document.querySelectorAll('[data-dt]').forEach((b) => {
-    b.className = 'pill ' + (parseInt(b.dataset.dt, 10) === dt ? 'fx-on' : '');
-  });
-  setSlider('drop_mix', p.drop_mix, Math.round(p.drop_mix * 100) + '%');
-
+  // Wah
   document.getElementById('btn-wah').className = 'pill ' + (p.wah_enabled ? 'eq-on' : '');
   document.getElementById('btn-wah').textContent = p.wah_enabled ? 'WAH ON' : 'MANUAL';
   document.getElementById('btn-wah-auto').className = 'pill ' + (p.wah_auto_engage ? 'ok-on' : '');

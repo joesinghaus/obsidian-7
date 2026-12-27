@@ -397,8 +397,6 @@ pub struct ObsidianPreset {
     pub gate_release_ms: f32,
 
     // Pre-Amp Pedals
-    pub drop_semitones: i32,
-    pub drop_mix: f32,
     pub wah_enabled: bool,
     pub wah_auto_engage: bool,
     pub wah_pos: f32,
@@ -504,8 +502,6 @@ impl Default for ObsidianPreset {
             input_db: 0.0,
             gate_thresh_db: -62.0,
             gate_release_ms: 65.0,
-            drop_semitones: 0,
-            drop_mix: 1.0,
             wah_enabled: false,
             wah_auto_engage: true,
             wah_pos: 0.0,
@@ -586,8 +582,6 @@ impl ObsidianPreset {
         self.input_db = self.input_db.clamp(-18.0, 18.0);
         self.gate_thresh_db = self.gate_thresh_db.clamp(-80.0, -20.0);
         self.gate_release_ms = self.gate_release_ms.clamp(15.0, 250.0);
-        self.drop_semitones = self.drop_semitones.clamp(-12, 12);
-        self.drop_mix = self.drop_mix.clamp(0.0, 1.0);
         self.wah_pos = self.wah_pos.clamp(0.0, 1.0);
         self.wah_q = self.wah_q.clamp(0.0, 1.0);
         self.comp_amount = self.comp_amount.clamp(0.0, 1.0);
@@ -721,8 +715,6 @@ impl ObsidianPreset {
             input_db: params.input_db.value(),
             gate_thresh_db: params.gate_thresh_db.value(),
             gate_release_ms: params.gate_release_ms.value(),
-            drop_semitones: params.drop_semitones.value(),
-            drop_mix: params.drop_mix.value(),
             wah_enabled: params.wah_enabled.value(),
             wah_auto_engage: params.wah_auto_engage.value(),
             wah_pos: params.wah_pos.value(),
@@ -1143,8 +1135,6 @@ impl ObsidianPreset {
         set_p(setter, &params.input_db, p.input_db);
         set_p(setter, &params.gate_thresh_db, p.gate_thresh_db);
         set_p(setter, &params.gate_release_ms, p.gate_release_ms);
-        set_p(setter, &params.drop_semitones, p.drop_semitones);
-        set_p(setter, &params.drop_mix, p.drop_mix);
         set_p(setter, &params.wah_enabled, p.wah_enabled);
         set_p(setter, &params.wah_auto_engage, p.wah_auto_engage);
         set_p(setter, &params.wah_pos, p.wah_pos);
@@ -1423,7 +1413,6 @@ mod tests {
             oversample_4x: false,
             cab_enabled: false,
             room_thump: true,
-            drop_semitones: -2,
             delay_enabled: true,
             delay_time_ms: 415.0,
             reverb_enabled: true,
@@ -1460,7 +1449,6 @@ mod tests {
         assert!(!p.oversample_4x);
         assert!(!p.cab_enabled);
         assert!(p.room_thump);
-        assert_eq!(p.drop_semitones, -2);
         assert!(p.delay_enabled);
         assert!((p.delay_time_ms - 415.0).abs() < 1e-5);
         assert!(p.reverb_enabled);

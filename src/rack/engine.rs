@@ -11,7 +11,6 @@ use crate::dsp::cab::{
     BuiltinCab, CabConvolver, IrSwapPacket, mix_dual_cab_stereo, synthesize_builtin_ir,
 };
 use crate::dsp::compressor::PreAmpCompressor;
-use crate::dsp::drop_tune::DropTuner;
 use crate::dsp::fx_chain::{StereoFxChain, StereoFxParams};
 use crate::dsp::gate::NoiseGate;
 use crate::dsp::mark_eq::MarkGraphicEq;
@@ -33,7 +32,6 @@ use std::time::{Duration, Instant};
 pub struct RackDspProcessor {
     sr: f32,
     gate: NoiseGate,
-    drop_tuner: DropTuner,
     wah: InductorWah,
     comp: PreAmpCompressor,
     amp: MetalAmp,
@@ -118,7 +116,6 @@ impl RackDspProcessor {
         Self {
             sr,
             gate: NoiseGate::new(sr),
-            drop_tuner: DropTuner::new(sr),
             wah: InductorWah::new(sr),
             comp: PreAmpCompressor::new(sr),
             amp: MetalAmp::new(sr as f64),
@@ -199,7 +196,6 @@ impl RackDspProcessor {
     /// Reset all stateful IIR/delay filters cleanly if a non-finite (`NaN`/`Inf`) sample ever occurs.
     fn reset_filters(&mut self) {
         self.gate.reset();
-        self.drop_tuner.reset();
         self.wah.reset();
         self.comp.reset();
         self.amp.reset();
@@ -336,7 +332,7 @@ impl RackDspProcessor {
             reverb_shimmer: p.reverb_shimmer,
         };
 
-        // Stage A: Gate -> Drop-Tune -> Auto-Engage Wah -> 4x Amp (+ Dual Amp) -> Mark V 5-Band EQ
+        // Stage A: Gate -> Auto-Engage Wah -> Pre-Amp Comp -> 4x Amp (+ Dual Amp) -> Mark V 5-Band EQ
         // Non-blocking read of captured DI for hands-free live re-amping (zero RT allocations/locks)
         let reamp_guard = if p.reamp_captured_di {
             shared.captured_di.try_read().ok()
@@ -387,9 +383,8 @@ impl RackDspProcessor {
                 }
             }
 
-            let pitched = self.drop_tuner.process(gated, p.drop_semitones, p.drop_mix);
             let (wahed, w_act) = self.wah.process(
-                pitched,
+                gated,
                 p.wah_enabled,
                 p.wah_auto_engage,
                 p.wah_pos,

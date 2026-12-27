@@ -911,8 +911,7 @@ impl ObsidianEguiApp {
                 ui.add_space(8.0);
 
                 // === ROW 3: LOWER RACK DECK TAB BAR ===
-                let fx_any_on = self.params.drop_semitones.value() != 0
-                    || self.params.wah_enabled.value()
+                let fx_any_on = self.params.wah_enabled.value()
                     || self.telemetry.wah_active.load(Ordering::Relaxed)
                     || self.params.doubler_enabled.value()
                     || self.params.chorus_enabled.value()
@@ -1508,54 +1507,23 @@ impl ObsidianEguiApp {
         });
     }
 
-    /// Tab 2: Balanced 3+3 Stompbox & Stereo Post-FX Rack (848 x 256 exact)
-    /// Row 1 (124 px): DROP-TUNE (340) + WAH (352) + DOUBLER (140)
-    /// Row 2 (124 px): CHORUS (220) + DELAY (344) + REVERB (268)
+    /// Tab 2: Balanced 3+2 Stompbox & Stereo Post-FX Rack (848 x 256 exact)
+    /// Row 1 (126 px): WAH (400) + DOUBLER (176) + CHORUS (256)
+    /// Row 2 (126 px): DELAY (460) + REVERB (380)
     fn ui_tab_pedals_fx(&mut self, ui: &mut Ui, setter: &ParamSetter, _accent: Color32) {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
 
-            // --- TOP ROW: 3 MODULES (340 + 8 + 352 + 8 + 140 = 848 px exact, 126 px tall) ---
+            // --- TOP ROW: 3 MODULES (400 + 8 + 176 + 8 + 256 = 848 px exact, 126 px tall) ---
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let drop_col = Color32::from_rgb(225, 108, 255);
-                section_panel(ui, "DROP-TUNE", 340.0, 126.0, drop_col, |ui| {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(6.0);
-                        ui.vertical(|ui| {
-                            ui.add_space(16.0);
-                            ui.label(
-                                egui::RichText::new("TUNING PRESETS")
-                                    .font(FontId::proportional(8.8))
-                                    .strong()
-                                    .color(Color32::from_rgb(138, 144, 162)),
-                            );
-                            ui.add_space(5.0);
-                            let semi = self.params.drop_semitones.value();
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
-                                for (val, lbl) in [(0, "OFF"), (-1, "-1"), (-2, "-2"), (-5, "-5"), (-12, "-12")] {
-                                    if sized_pill(ui, lbl, 31.0, semi == val, drop_col) {
-                                        self.set_param(setter, &self.params.drop_semitones, val);
-                                    }
-                                }
-                            });
-                        });
-                        ui.add_space(18.0);
-                        draw_knob(ui, &self.params.drop_semitones, setter, "SHIFT", 46.0, drop_col);
-                        ui.add_space(14.0);
-                        draw_knob(ui, &self.params.drop_mix, setter, "MIX", 46.0, drop_col);
-                    });
-                });
 
                 let wah_col = Color32::from_rgb(255, 198, 72);
-                section_panel(ui, "WAH", 352.0, 126.0, wah_col, |ui| {
+                section_panel(ui, "WAH", 400.0, 126.0, wah_col, |ui| {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(12.0);
+                        ui.add_space(16.0);
                         ui.vertical(|ui| {
                             ui.add_space(14.0);
                             ui.horizontal(|ui| {
@@ -1600,21 +1568,21 @@ impl ObsidianEguiApp {
                                 );
                             });
                         });
-                        ui.add_space(46.0);
+                        ui.add_space(56.0);
                         draw_knob(ui, &self.params.wah_pos, setter, "PEDAL", 48.0, wah_col);
-                        ui.add_space(28.0);
+                        ui.add_space(34.0);
                         draw_knob(ui, &self.params.wah_q, setter, "Q PEAK", 48.0, wah_col);
                     });
                 });
 
-                // LIVE DOUBLER (140 x 126, inner 120 x 86)
+                // LIVE DOUBLER (176 x 126, inner 156 x 86)
                 let dbl_col = Color32::from_rgb(176, 120, 255);
                 let dbl_on = self.params.doubler_enabled.value();
-                if fx_panel_with_toggle(ui, "DOUBLER", 140.0, 126.0, dbl_on, dbl_col, |ui| {
+                if fx_panel_with_toggle(ui, "DOUBLER", 176.0, 126.0, dbl_on, dbl_col, |ui| {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(33.0);
+                        ui.add_space(50.0);
                         draw_knob(
                             ui,
                             &self.params.doubler_spread_ms,
@@ -1627,31 +1595,31 @@ impl ObsidianEguiApp {
                 }) {
                     self.set_param(setter, &self.params.doubler_enabled, !dbl_on);
                 }
-            });
 
-            // --- BOTTOM ROW: 3 STEREO POST-FX CARDS (220 + 8 + 344 + 8 + 268 = 848 px exact, 126 px flush) ---
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-
-                // 1. ANALOG BBD CHORUS (220 x 126, inner 200 x 86)
+                // ANALOG BBD CHORUS (256 x 126, inner 236 x 86)
                 let ch_col = Color32::from_rgb(72, 224, 185);
                 let ch_on = self.params.chorus_enabled.value();
-                if fx_panel_with_toggle(ui, "CHORUS", 220.0, 126.0, ch_on, ch_col, |ui| {
+                if fx_panel_with_toggle(ui, "CHORUS", 256.0, 126.0, ch_on, ch_col, |ui| {
                     ui.add_space(5.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(10.0);
+                        ui.add_space(22.0);
                         draw_knob(ui, &self.params.chorus_rate_hz, setter, "RATE", 44.0, ch_col);
-                        ui.add_space(15.0);
+                        ui.add_space(26.0);
                         draw_knob(ui, &self.params.chorus_depth, setter, "DEPTH", 44.0, ch_col);
-                        ui.add_space(15.0);
+                        ui.add_space(26.0);
                         draw_knob(ui, &self.params.chorus_mix, setter, "MIX", 44.0, ch_col);
                     });
                 }) {
                     self.set_param(setter, &self.params.chorus_enabled, !ch_on);
                 }
+            });
 
-                // 2. DUCKING STEREO DELAY w/ TRAILS + DAW BPM SYNC (344 x 124, inner 324 x 84)
+            // --- BOTTOM ROW: 2 STEREO TIME-FX CARDS (460 + 8 + 380 = 848 px exact, 126 px flush) ---
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+
+                // 1. DUCKING STEREO DELAY w/ TRAILS + DAW BPM SYNC (460 x 126, inner 440 x 86)
                 let dly_col = Color32::from_rgb(86, 196, 232);
                 let dly_on = self.params.delay_enabled.value();
                 let dly_sync = self.params.delay_sync.value();
@@ -1661,11 +1629,11 @@ impl ObsidianEguiApp {
                 } else {
                     format!("DELAY • {:.0} BPM", host_bpm)
                 };
-                if fx_panel_with_toggle(ui, &dly_title, 344.0, 126.0, dly_on, dly_col, |ui| {
+                if fx_panel_with_toggle(ui, &dly_title, 460.0, 126.0, dly_on, dly_col, |ui| {
                     ui.add_space(5.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(4.0);
+                        ui.add_space(12.0);
                         ui.vertical(|ui| {
                             ui.add_space(4.0);
                             ui.spacing_mut().item_spacing.y = 4.0;
@@ -1694,34 +1662,34 @@ impl ObsidianEguiApp {
                                 }
                             });
                         });
-                        ui.add_space(14.0);
-                        draw_knob(ui, &self.params.delay_time_ms, setter, "TIME", 44.0, dly_col);
-                        ui.add_space(9.0);
-                        draw_knob(ui, &self.params.delay_feedback, setter, "FDBK", 44.0, dly_col);
-                        ui.add_space(9.0);
-                        draw_knob(ui, &self.params.delay_mix, setter, "MIX", 44.0, dly_col);
-                        ui.add_space(9.0);
-                        draw_knob(ui, &self.params.delay_duck, setter, "DUCK", 44.0, dly_col);
+                        ui.add_space(34.0);
+                        draw_knob(ui, &self.params.delay_time_ms, setter, "TIME", 46.0, dly_col);
+                        ui.add_space(26.0);
+                        draw_knob(ui, &self.params.delay_feedback, setter, "FDBK", 46.0, dly_col);
+                        ui.add_space(26.0);
+                        draw_knob(ui, &self.params.delay_mix, setter, "MIX", 46.0, dly_col);
+                        ui.add_space(26.0);
+                        draw_knob(ui, &self.params.delay_duck, setter, "DUCK", 46.0, dly_col);
                     });
                 }) {
                     self.set_param(setter, &self.params.delay_enabled, !dly_on);
                 }
 
-                // 3. DATTORRO STUDIO + SHIMMER REVERB w/ TRAILS (268 x 124, inner 248 x 84)
+                // 2. DATTORRO STUDIO + SHIMMER REVERB w/ TRAILS (380 x 126, inner 360 x 86)
                 let rev_col = Color32::from_rgb(138, 168, 255);
                 let rev_on = self.params.reverb_enabled.value();
-                if fx_panel_with_toggle(ui, "REVERB", 268.0, 126.0, rev_on, rev_col, |ui| {
+                if fx_panel_with_toggle(ui, "REVERB", 380.0, 126.0, rev_on, rev_col, |ui| {
                     ui.add_space(5.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(9.0);
-                        draw_knob(ui, &self.params.reverb_decay, setter, "DECAY", 44.0, rev_col);
-                        ui.add_space(10.0);
-                        draw_knob(ui, &self.params.reverb_tone_hz, setter, "TONE", 44.0, rev_col);
-                        ui.add_space(10.0);
-                        draw_knob(ui, &self.params.reverb_shimmer, setter, "SHIM", 44.0, Color32::from_rgb(186, 146, 255));
-                        ui.add_space(10.0);
-                        draw_knob(ui, &self.params.reverb_mix, setter, "MIX", 44.0, rev_col);
+                        ui.add_space(32.0);
+                        draw_knob(ui, &self.params.reverb_decay, setter, "DECAY", 46.0, rev_col);
+                        ui.add_space(34.0);
+                        draw_knob(ui, &self.params.reverb_tone_hz, setter, "TONE", 46.0, rev_col);
+                        ui.add_space(34.0);
+                        draw_knob(ui, &self.params.reverb_shimmer, setter, "SHIM", 46.0, Color32::from_rgb(186, 146, 255));
+                        ui.add_space(34.0);
+                        draw_knob(ui, &self.params.reverb_mix, setter, "MIX", 46.0, rev_col);
                     });
                 }) {
                     self.set_param(setter, &self.params.reverb_enabled, !rev_on);
