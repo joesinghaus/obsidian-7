@@ -142,7 +142,7 @@ Copy-Item -Force target\bundled\Obsidian-7.clap "$env:CommonProgramFiles\CLAP\"
 
 ### Linux (x86_64)
 ```bash
-# Requires X11/XCB/OpenGL dev headers (e.g. Debian/Ubuntu: libx11-dev libx11-xcb-dev libxcursor-dev libxcb1-dev libxcb-icccm4-dev libxcb-dri2-0-dev libgl1-mesa-dev)
+# Requires X11/Wayland/OpenGL dev headers (e.g. Debian/Ubuntu: libx11-dev libx11-xcb-dev libxcursor-dev libxcb1-dev libxcb-icccm4-dev libxcb-dri2-0-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev)
 cargo xtask bundle obsidian_7 --release
 
 # Install into standard user plugin folders (or extract Obsidian-7-Linux-x86_64.tar.gz)
