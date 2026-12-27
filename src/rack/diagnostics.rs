@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StageMetrics {
     pub peak_dbfs: f32,
     pub rms_dbfs: f32,
@@ -24,7 +24,7 @@ pub struct StageMetrics {
     pub active_zero_glitches: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SpectralProfile {
     pub active_frames: usize,
     pub sub_60_120_db: f32,
@@ -416,6 +416,20 @@ pub fn build_diagnostic_hints(
             "{} active zero-gap audio dropouts detected! Check buffer size / USB cable.",
             stages.final_out.active_zero_glitches
         ));
+    }
+
+    if (params.channel == "acoustic" || params.channel == "clean")
+        && !params.comp_enabled
+        && stages.raw_di.crest_db > 10.0
+        && stages.pre_cab.crest_db > 0.0
+    {
+        let crest_drop = stages.raw_di.crest_db - stages.pre_cab.crest_db;
+        if crest_drop > 7.5 {
+            hints.push(format!(
+                "Pre-cab dynamics collapsed on {} channel (crest {:.1} -> {:.1} dB, -{:.1} dB): possible internal preamp/power-stage clipping; try lowering input_db or gain.",
+                params.channel, stages.raw_di.crest_db, stages.pre_cab.crest_db, crest_drop
+            ));
+        }
     }
 
     if spectra.final_out.active_frames > 0 && params.channel != "acoustic" && params.channel != "clean" {
@@ -837,5 +851,44 @@ mod tests {
         assert!(Path::new(&rep.files.final_out_wav).exists());
         assert!(Path::new(&rep.files.snapshot_json).exists());
         let _ = std::fs::remove_dir_all(&rep.files.folder);
+    }
+
+    #[test]
+    fn diagnostic_hints_flag_clean_or_acoustic_pre_cab_crest_collapse() {
+        let mut p = RackParams::default();
+        p.apply_channel_defaults("acoustic");
+        p.input_db = -4.0;
+        p.comp_enabled = false;
+
+        let empty_sp = CaptureSpectra {
+            raw_di: SpectralProfile::default(),
+            pre_cab: SpectralProfile::default(),
+            post_cab: SpectralProfile::default(),
+            final_out: SpectralProfile::default(),
+        };
+
+        // Broken clipping profile: 18.0 dB DI crest collapsed to 9.8 dB pre-cab (-8.2 dB drop)
+        let clipped_stages = CaptureStages {
+            raw_di: StageMetrics { peak_dbfs: -5.9, rms_dbfs: -23.9, crest_db: 18.0, ..Default::default() },
+            pre_cab: StageMetrics { peak_dbfs: 4.2, rms_dbfs: -5.6, crest_db: 9.8, ..Default::default() },
+            post_cab: StageMetrics { peak_dbfs: -5.0, rms_dbfs: -17.4, crest_db: 12.4, ..Default::default() },
+            final_out: StageMetrics { peak_dbfs: -4.4, rms_dbfs: -17.6, crest_db: 13.2, ..Default::default() },
+        };
+        let warn_hints = build_diagnostic_hints(&clipped_stages, &empty_sp, 0.0, &p);
+        assert!(
+            warn_hints.iter().any(|h| h.contains("Pre-cab dynamics collapsed")),
+            "Expected pre-cab crest collapse warning, got: {warn_hints:?}"
+        );
+
+        // Healthy fixed profile: 18.0 dB DI crest -> 12.7 dB pre-cab (-5.3 dB optical leveling)
+        let healthy_stages = CaptureStages {
+            pre_cab: StageMetrics { peak_dbfs: 7.4, rms_dbfs: -5.3, crest_db: 12.7, ..Default::default() },
+            ..clipped_stages
+        };
+        let ok_hints = build_diagnostic_hints(&healthy_stages, &empty_sp, 0.0, &p);
+        assert!(
+            ok_hints.iter().all(|h| !h.contains("Pre-cab dynamics collapsed")),
+            "Did not expect crest collapse warning on healthy acoustic capture: {ok_hints:?}"
+        );
     }
 }

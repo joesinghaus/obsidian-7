@@ -1458,36 +1458,7 @@ mod tests {
     #[test]
     fn acoustic_channel_stays_clean_without_waveshaper_clipping() {
         let sr = 48_000.0_f64;
-        let mut amp = MetalAmp::new(sr);
-        let ctrl = AmpControl {
-            channel: AmpChannel::Acoustic,
-            gain: 0.50,
-            tight_hz: 80.0,
-            boost: false,
-            bass: 0.52,
-            mid: 0.48,
-            treble: 0.52,
-            depth: 0.50,
-            presence: 0.52,
-            oversample: true,
-            ..AmpControl::default()
-        };
-
-        // Feed a hot -6 dBFS (0.50 peak) 300 Hz sine (well below the 1.0-3.5 kHz bronze
-        // overtone exciter band) and verify 3rd-harmonic (900 Hz) waveshaper distortion is
-        // virtually absent (> 40 dB below fundamental). Previously, `thresh = 2.5` clipped
-        // this signal heavily and generated strong odd-order fuzz.
-        let n_total = 16_384usize;
-        let skip = 8_192usize;
-        let f0 = 300.0_f64;
-        let mut out = Vec::with_capacity(n_total);
-        for n in 0..n_total {
-            let x = 0.50 * (2.0 * std::f64::consts::PI * f0 * n as f64 / sr).sin() as f32;
-            out.push(amp.process(x, &ctrl));
-        }
-
-        let dft_mag = |freq: f64| -> f64 {
-            let slice = &out[skip..];
+        let dft_mag = |slice: &[f32], freq: f64| -> f64 {
             let (mut re, mut im) = (0.0_f64, 0.0_f64);
             for (i, &s) in slice.iter().enumerate() {
                 let ph = 2.0 * std::f64::consts::PI * freq * i as f64 / sr;
@@ -1497,17 +1468,158 @@ mod tests {
             (re * re + im * im).sqrt() / slice.len() as f64
         };
 
-        let h1 = dft_mag(f0);
-        let h3 = dft_mag(3.0 * f0);
-        let h5 = dft_mag(5.0 * f0);
+        let n_total = 16_384usize;
+        let skip = 8_192usize;
+
+        // 1. Single-tone odd-harmonic sweep across full Gain range (0.0..=1.0) and hot DI
+        //    levels (-6 dBFS and -2 dBFS). Previously, `thresh = 2.5` clipped heavily and
+        //    generated strong 3rd/5th-harmonic fuzz.
+        let f0 = 300.0_f64;
+        for &gain in &[0.0_f32, 0.50, 1.0] {
+            for &amp_pk in &[0.50_f32, 0.79] {
+                let mut amp = MetalAmp::new(sr);
+                let ctrl = AmpControl {
+                    channel: AmpChannel::Acoustic,
+                    gain,
+                    tight_hz: 80.0,
+                    boost: false,
+                    bass: 0.52,
+                    mid: 0.48,
+                    treble: 0.52,
+                    depth: 0.50,
+                    presence: 0.52,
+                    oversample: true,
+                    ..AmpControl::default()
+                };
+                let mut out = Vec::with_capacity(n_total);
+                for n in 0..n_total {
+                    let x = amp_pk * (2.0 * std::f64::consts::PI * f0 * n as f64 / sr).sin() as f32;
+                    out.push(amp.process(x, &ctrl));
+                }
+                let slice = &out[skip..];
+                let h1 = dft_mag(slice, f0);
+                let h3 = dft_mag(slice, 3.0 * f0);
+                let h5 = dft_mag(slice, 5.0 * f0);
+                let thd_odd_db =
+                    20.0 * ((h3 * h3 + h5 * h5).sqrt() / h1.max(1e-12)).max(1e-12).log10();
+                assert!(
+                    h1 > 0.08,
+                    "Acoustic output collapsed (gain={gain}, amp={amp_pk}): h1={h1:.4}"
+                );
+                assert!(
+                    thd_odd_db < -40.0,
+                    "Acoustic clipped (gain={gain}, amp={amp_pk}): odd-THD = {thd_odd_db:.1} dB"
+                );
+            }
+        }
+
+        // 2. Two-tone chord intermodulation (IMD3) check at -6 dBFS combined peak
+        //    (E4 330 Hz + C#5 554.37 Hz: beat period ~4.5 ms avoids optical envelope ripple
+        //     while immediately exposing any waveshaper clipping at 105.6 Hz & 778.7 Hz).
+        let f1 = 330.0_f64;
+        let f2 = 554.37_f64;
+        for &gain in &[0.50_f32, 1.0] {
+            let mut amp = MetalAmp::new(sr);
+            let ctrl = AmpControl {
+                channel: AmpChannel::Acoustic,
+                gain,
+                tight_hz: 80.0,
+                boost: false,
+                bass: 0.52,
+                mid: 0.48,
+                treble: 0.52,
+                depth: 0.50,
+                presence: 0.52,
+                oversample: true,
+                ..AmpControl::default()
+            };
+            let mut out = Vec::with_capacity(n_total);
+            for n in 0..n_total {
+                let t = 2.0 * std::f64::consts::PI * n as f64 / sr;
+                let x = 0.25 * ((f1 * t).sin() + (f2 * t).sin()) as f32;
+                out.push(amp.process(x, &ctrl));
+            }
+            let slice = &out[skip..];
+            let fund = (dft_mag(slice, f1).powi(2) + dft_mag(slice, f2).powi(2)).sqrt();
+            let imd_lo = dft_mag(slice, 2.0 * f1 - f2);
+            let imd_hi = dft_mag(slice, 2.0 * f2 - f1);
+            let imd3_db =
+                20.0 * ((imd_lo.powi(2) + imd_hi.powi(2)).sqrt() / fund.max(1e-12)).max(1e-12).log10();
+            assert!(
+                imd3_db < -36.0,
+                "Acoustic chord IMD3 too high (gain={gain}): {imd3_db:.1} dB"
+            );
+        }
+    }
+
+    #[test]
+    fn clean_channel_preserves_headroom_on_hot_strums() {
+        let sr = 48_000.0_f64;
+        let dft_mag = |slice: &[f32], freq: f64| -> f64 {
+            let (mut re, mut im) = (0.0_f64, 0.0_f64);
+            for (i, &s) in slice.iter().enumerate() {
+                let ph = 2.0 * std::f64::consts::PI * freq * i as f64 / sr;
+                re += s as f64 * ph.cos();
+                im -= s as f64 * ph.sin();
+            }
+            (re * re + im * im).sqrt() / slice.len() as f64
+        };
+
+        let n_total = 16_384usize;
+        let skip = 8_192usize;
+        let ctrl = AmpControl {
+            channel: AmpChannel::Clean,
+            gain: 0.38,
+            tight_hz: 95.0,
+            boost: false,
+            bass: 0.54,
+            mid: 0.46,
+            treble: 0.62,
+            depth: 0.52,
+            presence: 0.58,
+            oversample: true,
+            ..AmpControl::default()
+        };
+
+        // 1. Hot -6 dBFS single tone: subtle 6L6/Twin tube warmth is intentional,
+        //    but hard power-stage clipping must never engage.
+        let f0 = 300.0_f64;
+        let mut amp = MetalAmp::new(sr);
+        let mut out = Vec::with_capacity(n_total);
+        for n in 0..n_total {
+            let x = 0.50 * (2.0 * std::f64::consts::PI * f0 * n as f64 / sr).sin() as f32;
+            out.push(amp.process(x, &ctrl));
+        }
+        let slice = &out[skip..];
+        let h1 = dft_mag(slice, f0);
+        let h3 = dft_mag(slice, 3.0 * f0);
+        let h5 = dft_mag(slice, 5.0 * f0);
         let thd_odd_db = 20.0 * ((h3 * h3 + h5 * h5).sqrt() / h1.max(1e-12)).max(1e-12).log10();
+        assert!(h1 > 0.08, "Clean output collapsed unexpectedly: h1={h1:.4}");
         assert!(
-            h1 > 0.1,
-            "Acoustic output collapsed unexpectedly: h1={h1:.4}"
+            thd_odd_db < -36.0,
+            "Clean channel broke up excessively on -6 dBFS input: odd-THD = {thd_odd_db:.1} dB"
         );
+
+        // 2. Two-tone chord IMD3 check at -6 dBFS peak (E4 330 Hz + C#5 554.37 Hz)
+        let f1 = 330.0_f64;
+        let f2 = 554.37_f64;
+        let mut amp2 = MetalAmp::new(sr);
+        let mut out2 = Vec::with_capacity(n_total);
+        for n in 0..n_total {
+            let t = 2.0 * std::f64::consts::PI * n as f64 / sr;
+            let x = 0.25 * ((f1 * t).sin() + (f2 * t).sin()) as f32;
+            out2.push(amp2.process(x, &ctrl));
+        }
+        let slice2 = &out2[skip..];
+        let fund = (dft_mag(slice2, f1).powi(2) + dft_mag(slice2, f2).powi(2)).sqrt();
+        let imd_lo = dft_mag(slice2, 2.0 * f1 - f2);
+        let imd_hi = dft_mag(slice2, 2.0 * f2 - f1);
+        let imd3_db =
+            20.0 * ((imd_lo.powi(2) + imd_hi.powi(2)).sqrt() / fund.max(1e-12)).max(1e-12).log10();
         assert!(
-            thd_odd_db < -40.0,
-            "Acoustic channel clipped hot -6 dBFS input! odd-harmonic distortion = {thd_odd_db:.1} dB (h1={h1:.4}, h3={h3:.5}, h5={h5:.5})"
+            imd3_db < -32.0,
+            "Clean channel chord IMD3 too high on -6 dBFS input: {imd3_db:.1} dB"
         );
     }
 }

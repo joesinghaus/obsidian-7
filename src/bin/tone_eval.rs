@@ -75,12 +75,23 @@ struct CrunchTouchEval {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct CleanAcousticLinearityEval {
+    acoustic_odd_thd_db: f32,
+    acoustic_imd3_db: f32,
+    clean_odd_thd_db: f32,
+    clean_imd3_db: f32,
+    pass: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Scorecard {
     run_name: String,
     input_db: f32,
     room_thump: bool,
     patch_note: Option<String>,
     aliasing: AliasingEval,
+    #[serde(default)]
+    linearity: Option<CleanAcousticLinearityEval>,
     #[serde(default)]
     crunch_touch: Option<CrunchTouchEval>,
     cases: Vec<CaseEval>,
@@ -643,6 +654,88 @@ fn run_aliasing_test(sr: u32, input_db: f32) -> AliasingEval {
     }
 }
 
+/// Measure pre-cab odd-order THD & two-tone IMD3 on Acoustic and Clean channels at hot -6 dBFS DI,
+/// catching power-stage clipping even when downstream cab IR attenuation hides it on output meters.
+fn run_clean_acoustic_linearity_test(sr: u32) -> CleanAcousticLinearityEval {
+    use obsidian_7::dsp::amp::{AmpChannel, AmpControl, MetalAmp};
+
+    let sr_f = sr as f64;
+    let n_total = 16_384usize;
+    let skip = 8_192usize;
+    let dft_mag = |slice: &[f32], freq: f64| -> f64 {
+        let (mut re, mut im) = (0.0_f64, 0.0_f64);
+        for (i, &s) in slice.iter().enumerate() {
+            let ph = 2.0 * std::f64::consts::PI * freq * i as f64 / sr_f;
+            re += s as f64 * ph.cos();
+            im -= s as f64 * ph.sin();
+        }
+        (re * re + im * im).sqrt() / slice.len() as f64
+    };
+
+    let measure_channel = |ch: AmpChannel| -> (f32, f32) {
+        let mut p = ObsidianPreset::default();
+        p.apply_channel_defaults(if ch == AmpChannel::Acoustic { "acoustic" } else { "clean" });
+        let ctrl = AmpControl {
+            channel: ch,
+            gain: p.gain,
+            tight_hz: p.tight_hz,
+            boost: false,
+            bass: p.bass,
+            mid: p.mid,
+            treble: p.treble,
+            depth: p.depth,
+            presence: p.presence,
+            oversample: true,
+            ..AmpControl::default()
+        };
+
+        // 1. Single-tone odd-harmonic THD at -6 dBFS (300 Hz)
+        let f0 = 300.0_f64;
+        let mut amp = MetalAmp::new(sr_f);
+        let mut out = Vec::with_capacity(n_total);
+        for n in 0..n_total {
+            let x = 0.50 * (2.0 * std::f64::consts::PI * f0 * n as f64 / sr_f).sin() as f32;
+            out.push(amp.process(x, &ctrl));
+        }
+        let s1 = &out[skip..];
+        let h1 = dft_mag(s1, f0);
+        let h3 = dft_mag(s1, 3.0 * f0);
+        let h5 = dft_mag(s1, 5.0 * f0);
+        let odd_thd = (20.0 * ((h3 * h3 + h5 * h5).sqrt() / h1.max(1e-12)).max(1e-12).log10()) as f32;
+
+        // 2. Two-tone chord IMD3 at -6 dBFS combined peak (E4 330 Hz + C#5 554.37 Hz)
+        let (f1, f2) = (330.0_f64, 554.37_f64);
+        let mut amp2 = MetalAmp::new(sr_f);
+        let mut out2 = Vec::with_capacity(n_total);
+        for n in 0..n_total {
+            let t = 2.0 * std::f64::consts::PI * n as f64 / sr_f;
+            let x = 0.25 * ((f1 * t).sin() + (f2 * t).sin()) as f32;
+            out2.push(amp2.process(x, &ctrl));
+        }
+        let s2 = &out2[skip..];
+        let fund = (dft_mag(s2, f1).powi(2) + dft_mag(s2, f2).powi(2)).sqrt();
+        let imd_lo = dft_mag(s2, 2.0 * f1 - f2);
+        let imd_hi = dft_mag(s2, 2.0 * f2 - f1);
+        let imd3 = (20.0
+            * ((imd_lo.powi(2) + imd_hi.powi(2)).sqrt() / fund.max(1e-12))
+                .max(1e-12)
+                .log10()) as f32;
+
+        (odd_thd, imd3)
+    };
+
+    let (ac_thd, ac_imd) = measure_channel(AmpChannel::Acoustic);
+    let (cl_thd, cl_imd) = measure_channel(AmpChannel::Clean);
+    let pass = ac_thd <= -40.0 && ac_imd <= -36.0 && cl_thd <= -36.0 && cl_imd <= -32.0;
+    CleanAcousticLinearityEval {
+        acoustic_odd_thd_db: r1(ac_thd),
+        acoustic_imd3_db: r1(ac_imd),
+        clean_odd_thd_db: r1(cl_thd),
+        clean_imd3_db: r1(cl_imd),
+        pass,
+    }
+}
+
 fn measure_alias_floor_db(samples: &[f32], sr: u32, f0: f32) -> f32 {
     const N: usize = 8192;
     if samples.len() < N {
@@ -831,6 +924,7 @@ fn main() {
         };
 
     let aliasing = run_aliasing_test(48_000, input_db);
+    let linearity = run_clean_acoustic_linearity_test(48_000);
     let mut cases = Vec::new();
     let mut crunch_touch: Option<CrunchTouchEval> = None;
     let mut gate_failures = Vec::new();
@@ -838,6 +932,15 @@ fn main() {
         gate_failures.push(format!(
             "Aliasing floor too high: post-cab {:.1} dB (> -55 dB)",
             aliasing.post_cab_alias_floor_db
+        ));
+    }
+    if !linearity.pass {
+        gate_failures.push(format!(
+            "Clean/Acoustic linearity failed (-6 dBFS): acoustic THD {:+.1} dB / IMD3 {:+.1} dB (limits -40/-36), clean THD {:+.1} dB / IMD3 {:+.1} dB (limits -36/-32)",
+            linearity.acoustic_odd_thd_db,
+            linearity.acoustic_imd3_db,
+            linearity.clean_odd_thd_db,
+            linearity.clean_imd3_db,
         ));
     }
 
@@ -1114,6 +1217,7 @@ fn main() {
         room_thump,
         patch_note: patch_str,
         aliasing: aliasing.clone(),
+        linearity: Some(linearity.clone()),
         crunch_touch: crunch_touch.clone(),
         cases: cases.clone(),
         gates_passed: gate_failures.is_empty(),
@@ -1137,6 +1241,14 @@ fn main() {
         aliasing.pre_cab_alias_floor_db,
         aliasing.post_cab_alias_floor_db,
         if aliasing.pass { "PASS" } else { "FAIL" }
+    );
+    println!(
+        "  Clean/Acoustic Linearity (-6 dBFS): acoustic THD {:+.1} dB / IMD3 {:+.1} dB | clean THD {:+.1} dB / IMD3 {:+.1} dB [{}]",
+        linearity.acoustic_odd_thd_db,
+        linearity.acoustic_imd3_db,
+        linearity.clean_odd_thd_db,
+        linearity.clean_imd3_db,
+        if linearity.pass { "PASS" } else { "FAIL" }
     );
     if let Some(ct) = &crunch_touch {
         println!(
