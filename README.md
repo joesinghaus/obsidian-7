@@ -42,7 +42,8 @@ flowchart TD
         in -. pre-gate .-> tuner["Chromatic Tuner"]
         gate --> drop["Drop-Tune (-12..+12 st)"]
         drop --> wah["Auto-Engage Wah"]
-        wah --> boost["Boost (808 / 33 / TC / RAT)"]
+        wah --> comp["Pre-Amp Comp"]
+        comp --> boost["Boost (808 / 33 / TC / RAT)"]
     end
 
     subgraph CORE["2. Amp, Mark V EQ & Dual Cab"]

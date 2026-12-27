@@ -119,6 +119,7 @@ pub struct RackTelemetry {
     pub foh_peak: AtomicF32,
     pub iem_peak: AtomicF32,
     pub gate_gain: AtomicF32,
+    pub comp_gr_db: AtomicF32,
     pub chug_gr_db: AtomicF32,
     pub delay_duck_db: AtomicF32,
     pub cpu_pct: AtomicF32,
@@ -151,6 +152,7 @@ impl Default for RackTelemetry {
             foh_peak: AtomicF32::new(0.0),
             iem_peak: AtomicF32::new(0.0),
             gate_gain: AtomicF32::new(1.0),
+            comp_gr_db: AtomicF32::new(0.0),
             chug_gr_db: AtomicF32::new(0.0),
             delay_duck_db: AtomicF32::new(0.0),
             cpu_pct: AtomicF32::new(0.0),
@@ -181,6 +183,7 @@ pub struct TelemetrySnapshot {
     pub foh_peak: f32,
     pub iem_peak: f32,
     pub gate_open: bool,
+    pub comp_gr_db: f32,
     pub chug_gr_db: f32,
     pub delay_duck_db: f32,
     pub wah_active: bool,
@@ -603,6 +606,7 @@ impl RackShared {
             foh_peak: self.telemetry.foh_peak.load(Ordering::Relaxed),
             iem_peak: self.telemetry.iem_peak.load(Ordering::Relaxed),
             gate_open: self.telemetry.gate_gain.load(Ordering::Relaxed) > 0.5,
+            comp_gr_db: self.telemetry.comp_gr_db.load(Ordering::Relaxed),
             chug_gr_db: self.telemetry.chug_gr_db.load(Ordering::Relaxed),
             delay_duck_db: self.telemetry.delay_duck_db.load(Ordering::Relaxed),
             wah_active: self.telemetry.wah_active.load(Ordering::Relaxed),
@@ -950,7 +954,8 @@ impl RackShared {
                     | MidiCcAction::RoomThump
                     | MidiCcAction::Harmonizer
                     | MidiCcAction::Phaser
-                    | MidiCcAction::Tremolo => {
+                    | MidiCcAction::Tremolo
+                    | MidiCcAction::Compressor => {
                         if let Ok(mut p) = self.params.write() {
                             match action {
                                 MidiCcAction::Boost => p.boost = on,
@@ -963,6 +968,7 @@ impl RackShared {
                                 MidiCcAction::Harmonizer => p.harm_enabled = on,
                                 MidiCcAction::Phaser => p.phaser_enabled = on,
                                 MidiCcAction::Tremolo => p.trem_enabled = on,
+                                MidiCcAction::Compressor => p.comp_enabled = on,
                                 _ => {}
                             }
                         }

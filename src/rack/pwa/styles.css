@@ -671,11 +671,10 @@ input[type="range"]:disabled { opacity: 0.42; cursor: not-allowed; }
   #page-stage .scene-pad { min-height: 64px; padding: 7px 9px 6px 12px; }
   #page-stage .sc-name { font-size: 12.5px; margin-top: 2px; }
 
-  /* AMP tab: 2-column side-by-side (Preamp left, Tone Stack right) */
+  /* AMP tab: symmetric 2x2 rack grid (Input & Preamp | Tone Stack over Compressor | Dual Amp) */
   #page-amp.active {
-    display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 8px;
+    display: grid; grid-template-columns: 1fr 1fr; align-items: stretch; gap: 8px;
   }
-  #page-amp .card:nth-child(3) { grid-column: 1 / -1; }
   #page-amp input[type="range"] { height: 22px; }
 
   /* EQ & CAB tab: Mark V 5-Band EQ on left, Cab IR + Chug on right — all 3 fit in 390px! */

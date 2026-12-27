@@ -124,6 +124,11 @@ export function renderState() {
   setSlider('presence', p.presence, (p.presence * 10).toFixed(1));
   setSlider('output_db', p.output_db, (p.output_db >= 0 ? '+' : '') + p.output_db.toFixed(1) + ' dB');
 
+  // Pre-Amp Parallel Compressor
+  setFxBtn('btn-comp', p.comp_enabled, 'fx-on');
+  setSlider('comp_amount', p.comp_amount ?? 0.45, Math.round((p.comp_amount ?? 0.45) * 100) + '%');
+  setSlider('comp_mix', p.comp_mix ?? 0.70, Math.round((p.comp_mix ?? 0.70) * 100) + '%');
+
   // Dual Amp
   const btnDual = document.getElementById('btn-dual');
   btnDual.textContent = p.dual_amp_enabled ? 'ON' : 'OFF';
@@ -346,6 +351,13 @@ export function renderTelemetry(t) {
     } else {
       ht.textContent = '';
     }
+  }
+  const compGrTxt = document.getElementById('comp-gr-txt');
+  const compGrBar = document.getElementById('comp-gr-bar');
+  if (compGrTxt && compGrBar) {
+    const cgr = t.comp_gr_db || 0;
+    compGrTxt.textContent = `GR -${cgr.toFixed(1)} dB`;
+    compGrBar.style.width = Math.min(100, (cgr / 16.0) * 100) + '%';
   }
   document.getElementById('chug-gr-txt').textContent = `GR -${t.chug_gr_db.toFixed(1)} dB`;
   document.getElementById('chug-gr-bar').style.width = Math.min(100, (t.chug_gr_db / 8.5) * 100) + '%';

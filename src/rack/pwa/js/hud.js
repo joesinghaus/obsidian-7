@@ -170,6 +170,9 @@ export function renderHudState() {
   } else {
     cabParts.push('CAB BYPASS');
   }
+  if (p.comp_enabled) {
+    cabParts.push('COMP');
+  }
   if (p.boost) {
     const bm = { od808: '808', grind33: '33', tc_pre: 'TC', rat_fuzz: 'RAT' }[p.boost_mode] || 'OD';
     cabParts.push(bm);

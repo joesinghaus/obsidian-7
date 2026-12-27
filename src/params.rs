@@ -249,6 +249,7 @@ pub struct SharedTelemetry {
     pub input_peak_hold: AtomicF32,
     pub output_peak: AtomicF32,
     pub gate_gain: AtomicF32,
+    pub comp_gr_db: AtomicF32,
     pub chug_gr_db: AtomicF32,
     pub delay_duck_db: AtomicF32,
     pub wah_active: AtomicBool,
@@ -257,8 +258,8 @@ pub struct SharedTelemetry {
     pub harm_shift_st: AtomicF32,
     /// Pending MIDI Program Change scene (0=Acoustic, 1=Clean, 2=Rhythm, 3=Lead, -1=none).
     pub pending_midi_scene: AtomicI32,
-    /// Pending FCB1010 stompbox CC updates (`[boost, geq, doubler, chorus, delay, reverb, room_thump, harm, phaser, trem]`).
-    pub pending_midi_fx: [AtomicI32; 10],
+    /// Pending FCB1010 stompbox CC updates (`[boost, geq, doubler, chorus, delay, reverb, room_thump, harm, phaser, trem, comp]`).
+    pub pending_midi_fx: [AtomicI32; 11],
     /// Built-in Chromatic Tuner + Silent Mute-to-Tune (controlled via GUI button or MIDI CC 65).
     pub tuner_enabled: AtomicBool,
     pub tuner_mute: AtomicBool,
@@ -280,6 +281,7 @@ impl Default for SharedTelemetry {
             input_peak_hold: AtomicF32::new(0.0),
             output_peak: AtomicF32::new(0.0),
             gate_gain: AtomicF32::new(1.0),
+            comp_gr_db: AtomicF32::new(0.0),
             chug_gr_db: AtomicF32::new(0.0),
             delay_duck_db: AtomicF32::new(0.0),
             wah_active: AtomicBool::new(false),
@@ -287,6 +289,7 @@ impl Default for SharedTelemetry {
             harm_shift_st: AtomicF32::new(0.0),
             pending_midi_scene: AtomicI32::new(-1),
             pending_midi_fx: [
+                AtomicI32::new(-1),
                 AtomicI32::new(-1),
                 AtomicI32::new(-1),
                 AtomicI32::new(-1),
@@ -417,6 +420,16 @@ pub struct ObsidianParams {
 
     #[id = "wah_q"]
     pub wah_q: FloatParam,
+
+    // --- Pre-Amp Parallel Compressor (Cali76 / studio FET-optical) ---
+    #[id = "comp_on"]
+    pub comp_enabled: BoolParam,
+
+    #[id = "comp_amt"]
+    pub comp_amount: FloatParam,
+
+    #[id = "comp_mix"]
+    pub comp_mix: FloatParam,
 
     // --- Preamp & Switchable Boost ---
     #[id = "boost"]
@@ -726,6 +739,26 @@ impl Default for ObsidianParams {
                 .with_smoother(SmoothingStyle::Linear(12.0))
                 .with_value_to_string(format_ten_scale())
                 .with_string_to_value(parse_ten_scale()),
+
+            comp_enabled: BoolParam::new("Compressor", false),
+
+            comp_amount: FloatParam::new(
+                "Comp Sustain",
+                0.45,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(12.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            comp_mix: FloatParam::new(
+                "Comp Blend",
+                0.70,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(12.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
 
             boost: BoolParam::new("Pre-Boost", true),
             boost_mode: EnumParam::new("Boost Pedal", BoostModeParam::Od808),

@@ -41,6 +41,11 @@ pub struct ObsidianPreset {
     pub wah_pos: f32,
     pub wah_q: f32,
 
+    // Pre-Amp Parallel Compressor
+    pub comp_enabled: bool,
+    pub comp_amount: f32,
+    pub comp_mix: f32,
+
     // Preamp & Switchable Boost ("od808" | "grind33" | "tc_pre")
     pub boost: bool,
     pub boost_mode: String,
@@ -142,6 +147,9 @@ impl Default for ObsidianPreset {
             wah_auto_engage: true,
             wah_pos: 0.0,
             wah_q: 0.50,
+            comp_enabled: false,
+            comp_amount: 0.45,
+            comp_mix: 0.70,
             boost: true,
             boost_mode: "od808".to_string(),
             tight_hz: 155.0,
@@ -219,6 +227,8 @@ impl ObsidianPreset {
         self.drop_mix = self.drop_mix.clamp(0.0, 1.0);
         self.wah_pos = self.wah_pos.clamp(0.0, 1.0);
         self.wah_q = self.wah_q.clamp(0.0, 1.0);
+        self.comp_amount = self.comp_amount.clamp(0.0, 1.0);
+        self.comp_mix = self.comp_mix.clamp(0.0, 1.0);
         self.tight_hz = self.tight_hz.clamp(60.0, 350.0);
         self.gain = self.gain.clamp(0.0, 1.0);
         self.dual_amp_blend = self.dual_amp_blend.clamp(0.0, 1.0);
@@ -354,6 +364,9 @@ impl ObsidianPreset {
             wah_auto_engage: params.wah_auto_engage.value(),
             wah_pos: params.wah_pos.value(),
             wah_q: params.wah_q.value(),
+            comp_enabled: params.comp_enabled.value(),
+            comp_amount: params.comp_amount.value(),
+            comp_mix: params.comp_mix.value(),
             boost: params.boost.value(),
             boost_mode,
             tight_hz: params.tight_hz.value(),
@@ -758,6 +771,9 @@ impl ObsidianPreset {
         set_p(setter, &params.wah_auto_engage, p.wah_auto_engage);
         set_p(setter, &params.wah_pos, p.wah_pos);
         set_p(setter, &params.wah_q, p.wah_q);
+        set_p(setter, &params.comp_enabled, p.comp_enabled);
+        set_p(setter, &params.comp_amount, p.comp_amount);
+        set_p(setter, &params.comp_mix, p.comp_mix);
         set_p(setter, &params.boost, p.boost);
         set_p(setter, &params.boost_mode, p.boost_mode_param());
         set_p(setter, &params.tight_hz, p.tight_hz);

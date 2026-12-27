@@ -10,6 +10,7 @@ use crate::dsp::amp::{AmpChannel, AmpControl, MetalAmp};
 use crate::dsp::cab::{
     BuiltinCab, CabConvolver, IrSwapPacket, mix_dual_cab_stereo, synthesize_builtin_ir,
 };
+use crate::dsp::compressor::PreAmpCompressor;
 use crate::dsp::drop_tune::DropTuner;
 use crate::dsp::fx_chain::{StereoFxChain, StereoFxParams};
 use crate::dsp::gate::NoiseGate;
@@ -31,6 +32,7 @@ pub struct RackDspProcessor {
     gate: NoiseGate,
     drop_tuner: DropTuner,
     wah: InductorWah,
+    comp: PreAmpCompressor,
     amp: MetalAmp,
     mark_eq: MarkGraphicEq,
     cab: CabConvolver,
@@ -112,6 +114,7 @@ impl RackDspProcessor {
             gate: NoiseGate::new(sr),
             drop_tuner: DropTuner::new(sr),
             wah: InductorWah::new(sr),
+            comp: PreAmpCompressor::new(sr),
             amp: MetalAmp::new(sr as f64),
             mark_eq: MarkGraphicEq::new(sr as f64),
             cab,
@@ -179,6 +182,7 @@ impl RackDspProcessor {
         self.gate.reset();
         self.drop_tuner.reset();
         self.wah.reset();
+        self.comp.reset();
         self.amp.reset();
         self.mark_eq.reset();
         self.cab.reset();
@@ -273,6 +277,7 @@ impl RackDspProcessor {
         let mut foh_pk = 0.0_f32;
         let mut iem_pk = 0.0_f32;
         let mut last_gate = 1.0_f32;
+        let mut max_comp_gr = 0.0_f32;
         let mut max_chug = 0.0_f32;
         let mut max_duck = 0.0_f32;
         let mut max_lim_gr = 0.0_f32;
@@ -373,7 +378,12 @@ impl RackDspProcessor {
             );
             any_wah |= w_act;
 
-            let amped = self.amp.process(wahed, &ctrl);
+            let (comped, c_gr) = self
+                .comp
+                .process(wahed, p.comp_enabled, p.comp_amount, p.comp_mix);
+            max_comp_gr = max_comp_gr.max(c_gr);
+
+            let amped = self.amp.process(comped, &ctrl);
             let pre_cab = self.mark_eq.process(amped, p.mark_eq_enabled, geq);
             self.block_buf[i] = pre_cab;
             self.pre_cab_buf[i] = pre_cab;
@@ -625,6 +635,7 @@ impl RackDspProcessor {
             Ordering::Relaxed,
         );
         t.gate_gain.store(last_gate, Ordering::Relaxed);
+        t.comp_gr_db.store(max_comp_gr, Ordering::Relaxed);
         t.chug_gr_db.store(max_chug, Ordering::Relaxed);
         t.delay_duck_db.store(max_duck, Ordering::Relaxed);
         t.wah_active.store(any_wah, Ordering::Relaxed);

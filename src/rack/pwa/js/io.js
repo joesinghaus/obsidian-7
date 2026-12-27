@@ -15,6 +15,7 @@ const MIDI_ACTION_LABELS = {
   harmonizer: 'Harmonizer',
   phaser: 'Phaser',
   tremolo: 'Tremolo',
+  compressor: 'Compressor',
   prev_song: 'Prev Song',
   next_song: 'Next Song',
   tap_tempo: 'Tap Tempo',

@@ -389,7 +389,7 @@ impl ObsidianEguiApp {
         }
 
         // Sync FCB1010 top-row Stompbox CCs (CC 20-26, 28=Harm, 29=Phaser, 30=Trem) into DAW params
-        let fx_params: [&BoolParam; 10] = [
+        let fx_params: [&BoolParam; 11] = [
             &self.params.boost,
             &self.params.mark_eq_enabled,
             &self.params.doubler_enabled,
@@ -400,6 +400,7 @@ impl ObsidianEguiApp {
             &self.params.harm_enabled,
             &self.params.phaser_enabled,
             &self.params.trem_enabled,
+            &self.params.comp_enabled,
         ];
         for (i, p) in fx_params.iter().enumerate() {
             let v = self.telemetry.pending_midi_fx[i].swap(-1, Ordering::Relaxed);
@@ -674,25 +675,110 @@ impl ObsidianEguiApp {
                             }
                         });
 
-                        ui.add_space(16.0);
+                        ui.add_space(2.0);
 
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            ui.add_space(18.0);
+                            ui.add_space(28.0);
                             ui.vertical(|ui| {
-                                ui.add_space(22.0);
+                                ui.add_space(2.0);
                                 draw_knob(
                                     ui,
                                     &self.params.tight_hz,
                                     &setter,
                                     "TIGHT",
-                                    54.0,
+                                    40.0,
                                     accent,
                                 );
                             });
-                            ui.add_space(24.0);
-                            draw_knob(ui, &self.params.gain, &setter, "GAIN", 76.0, accent);
+                            ui.add_space(36.0);
+                            draw_knob(ui, &self.params.gain, &setter, "GAIN", 44.0, accent);
                         });
+
+                        ui.add_space(1.0);
+
+                        // Framed Pre-Amp Parallel Compressor module (flush with Dual-Amp in Panel C)
+                        let comp_col = Color32::from_rgb(56, 201, 224);
+                        egui::Frame::NONE
+                            .fill(Color32::from_rgb(13, 14, 18))
+                            .stroke(Stroke::new(1.0, Color32::from_rgb(44, 46, 56)))
+                            .corner_radius(CornerRadius::same(3))
+                            .inner_margin(egui::Margin::symmetric(8, 2))
+                            .show(ui, |ui| {
+                                ui.set_min_width(184.0);
+                                ui.set_max_width(184.0);
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    ui.vertical(|ui| {
+                                        ui.add_space(3.0);
+                                        let comp_on = self.params.comp_enabled.value();
+                                        if sized_pill(
+                                            ui,
+                                            if comp_on { "COMP ON" } else { "COMP" },
+                                            68.0,
+                                            comp_on,
+                                            comp_col,
+                                        ) {
+                                            self.set_param(
+                                                &setter,
+                                                &self.params.comp_enabled,
+                                                !comp_on,
+                                            );
+                                        }
+                                        ui.add_space(4.0);
+                                        let cgr =
+                                            self.telemetry.comp_gr_db.load(Ordering::Relaxed);
+                                        ui.label(
+                                            egui::RichText::new(format!("GR -{cgr:.1} dB"))
+                                                .font(FontId::monospace(8.5))
+                                                .color(if comp_on && cgr > 0.2 {
+                                                    comp_col
+                                                } else {
+                                                    Color32::from_rgb(118, 124, 138)
+                                                }),
+                                        );
+                                        let (gr_rect, _) = ui.allocate_exact_size(
+                                            vec2(68.0, 5.0),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().rect_filled(
+                                            gr_rect,
+                                            CornerRadius::same(2),
+                                            Color32::from_rgb(20, 22, 28),
+                                        );
+                                        let frac = (cgr / 16.0).clamp(0.0, 1.0);
+                                        if frac > 0.01 {
+                                            let fill_r = egui::Rect::from_min_size(
+                                                gr_rect.min,
+                                                vec2(gr_rect.width() * frac, gr_rect.height()),
+                                            );
+                                            ui.painter().rect_filled(
+                                                fill_r,
+                                                CornerRadius::same(2),
+                                                comp_col,
+                                            );
+                                        }
+                                    });
+                                    ui.add_space(16.0);
+                                    draw_knob(
+                                        ui,
+                                        &self.params.comp_amount,
+                                        &setter,
+                                        "COMP",
+                                        31.0,
+                                        comp_col,
+                                    );
+                                    ui.add_space(16.0);
+                                    draw_knob(
+                                        ui,
+                                        &self.params.comp_mix,
+                                        &setter,
+                                        "BLEND",
+                                        31.0,
+                                        comp_col,
+                                    );
+                                });
+                            });
                     });
 
                     // --- PANEL C: TONE STACK, POWER AMP & PARALLEL DUAL AMP (422 x 200, inner 398 x 165) ---

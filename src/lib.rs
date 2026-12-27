@@ -28,6 +28,7 @@ use crate::dsp::cab::{
     BuiltinCab, CabConvolver, IrSwapPacket, align_ir_to_reference, load_wav_ir,
     mix_dual_cab_stereo, synthesize_builtin_ir,
 };
+use crate::dsp::compressor::PreAmpCompressor;
 use crate::dsp::delay::DelaySubdivision;
 use crate::dsp::drop_tune::DropTuner;
 use crate::dsp::fx_chain::{StereoFxChain, StereoFxParams};
@@ -62,6 +63,7 @@ pub struct Obsidian7 {
     gates: [NoiseGate; 2],
     drop_tuners: [DropTuner; 2],
     wahs: [InductorWah; 2],
+    comps: [PreAmpCompressor; 2],
     amps: [MetalAmp; 2],
     mark_eqs: [MarkGraphicEq; 2],
     cabs: [CabConvolver; 2],
@@ -88,8 +90,8 @@ pub struct Obsidian7 {
     switch_fade_len: u32,
     prev_pre_fx: [f32; 2],
     switch_hold_pre_fx: [f32; 2],
-    midi_fx_override: [Option<bool>; 10],
-    last_param_fx: [bool; 10],
+    midi_fx_override: [Option<bool>; 11],
+    last_param_fx: [bool; 11],
 
     // Pre-allocated audio-thread work buffers
     block_buf: [Vec<f32>; 2],
@@ -120,6 +122,7 @@ impl Default for Obsidian7 {
             gates: [NoiseGate::new(sr), NoiseGate::new(sr)],
             drop_tuners: [DropTuner::new(sr), DropTuner::new(sr)],
             wahs: [InductorWah::new(sr), InductorWah::new(sr)],
+            comps: [PreAmpCompressor::new(sr), PreAmpCompressor::new(sr)],
             amps: [MetalAmp::new(sr as f64), MetalAmp::new(sr as f64)],
             mark_eqs: [MarkGraphicEq::new(sr as f64), MarkGraphicEq::new(sr as f64)],
             cabs: [CabConvolver::new(), CabConvolver::new()],
@@ -140,8 +143,10 @@ impl Default for Obsidian7 {
             switch_fade_len: (sr * 0.006).round().max(1.0) as u32,
             prev_pre_fx: [0.0; 2],
             switch_hold_pre_fx: [0.0; 2],
-            midi_fx_override: [None; 10],
-            last_param_fx: [true, false, false, false, false, false, true, false, false, false],
+            midi_fx_override: [None; 11],
+            last_param_fx: [
+                true, false, false, false, false, false, true, false, false, false, false,
+            ],
             block_buf: [Vec::new(), Vec::new()],
             block_buf_b: [Vec::new(), Vec::new()],
             sample_rate: sr,
@@ -298,6 +303,7 @@ impl Plugin for Obsidian7 {
             self.gates[ch].set_sample_rate(self.sample_rate);
             self.drop_tuners[ch].set_sample_rate(self.sample_rate);
             self.wahs[ch].set_sample_rate(self.sample_rate);
+            self.comps[ch].set_sample_rate(self.sample_rate);
             self.amps[ch].set_sample_rate(self.sample_rate as f64);
             self.mark_eqs[ch].set_sample_rate(self.sample_rate as f64);
             self.cabs[ch].prepare(max_len, &initial_ir);
@@ -317,6 +323,7 @@ impl Plugin for Obsidian7 {
             self.gates[ch].reset();
             self.drop_tuners[ch].reset();
             self.wahs[ch].reset();
+            self.comps[ch].reset();
             self.amps[ch].reset();
             self.mark_eqs[ch].reset();
             self.cabs[ch].reset();
@@ -439,6 +446,7 @@ impl Plugin for Obsidian7 {
             self.params.harm_enabled.value(),
             self.params.phaser_enabled.value(),
             self.params.trem_enabled.value(),
+            self.params.comp_enabled.value(),
         ];
         for (idx, &val) in param_fx.iter().enumerate() {
             if val != self.last_param_fx[idx] {
@@ -456,6 +464,7 @@ impl Plugin for Obsidian7 {
         let harm_on = self.midi_fx_override[7].unwrap_or(param_fx[7]);
         let phaser_on = self.midi_fx_override[8].unwrap_or(param_fx[8]);
         let trem_on = self.midi_fx_override[9].unwrap_or(param_fx[9]);
+        let comp_on = self.midi_fx_override[10].unwrap_or(param_fx[10]);
 
         let harm_key = self.params.harm_key.value();
         let harm_scale: HarmScale = self.params.harm_scale.value().into();
@@ -480,6 +489,7 @@ impl Plugin for Obsidian7 {
         let mut in_peak = 0.0_f32;
         let mut out_peak = 0.0_f32;
         let mut last_gate_gain = 1.0_f32;
+        let mut max_comp_gr = 0.0_f32;
         let mut max_chug_gr = 0.0_f32;
         let mut max_delay_duck = 0.0_f32;
         let mut any_wah_active = false;
@@ -502,6 +512,8 @@ impl Plugin for Obsidian7 {
                 }
                 let wah_pos = self.midi_wah_pos.unwrap_or(param_wah_pos);
                 let wah_q = self.params.wah_q.smoothed.next();
+                let comp_amount = self.params.comp_amount.smoothed.next();
+                let comp_mix = self.params.comp_mix.smoothed.next();
 
                 let tight_hz = self.params.tight_hz.smoothed.next();
                 let gain = self.params.gain.smoothed.next();
@@ -561,7 +573,13 @@ impl Plugin for Obsidian7 {
                         any_wah_active |= w_act;
                     }
 
-                    let amped = self.amps[ch].process(wahed, &ctrl);
+                    let (comped, c_gr) =
+                        self.comps[ch].process(wahed, comp_on, comp_amount, comp_mix);
+                    if ch == 0 {
+                        max_comp_gr = max_comp_gr.max(c_gr);
+                    }
+
+                    let amped = self.amps[ch].process(comped, &ctrl);
                     self.block_buf[ch][i] = self.mark_eqs[ch].process(amped, mark_eq_on, geq_gains);
                 }
             }
@@ -756,6 +774,9 @@ impl Plugin for Obsidian7 {
         self.telemetry
             .gate_gain
             .store(last_gate_gain, Ordering::Relaxed);
+        self.telemetry
+            .comp_gr_db
+            .store(max_comp_gr, Ordering::Relaxed);
         self.telemetry
             .chug_gr_db
             .store(max_chug_gr, Ordering::Relaxed);

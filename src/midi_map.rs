@@ -18,7 +18,7 @@ pub enum MidiCcAction {
     // Continuous expression pedals
     Wah,
     VolumeSwell,
-    // Stompbox toggles (plugin FX override slots 0..10)
+    // Stompbox toggles (plugin FX override slots 0..11)
     Boost,
     MarkEq,
     Doubler,
@@ -29,6 +29,7 @@ pub enum MidiCcAction {
     Harmonizer,
     Phaser,
     Tremolo,
+    Compressor,
     // Stage / rack triggers & utilities
     PrevSong,
     NextSong,
@@ -37,7 +38,7 @@ pub enum MidiCcAction {
 }
 
 impl MidiCcAction {
-    /// Plugin `pending_midi_fx` / `midi_fx_override` slot index (`0..10`) for stompbox toggles.
+    /// Plugin `pending_midi_fx` / `midi_fx_override` slot index (`0..11`) for stompbox toggles.
     #[inline(always)]
     pub const fn fx_slot_index(self) -> Option<usize> {
         match self {
@@ -51,6 +52,7 @@ impl MidiCcAction {
             Self::Harmonizer => Some(7),
             Self::Phaser => Some(8),
             Self::Tremolo => Some(9),
+            Self::Compressor => Some(10),
             Self::Wah
             | Self::VolumeSwell
             | Self::PrevSong
