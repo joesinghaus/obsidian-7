@@ -775,6 +775,7 @@
           <div class="pill-row">
             <button class="pill fx-on" id="btn-capture" onclick="run4TapCapture()">CAPTURE 10s</button>
             <button class="pill" id="btn-reamp" onclick="toggleReampDi()">LOOP MY DI</button>
+            <button class="pill" id="btn-tlog" onclick="toggleTelemetryLog()" title="Buffered JSONL session telemetry log (off by default)">LOG: OFF</button>
           </div>
         </div>
         <div class="cap-controls">
@@ -804,6 +805,7 @@
           <span>Pre-Cab: <strong id="diag-pre-cab" style="color:var(--text);">-- dB</strong></span>
           <span>Post-Cab: <strong id="diag-post-cab" style="color:var(--text);">-- dB</strong></span>
         </div>
+        <div id="diag-tlog-path" style="display:none;font-family:ui-monospace,monospace;font-size:10.5px;color:var(--ok);margin-bottom:6px;word-break:break-all;"></div>
         <div id="tone-lab-report" style="display:none;background:#07070a;border:1px solid #282a35;border-radius:3px;padding:10px;font-family:ui-monospace,monospace;font-size:11px;line-height:1.55;color:#cfd3df;">
           <div id="tl-stages"></div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px;flex-wrap:wrap;">

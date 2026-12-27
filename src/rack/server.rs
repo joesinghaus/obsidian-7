@@ -71,7 +71,7 @@ const MANIFEST_JSON: &str = r##"{
 }"##;
 
 const SERVICE_WORKER_JS: &str = r#"
-const CACHE = 'obsidian7-pwa-v9';
+const CACHE = 'obsidian7-pwa-v10';
 const ASSETS = [
   '/',
   '/styles.css',
@@ -219,6 +219,7 @@ pub fn build_router(shared: Arc<RackShared>) -> Router {
         .route("/api/radio/silence", post(api_radio_silence))
         .route("/api/radio/enable", post(api_radio_enable))
         .route("/api/capture", post(api_capture_audio))
+        .route("/api/telemetry_log", get(api_get_telemetry_log).post(api_toggle_telemetry_log))
         .route("/ws", get(ws_upgrade))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024)) // Up to 8 MB .wav IR upload
         .with_state(shared)
@@ -799,6 +800,7 @@ async fn api_diagnostics(State(shared): State<Arc<RackShared>>) -> impl IntoResp
             "demo_loop": params.demo_loop,
         },
         "params": params,
+        "telemetry_log": shared.telemetry_log.status(),
         "last_capture": last_capture,
         "endpoints": {
             "diagnostics": "GET /api/diagnostics",
@@ -806,6 +808,7 @@ async fn api_diagnostics(State(shared): State<Arc<RackShared>>) -> impl IntoResp
             "capture_4tap": "POST /api/capture?secs=10 (2..30s aligned raw_di/pre_cab/post_cab/final_out WAVs + 8-band spectra)",
             "offline_render": "POST /api/render ({source, label, patch, channel_with_defaults, factory_preset} -> instant offline re-amp + spectral diff)",
             "reamp_toggle": "POST /api/reamp ({enabled?: bool} -> loop last captured DI live through amp)",
+            "telemetry_log": "GET/POST /api/telemetry_log ({enabled?: bool} -> buffered JSONL session telemetry log)",
             "midi_map": "GET/POST /api/midi_map, GET /api/midi_map/export, POST /api/midi_map/import, POST /api/midi_map/reset",
         }
     }))
@@ -825,6 +828,65 @@ async fn api_patch_params(
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "ok": false, "error": err })),
+        ),
+    }
+}
+
+/// Query opt-in buffered telemetry log status (`GET /api/telemetry_log`).
+async fn api_get_telemetry_log(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
+    let status = shared.telemetry_log.status();
+    Json(serde_json::json!({
+        "ok": true,
+        "status": status,
+    }))
+}
+
+/// Toggle or set opt-in buffered telemetry logging live (`POST /api/telemetry_log`).
+async fn api_toggle_telemetry_log(
+    State(shared): State<Arc<RackShared>>,
+    body: Option<Json<ReampToggleReq>>,
+) -> impl IntoResponse {
+    let desired = body
+        .and_then(|Json(r)| r.enabled)
+        .unwrap_or_else(|| !shared.telemetry_log.is_enabled());
+    let snap = shared.telemetry_snapshot();
+    let params = shared.params.read().map(|p| p.clone()).unwrap_or_default();
+    let meta = serde_json::json!({
+        "source": "api",
+        "audio_device": snap.audio_device,
+        "midi_device": snap.midi_device,
+        "sample_rate": snap.sample_rate,
+        "output_channels": snap.output_channels,
+        "channel": params.channel,
+        "preset": params.tone.name.unwrap_or_default(),
+    });
+    match shared.telemetry_log.set_enabled(desired, Some(meta)) {
+        Ok(status) => {
+            shared.broadcast_notice(
+                if status.enabled { "ok" } else { "info" },
+                if status.enabled {
+                    format!("Telemetry log ON -> {}", status.log_dir)
+                } else {
+                    format!(
+                        "Telemetry log OFF ({} windows logged)",
+                        status.windows_logged
+                    )
+                },
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "status": status,
+                })),
+            )
+        }
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": err,
+            })),
         ),
     }
 }
@@ -1271,6 +1333,10 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
         }
         ClientCommand::SelectChannel { channel } => {
             shared.switch_channel(&channel);
+            shared.telemetry_log.emit_event(
+                "channel_change",
+                serde_json::json!({ "channel": channel }),
+            );
         }
         ClientCommand::SelectCab { cab } => {
             let builtin = match cab.as_str() {
@@ -1319,11 +1385,23 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             Err(e) => shared.broadcast_notice("err", e),
         },
         ClientCommand::LoadPreset { name } => match shared.load_user_preset(&name) {
-            Ok(()) => shared.broadcast_notice("ok", format!("Loaded '{name}'")),
+            Ok(()) => {
+                shared.telemetry_log.emit_event(
+                    "preset_load",
+                    serde_json::json!({ "kind": "user", "name": name }),
+                );
+                shared.broadcast_notice("ok", format!("Loaded '{name}'"));
+            }
             Err(e) => shared.broadcast_notice("err", e),
         },
         ClientCommand::LoadFactoryPreset { id } => match shared.load_factory_preset(&id) {
-            Ok(label) => shared.broadcast_notice("ok", format!("Factory: {label}")),
+            Ok(label) => {
+                shared.telemetry_log.emit_event(
+                    "preset_load",
+                    serde_json::json!({ "kind": "factory", "id": id, "name": label }),
+                );
+                shared.broadcast_notice("ok", format!("Factory: {label}"));
+            }
             Err(e) => shared.broadcast_notice("err", e),
         },
         ClientCommand::ResetDefault => {

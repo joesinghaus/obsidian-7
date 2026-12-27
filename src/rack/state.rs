@@ -13,6 +13,7 @@ use crate::rack::setlist::{
     MAX_SCENES_PER_SONG, SceneSlot, SetlistState, SongEntry, TapTempoTracker, load_setlist_disk,
     save_setlist_disk,
 };
+use crate::rack::telemetry_log::{TelemetryLogController, TelemetryWindow};
 use atomic_float::AtomicF32;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -207,6 +208,7 @@ pub struct TelemetrySnapshot {
     pub pre_cab_peak: f32,
     pub post_cab_peak: f32,
     pub has_captured_di: bool,
+    pub telemetry_log_enabled: bool,
 }
 
 /// Broadcast messages pushed to all connected Android PWA clients over WebSocket.
@@ -252,6 +254,8 @@ pub struct RackShared {
     // Last captured raw DI buffer for hands-free live re-amp looping (`Arc` swap, non-blocking read)
     pub captured_di: RwLock<Arc<Vec<f32>>>,
     pub last_capture_report: RwLock<Option<serde_json::Value>>,
+    pub telemetry_log: TelemetryLogController,
+    pub telemetry_log_rx: Mutex<Option<rtrb::Consumer<TelemetryWindow>>>,
     pub ws_tx: broadcast::Sender<String>,
 }
 
@@ -286,6 +290,22 @@ impl RackShared {
         rtrb::Consumer<IrSwapPacket>,
         rtrb::Producer<IrSwapPacket>,
     ) {
+        let log_dir_env = std::env::var("OBSIDIAN_LOG_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        Self::new_with_options(config_dir, midi_map_override, log_dir_env)
+    }
+
+    pub fn new_with_options(
+        config_dir: PathBuf,
+        midi_map_override: Option<PathBuf>,
+        log_dir_override: Option<PathBuf>,
+    ) -> (
+        Arc<Self>,
+        rtrb::Consumer<IrSwapPacket>,
+        rtrb::Producer<IrSwapPacket>,
+    ) {
         let (ir_tx, ir_rx) = rtrb::RingBuffer::new(16);
         let (ir_recycle_tx, ir_recycle_rx) = rtrb::RingBuffer::new(16);
         let (ws_tx, _) = broadcast::channel(64);
@@ -294,6 +314,7 @@ impl RackShared {
         let setlist_path = config_dir.join("setlist.json");
         let last_state_path = config_dir.join("last_state.json");
         let midi_map_path = midi_map_override.unwrap_or_else(|| config_dir.join("midi_map.json"));
+        let log_dir = log_dir_override.unwrap_or_else(|| config_dir.join("logs"));
         let presets = load_presets_disk(&presets_path);
         let setlist = load_setlist_disk(&setlist_path);
         let midi_map = MidiMap::load_or_default(&midi_map_path);
@@ -330,6 +351,8 @@ impl RackShared {
             capture_buf: Mutex::new(Vec::new()),
             captured_di: RwLock::new(Arc::new(Vec::new())),
             last_capture_report: RwLock::new(None),
+            telemetry_log: TelemetryLogController::new(log_dir),
+            telemetry_log_rx: Mutex::new(None),
             ws_tx,
         });
         (shared, ir_rx, ir_recycle_tx)
@@ -645,6 +668,7 @@ impl RackShared {
                 .read()
                 .map(|b| !b.is_empty())
                 .unwrap_or(false),
+            telemetry_log_enabled: self.telemetry_log.is_enabled(),
         }
     }
 

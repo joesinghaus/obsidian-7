@@ -379,6 +379,14 @@ export function renderTelemetry(t) {
   if (btnReamp) {
     btnReamp.style.opacity = t.has_captured_di ? '1' : '0.45';
   }
+  const btnTlog = document.getElementById('btn-tlog');
+  if (btnTlog) {
+    const on = !!t.telemetry_log_enabled;
+    btnTlog.classList.toggle('ok-on', on);
+    btnTlog.textContent = on ? 'LOG: ON' : 'LOG: OFF';
+    const pathEl = document.getElementById('diag-tlog-path');
+    if (pathEl && !on) pathEl.style.display = 'none';
+  }
 
   // Pi 5 / Linux stage health badges (temp, undervolt/throttle, xruns, Read-Only SD)
   const roBadge = document.getElementById('badge-ro');

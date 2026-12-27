@@ -31,7 +31,7 @@ required-features = ["rack"]
 [features]
 default = ["plugin"]
 plugin = ["dep:nice-plug", "dep:nice-plug-egui", "dep:egui", "dep:rfd"]
-rack = ["dep:axum", "dep:tokio", "dep:cpal", "dep:midir", "dep:libc"]
+rack = ["dep:axum", "dep:tokio", "dep:cpal", "dep:midir", "dep:libc", "dep:tracing", "dep:tracing-subscriber", "dep:tracing-appender"]
 
 [dependencies]
 # Desktop DAW plugin (VST3 / CLAP + egui) — enabled by default, omitted for headless Pi 5 rack builds
@@ -54,6 +54,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 cpal = { version = "0.15", optional = true }
 midir = { version = "0.10", optional = true }
 libc = { version = "0.2", optional = true }
+tracing = { version = "0.1", optional = true }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"], optional = true }
+tracing-appender = { version = "0.2", optional = true }
 
 [profile.release]
 lto = "thin"

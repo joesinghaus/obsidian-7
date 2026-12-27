@@ -403,6 +403,39 @@ export async function toggleReampDi() {
   }
 }
 
+export async function toggleTelemetryLog() {
+  try {
+    const res = await fetch('/api/telemetry_log', { method: 'POST' });
+    const data = await res.json();
+    if (data.ok && data.status) {
+      const btn = document.getElementById('btn-tlog');
+      const pathEl = document.getElementById('diag-tlog-path');
+      if (btn) {
+        btn.classList.toggle('ok-on', !!data.status.enabled);
+        btn.textContent = data.status.enabled ? 'LOG: ON' : 'LOG: OFF';
+      }
+      if (pathEl) {
+        if (data.status.enabled) {
+          pathEl.style.display = 'block';
+          pathEl.textContent = `Logging JSONL -> ${data.status.file_pattern}`;
+        } else {
+          pathEl.style.display = 'none';
+          pathEl.textContent = '';
+        }
+      }
+      showToast(
+        data.status.enabled
+          ? `Telemetry log ON (${data.status.log_dir})`
+          : `Telemetry log OFF (${data.status.windows_logged} windows)`
+      );
+    } else {
+      showToast(data.error || 'Telemetry log toggle failed');
+    }
+  } catch (e) {
+    showToast('Telemetry log toggle failed');
+  }
+}
+
 let lastToneLabReport = null;
 let toneLabTap = 'final_out';
 const TL_TAP_LABELS = {

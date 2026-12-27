@@ -19,6 +19,9 @@ use crate::dsp::sneap_eq::PostCabPolish;
 use crate::dsp::tuner::ChromaticTuner;
 use crate::dsp::wah::InductorWah;
 use crate::rack::state::{RackParams, RackShared};
+use crate::rack::telemetry_log::{
+    TELEMETRY_RING_CAPACITY, TelemetryWindow, TelemetryWindowAccum, spawn_telemetry_log_drain,
+};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::f32::consts::PI;
 use std::path::Path;
@@ -71,6 +74,9 @@ pub struct RackDspProcessor {
     // True gain-envelope peak limiters for FOH & IEM (zero post-cab harmonic fizz!)
     foh_lim_env: f32,
     iem_lim_env: f32,
+    // Opt-in RT-safe 100 ms telemetry window accumulator + wait-free ring producer
+    tlog_accum: TelemetryWindowAccum,
+    tlog_tx: Option<rtrb::Producer<TelemetryWindow>>,
 }
 
 #[derive(Debug, Clone)]
@@ -148,6 +154,19 @@ impl RackDspProcessor {
             tuner_mute_smooth: 1.0,
             foh_lim_env: 0.0,
             iem_lim_env: 0.0,
+            tlog_accum: TelemetryWindowAccum::new(sr),
+            tlog_tx: None,
+        }
+    }
+
+    /// Attach a fresh wait-free telemetry log ring buffer between this audio-thread processor
+    /// and the background `obsidian-tlog` consumer (runs only during stream setup/reconnect).
+    pub fn attach_telemetry_log(&mut self, shared: &RackShared) {
+        let (tx, rx) = rtrb::RingBuffer::new(TELEMETRY_RING_CAPACITY);
+        self.tlog_tx = Some(tx);
+        self.tlog_accum.reset();
+        if let Ok(mut slot) = shared.telemetry_log_rx.lock() {
+            *slot = Some(rx);
         }
     }
 
@@ -658,19 +677,58 @@ impl RackDspProcessor {
         }
         t.cpu_pct
             .store(t.cpu_pct.load(Ordering::Relaxed) * 0.985 + cpu * 0.015, Ordering::Relaxed);
+
+        // Opt-in RT-safe buffered telemetry logging: single Relaxed atomic branch when off (0% cost).
+        if shared.telemetry_log.is_enabled() {
+            let xruns = t.xrun_count.load(Ordering::Relaxed);
+            let nans = t.nan_recoveries.load(Ordering::Relaxed);
+            if let Some(win) = self.tlog_accum.record_block(
+                &self.raw_in_buf,
+                &self.pre_cab_buf,
+                &self.post_cab_buf,
+                out,
+                out_channels,
+                frames,
+                cpu,
+                max_comp_gr,
+                max_chug,
+                max_lim_gr,
+                xruns,
+                nans,
+                ch,
+                p.boost,
+                p.comp_enabled,
+                p.input_db,
+                p.gain,
+                p.output_db,
+            ) && let Some(ref mut tx) = self.tlog_tx
+                && tx.push(win).is_err()
+            {
+                shared
+                    .telemetry_log
+                    .dropped_windows
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+        } else if self.tlog_accum.has_pending() {
+            self.tlog_accum.reset();
+        }
     }
 }
 
-/// Active audio + MIDI runtime supervisor (keeps watchdog alive for duration of server).
+/// Active audio + MIDI runtime supervisor (keeps watchdog & telemetry drain alive for server).
 pub struct RackHardwareHandles {
     stop: Arc<AtomicBool>,
     watchdog: Option<std::thread::JoinHandle<()>>,
+    tlog_drain: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for RackHardwareHandles {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(handle) = self.watchdog.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.tlog_drain.take() {
             let _ = handle.join();
         }
     }
@@ -900,6 +958,7 @@ pub fn start_hardware(
 ) -> RackHardwareHandles {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_bg = stop.clone();
+    let tlog_drain = spawn_telemetry_log_drain(shared.clone(), stop.clone());
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
 
     let watchdog = std::thread::spawn(move || {
@@ -934,6 +993,7 @@ pub fn start_hardware(
                         *n = "No MIDI controller (watching...)".to_string();
                     }
                     eprintln!("MIDI disconnected: {lost} — watching for reconnect");
+                    shared.telemetry_log.emit_event("midi_disconnected", serde_json::json!({"device": lost}));
                     shared.broadcast_notice("warn", format!("MIDI disconnected: {lost}"));
                 }
                 if midi.is_none()
@@ -943,6 +1003,7 @@ pub fn start_hardware(
                     midi = Some((name.clone(), conn));
                     if !first_pass {
                         eprintln!("MIDI reconnected: {name}");
+                        shared.telemetry_log.emit_event("midi_connected", serde_json::json!({"device": name}));
                         shared.broadcast_notice("ok", format!("MIDI connected: {name}"));
                     }
                 }
@@ -1000,6 +1061,7 @@ pub fn start_hardware(
                 if let Some(reason) = drop_audio_reason {
                     eprintln!("Audio watchdog: {reason} — reconnecting...");
                     shared.telemetry.xrun_count.fetch_add(1, Ordering::Relaxed);
+                    shared.telemetry_log.emit_event("audio_reconnect", serde_json::json!({"reason": reason}));
                     audio = None; // Drops old streams cleanly before re-opening
                     if let Ok(mut name) = shared.audio_device_name.write() {
                         *name = "Audio Reconnecting...".to_string();
@@ -1022,6 +1084,7 @@ pub fn start_hardware(
                             audio = Some(sess);
                             if !first_pass {
                                 eprintln!("Audio connected: {dev_label}");
+                                shared.telemetry_log.emit_event("audio_connected", serde_json::json!({"device": dev_label}));
                                 shared.broadcast_notice("ok", format!("Audio connected: {dev_label}"));
                             }
                         }
@@ -1068,6 +1131,7 @@ pub fn start_hardware(
     RackHardwareHandles {
         stop,
         watchdog: Some(watchdog),
+        tlog_drain,
     }
 }
 
@@ -1226,6 +1290,7 @@ fn open_audio_session(
     let init_ir_b = shared.build_initial_ir_b(sr as f64);
     let mut dsp = RackDspProcessor::new(sr, &init_ir);
     dsp.set_ir_b_realtime(&init_ir_b);
+    dsp.attach_telemetry_log(&shared);
     let shared_out = shared.clone();
     let mut mono_in = vec![0.0_f32; 2048];
     let broken_out = broken.clone();
@@ -1323,6 +1388,7 @@ fn spawn_headless_dsp_thread(
         let init_ir_b = shared.build_initial_ir_b(sr as f64);
         let mut dsp = RackDspProcessor::new(sr, &init_ir);
         dsp.set_ir_b_realtime(&init_ir_b);
+        dsp.attach_telemetry_log(&shared);
         let silence = vec![0.0_f32; block];
         let mut out = vec![0.0_f32; block * 4];
         let period = Duration::from_micros(((block as f64 / sr as f64) * 1e6) as u64);

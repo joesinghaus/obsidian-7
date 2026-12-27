@@ -7,6 +7,7 @@
 //!   obsidian-rack --port 8080 --buffer-size 128 --sample-rate 48000
 //!   obsidian-rack --port 8080 --audio-device "M4" --buffer-size 64 --audio-core 3
 //!   obsidian-rack --port 8080 --midi-map ./my_fcb1010.json
+//!   obsidian-rack --port 8080 --telemetry-log      # buffered JSONL session telemetry log
 //!   obsidian-rack --port 8080 --bind 0.0.0.0       # expose to Android over LAN Wi-Fi
 //!   obsidian-rack --port 8080 --no-input          # output-only (Mac/PWA testing)
 
@@ -31,6 +32,13 @@ async fn main() {
     };
     let mut audio_opts = AudioOptions::default();
     let mut midi_map_path: Option<PathBuf> = None;
+    let mut log_dir_path: Option<PathBuf> = std::env::var("OBSIDIAN_LOG_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from);
+    let mut telemetry_log_on = std::env::var("OBSIDIAN_TELEMETRY_LOG")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -64,6 +72,14 @@ async fn main() {
                 midi_map_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
+            "--telemetry-log" => {
+                telemetry_log_on = true;
+                i += 1;
+            }
+            "--log-dir" if i + 1 < args.len() => {
+                log_dir_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
             "--headless-audio" => {
                 audio_opts.headless = true;
                 i += 1;
@@ -77,13 +93,37 @@ async fn main() {
     }
 
     let pinned_core = audio_opts.audio_core;
+    let requested_buf = audio_opts.buffer_size;
     pin_process_memory();
-    let (shared, ir_rx, ir_recycle_tx) = if let Some(path) = midi_map_path {
-        RackShared::new_with_midi_map(default_config_dir(), Some(path))
-    } else {
-        RackShared::new()
-    };
+    let midi_override = midi_map_path.or_else(|| {
+        std::env::var("OBSIDIAN_MIDI_MAP")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+    });
+    let (shared, ir_rx, ir_recycle_tx) =
+        RackShared::new_with_options(default_config_dir(), midi_override, log_dir_path);
     let _hw = start_hardware(shared.clone(), ir_rx, ir_recycle_tx, audio_opts);
+
+    if telemetry_log_on {
+        let snap = shared.telemetry_snapshot();
+        let params = shared.params.read().map(|p| p.clone()).unwrap_or_default();
+        if let Err(err) = shared.telemetry_log.set_enabled(
+            true,
+            Some(serde_json::json!({
+                "source": "cli",
+                "audio_device": snap.audio_device,
+                "midi_device": snap.midi_device,
+                "sample_rate": snap.sample_rate,
+                "buffer_size": requested_buf,
+                "output_channels": snap.output_channels,
+                "channel": params.channel,
+                "preset": params.tone.name.unwrap_or_default(),
+            })),
+        ) {
+            eprintln!("Warning: could not enable telemetry log: {err}");
+        }
+    }
 
     let app = build_router(shared.clone());
     let addr: SocketAddr = format!("{bind_ip}:{port}")
@@ -132,6 +172,12 @@ async fn main() {
     println!("  MIDI Map:   {}", shared.midi_map_path.display());
     println!("  Active IR:  {active_ir}");
     println!("  Config Dir: {}", shared.config_dir.display());
+    let tlog_st = shared.telemetry_log.status();
+    if tlog_st.enabled {
+        println!("  Telemetry:  ON  -> {}", tlog_st.file_pattern);
+    } else {
+        println!("  Telemetry:  OFF (pass --telemetry-log or toggle in PWA Tone Lab)");
+    }
     println!("  (Open on Android Chrome -> Menu -> 'Add to Home screen')");
     println!("============================================================");
 
@@ -140,6 +186,7 @@ async fn main() {
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
+            shared.telemetry_log.shutdown();
             shared.save_last_state();
             println!("\nSaved state & shut down Obsidian-7 Rack.");
         })
