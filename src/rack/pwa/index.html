@@ -1806,10 +1806,14 @@
       <div class="card">
         <div class="card-hd">
           <div class="card-title"><span class="card-pip" style="background:#ef4444"></span>Show Mode &amp; RF Coexistence</div>
-          <button class="pill mute-on" id="btn-show-mode" onclick="triggerShowMode()">RADIO SILENCE</button>
+          <div class="pill-row">
+            <button class="pill" id="btn-wake-lock" onclick="cycleWakeLockMode()" title="Screen Wake Lock (HUD / Always / Off)">AWAKE: HUD</button>
+            <button class="pill mute-on" id="btn-show-mode" onclick="triggerShowMode()">RADIO SILENCE</button>
+          </div>
         </div>
         <div style="font-size:12px;color:var(--muted);line-height:1.55;">
           <div>Hotspot: <strong style="color:var(--ok);">5 GHz Ch 36 (4 dBm)</strong> • Fallback: <code>obsidian-rack.local</code></div>
+          <div id="wake-lock-status" style="margin-top:3px;"></div>
         </div>
       </div>
 
@@ -2383,7 +2387,116 @@
       const b = document.getElementById('btn-hud-top');
       if (b) b.className = 'pill ' + (on ? 'fx-on' : '');
       if (on) renderHudState();
+      syncWakeLock();
     }
+
+    // ── Screen Wake Lock (keeps stage phone/tablet lit in HUD or Always-On mode) ──
+    const WAKE_MODES = ['hud', 'on', 'off'];
+    let wakeLockMode = (() => {
+      try {
+        const saved = localStorage.getItem('obsidian7_wake_lock');
+        return WAKE_MODES.includes(saved) ? saved : 'hud';
+      } catch (_) {
+        return 'hud';
+      }
+    })();
+    let wakeLockSentinel = null;
+    let wakeLockPending = false;
+    let wakeLockBlockedReason = '';
+
+    function wakeLockDesired() {
+      if (wakeLockMode === 'on') return true;
+      if (wakeLockMode === 'hud') return document.body.classList.contains('hud-mode');
+      return false;
+    }
+
+    function renderWakeLockUi() {
+      const btn = document.getElementById('btn-wake-lock');
+      const st = document.getElementById('wake-lock-status');
+      const labels = { hud: 'AWAKE: HUD', on: 'AWAKE: ON', off: 'AWAKE: OFF' };
+      const active = !!wakeLockSentinel;
+      if (btn) {
+        btn.textContent = labels[wakeLockMode] || 'AWAKE: HUD';
+        btn.className = 'pill ' + (active ? 'ok-on' : (wakeLockMode === 'on' ? 'fx-on' : ''));
+      }
+      if (st) {
+        if (!('wakeLock' in navigator)) {
+          st.innerHTML = 'Screen Wake Lock: <span style="color:var(--muted);">requires HTTPS or localhost</span>';
+        } else if (active) {
+          st.innerHTML = 'Screen Wake Lock: <strong style="color:var(--ok);">ACTIVE</strong>';
+        } else if (wakeLockMode === 'off') {
+          st.textContent = 'Screen Wake Lock: OFF';
+        } else if (wakeLockBlockedReason) {
+          st.innerHTML = `Screen Wake Lock: <span style="color:var(--eq);">${wakeLockBlockedReason}</span>`;
+        } else {
+          st.textContent = wakeLockMode === 'hud'
+            ? 'Screen Wake Lock: Standby (auto-activates in HUD mode)'
+            : 'Screen Wake Lock: Standby';
+        }
+      }
+    }
+
+    async function syncWakeLock() {
+      const want = wakeLockDesired();
+      if (!want || document.visibilityState !== 'visible') {
+        if (wakeLockSentinel) {
+          const s = wakeLockSentinel;
+          wakeLockSentinel = null;
+          try { await s.release(); } catch (_) {}
+        }
+        wakeLockBlockedReason = '';
+        renderWakeLockUi();
+        return;
+      }
+      if (!('wakeLock' in navigator)) {
+        renderWakeLockUi();
+        return;
+      }
+      if (wakeLockSentinel || wakeLockPending) {
+        renderWakeLockUi();
+        return;
+      }
+      wakeLockPending = true;
+      try {
+        const s = await navigator.wakeLock.request('screen');
+        wakeLockPending = false;
+        if (!wakeLockDesired() || document.visibilityState !== 'visible') {
+          try { await s.release(); } catch (_) {}
+          renderWakeLockUi();
+          return;
+        }
+        wakeLockSentinel = s;
+        wakeLockBlockedReason = '';
+        s.addEventListener('release', () => {
+          if (wakeLockSentinel === s) wakeLockSentinel = null;
+          renderWakeLockUi();
+        });
+      } catch (_) {
+        wakeLockPending = false;
+        wakeLockBlockedReason = 'Tap screen once to activate';
+      }
+      renderWakeLockUi();
+    }
+
+    function cycleWakeLockMode() {
+      const idx = WAKE_MODES.indexOf(wakeLockMode);
+      wakeLockMode = WAKE_MODES[(idx + 1) % WAKE_MODES.length];
+      try { localStorage.setItem('obsidian7_wake_lock', wakeLockMode); } catch (_) {}
+      const desc = wakeLockMode === 'hud'
+        ? 'Screen Keep-Awake: Auto in HUD'
+        : wakeLockMode === 'on'
+          ? 'Screen Keep-Awake: Always ON'
+          : 'Screen Keep-Awake: OFF';
+      showToast(desc);
+      syncWakeLock();
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') syncWakeLock();
+    });
+    window.addEventListener('pointerdown', () => {
+      if (wakeLockDesired() && !wakeLockSentinel && !wakeLockPending) syncWakeLock();
+    }, { passive: true });
 
     function setHudLed(id, on, label) {
       const el = document.querySelector(`#hud-chain [data-led="${id}"]`);
@@ -3391,6 +3504,8 @@
     renderCaptureControls();
     if (new URLSearchParams(location.search).get('hud') === '1') {
       toggleHudMode(true);
+    } else {
+      syncWakeLock();
     }
     connectWs();
     // Restore latest Tone Lab capture summary & active MIDI map on initial load
