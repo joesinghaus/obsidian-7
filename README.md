@@ -22,7 +22,7 @@ Voiced for tight, harmonically articulate 7-string metal, progressive crunch, sh
 
 ### Landscape Rack Display & Zero-Scroll HUD (`/?hud=1`)
 
-Bookmark `http://<rack-ip>/?hud=1` on a spare phone mounted in a 3U rack for an isolated, zero-scroll stage faceplate (with automatic full-screen tuner on MIDI `CC 65`), or tap **CONTROLS** for the full landscape 2-column rack editor:
+Bookmark `http://<rack-ip>/?hud=1` on a spare phone mounted in a 3U rack for an isolated, zero-scroll stage faceplate (with automatic full-screen tuner via MIDI), or tap **CONTROLS** for the full landscape 2-column rack editor:
 
 ![Obsidian-7 PWA — Zero-Scroll Rack Faceplate HUD](docs/screenshots/pwa-landscape-rack-hud.png)
 
@@ -59,7 +59,7 @@ flowchart TD
 
     subgraph FX["3. Stereo Post-FX Rack"]
         direction LR
-        swell["Volume Swell (CC 7)"] --> dbl["Stereo Doubler"]
+        swell["Volume Swell"] --> dbl["Stereo Doubler"]
         dbl --> harm["Diatonic Harmonizer"]
         harm --> mod["Phaser • BBD Chorus • Tremolo"]
         mod --> time["Ducking Delay • Shimmer Reverb"]
@@ -136,7 +136,7 @@ cargo run --release --features rack --bin obsidian-rack -- --port 8080
 ```
 
 - **Live 4-Out Split:** Independent FOH (`Outs 1–2`, `Mix Cut`) and IEM (`Outs 3–4`, `Room Thump`) polish/FX buses, safety limiter, auto input-device guard (blocks laptop/Bluetooth mics), and 4-tap live diagnostic capture (`/api/capture`).
-- **Landscape Rack Display HUD (`/?hud=1`):** Tap **HUD** in the top bar (or bookmark `http://<rack-ip>/?hud=1` on a rack-mounted phone) for a zero-scroll stage faceplate with live meters, 12 signal-chain LEDs, mini Mark V EQ curve, 4 scene blades, and automatic full-screen tuner on MIDI `CC 65`.
+- **Landscape Rack Display HUD (`/?hud=1`):** Tap **HUD** in the top bar (or bookmark `http://<rack-ip>/?hud=1` on a rack-mounted phone) for a zero-scroll stage faceplate with live meters, 12 signal-chain LEDs, mini Mark V EQ curve, 4 scene blades, and automatic full-screen tuner via MIDI.
 - **Raspberry Pi 5 Turnkey Deployment:** See [deploy/pi5/README.md](deploy/pi5/README.md) for headless systemd setup, `SCHED_FIFO` real-time audio priority, RF-safe 5 GHz UNII-1 hotspot, wired Ethernet fallback, and power-cut-safe Read-Only Gig Mode.
 
 ## Offline Tone Evaluation (`tone-eval`)
