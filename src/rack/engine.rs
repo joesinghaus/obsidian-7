@@ -1169,6 +1169,10 @@ fn open_audio_session(
     let broken_in = broken.clone();
     let shared_in = shared.clone();
     let audio_core = opts.audio_core;
+    let out_started = Arc::new(AtomicBool::new(false));
+    let out_started_in = out_started.clone();
+    // Build input stream now, but start it AFTER `RackDspProcessor` + `out_stream.play()`
+    // so the ring buffer never overflows during initial IR synthesis / FFT plan startup.
     let in_stream = in_dev.and_then(|in_dev| {
         let in_default = in_dev.default_input_config().ok()?;
         let in_ranges: Vec<_> = in_dev
@@ -1179,7 +1183,7 @@ fn open_audio_session(
             build_low_latency_config(&in_ranges, &in_default, actual_sr, opts.buffer_size);
         let in_ch = in_ch.max(1);
         let mut rt_promoted = false;
-        let stream = in_dev
+        in_dev
             .build_input_stream(
                 &in_cfg,
                 move |data: &[f32], _| {
@@ -1194,7 +1198,7 @@ fn open_audio_session(
                             dropped = true;
                         }
                     }
-                    if dropped {
+                    if dropped && out_started_in.load(Ordering::Acquire) {
                         shared_in.telemetry.xrun_count.fetch_add(1, Ordering::Relaxed);
                     }
                 },
@@ -1204,9 +1208,7 @@ fn open_audio_session(
                 },
                 None,
             )
-            .ok()?;
-        stream.play().ok()?;
-        Some(stream)
+            .ok()
     });
 
     let init_ir = shared.build_initial_ir(sr as f64);
@@ -1217,6 +1219,7 @@ fn open_audio_session(
     let mut mono_in = vec![0.0_f32; 2048];
     let broken_out = broken.clone();
     let cb_out = callbacks.clone();
+    let out_started_out = out_started.clone();
     let mut out_rt_promoted = false;
 
     let out_stream = out_dev
@@ -1226,6 +1229,7 @@ fn open_audio_session(
                 if !out_rt_promoted {
                     out_rt_promoted = true;
                     promote_current_thread_realtime(80, audio_core);
+                    out_started_out.store(true, Ordering::Release);
                 }
                 cb_out.fetch_add(1, Ordering::Relaxed);
                 // Check lock-free IR hot-swap queue (Cab A & Cab B)
@@ -1261,6 +1265,11 @@ fn open_audio_session(
     out_stream
         .play()
         .map_err(|_| "Headless Sim (Audio Stream Unavailable)".to_string())?;
+
+    let in_stream = in_stream.and_then(|stream| {
+        stream.play().ok()?;
+        Some(stream)
+    });
 
     shared.telemetry.sample_rate.store(sr, Ordering::Relaxed);
     shared
