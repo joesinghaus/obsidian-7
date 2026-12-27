@@ -1306,17 +1306,16 @@
             <button class="pill ok-on" id="btn-song-mode" onclick="toggleSongMode()">SONG MODE ON</button>
             <button class="pill" id="btn-midi-mode" onclick="toggleMidiPcMode()">FCB BANK×4</button>
           </div>
-          <button class="pill fx-on" onclick="printCheatSheet()">PRINT CHEAT SHEET</button>
         </div>
 
         <div class="stage-nav">
-          <button class="stage-step-btn" onclick="send({cmd:'step_song',delta:-1})" title="Prev Song (CC 31)">◀</button>
+          <button class="stage-step-btn" onclick="send({cmd:'step_song',delta:-1})" title="Prev Song">◀</button>
           <div class="stage-song-mid">
             <div class="stage-num" id="st-song-num">SONG 01 / 03 • PC 0–3</div>
             <div class="stage-title" id="st-song-name">Song 1</div>
             <div class="stage-meta" id="st-song-meta">142 BPM • D Nat Min • Std</div>
           </div>
-          <button class="stage-step-btn" onclick="send({cmd:'step_song',delta:1})" title="Next Song (CC 32)">▶</button>
+          <button class="stage-step-btn" onclick="send({cmd:'step_song',delta:1})" title="Next Song">▶</button>
         </div>
 
         <div class="scene-grid" id="stage-scenes"></div>
@@ -2877,64 +2876,6 @@
         showToast('Setlist import failed');
       }
       input.value = '';
-    }
-
-    function printCheatSheet() {
-      const songs = setlist.songs || [];
-      const isBank4 = (setlist.midi_pc_mode || 'bank4') === 'bank4';
-      const esc = (s) => String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
-      const rows = songs.map((s, idx) => {
-        const num = pad2(idx + 1);
-        const pc = isBank4 ? `PC ${idx * 4}–${idx * 4 + 3}` : 'PC 0–3';
-        const key = `${KEY_LABELS[s.harm_key || 0] || 'E'} ${SCALE_LABELS[s.harm_scale] || 'Nat Min'}`;
-        const drop = s.drop_semitones ? `DROP ${s.drop_semitones}st` : 'STD';
-        const sc = (s.scenes || []).map((x, i) => `<td><strong>${i + 1}.</strong> ${esc(x.name)}</td>`).join('');
-        return `<tr>
-          <td class="num">${num}</td>
-          <td class="song"><strong>${esc(s.name)}</strong><div class="sub">${Math.round(s.bpm)} BPM • ${esc(key)} • <span class="${s.drop_semitones ? 'drop' : ''}">${drop}</span> • ${pc}</div></td>
-          ${sc}
-        </tr>`;
-      }).join('');
-
-      const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Obsidian-7 Stage Setlist Cheat Sheet</title>
-      <style>
-        body { font-family: -apple-system, Helvetica, Arial, sans-serif; color: #000; background: #fff; margin: 18px; }
-        h1 { margin: 0 0 4px; font-size: 22px; letter-spacing: 0.05em; }
-        .meta { font-size: 12px; color: #333; margin-bottom: 14px; }
-        table { width: 100%; border-collapse: collapse; font-size: 14px; }
-        th, td { border: 2px solid #111; padding: 8px 10px; vertical-align: middle; }
-        th { background: #111; color: #fff; text-align: left; font-size: 12px; letter-spacing: 0.06em; }
-        td.num { font-size: 28px; font-weight: 900; text-align: center; width: 58px; font-family: monospace; background: #f3f4f6; }
-        td.song { font-size: 17px; }
-        .sub { font-size: 11px; color: #333; font-family: monospace; margin-top: 2px; }
-        .drop { background: #111; color: #fff; padding: 1px 5px; border-radius: 3px; font-weight: 800; }
-        .foot { margin-top: 14px; font-size: 11.5px; font-family: monospace; border-top: 2px solid #111; padding-top: 8px; }
-        @media print { .no-print { display: none; } body { margin: 8mm; } }
-      </style></head><body>
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <div><h1>OBSIDIAN-7 • STAGE SETLIST CHEAT SHEET</h1>
-          <div class="meta">MIDI Mode: <strong>${isBank4 ? 'FCB1010 Bank×4 (PC = Song×4 + Scene)' : '4-Button Scenes (PC 0–3 + CC 31/32 Song)'}</strong> • ${songs.length} Songs</div></div>
-          <button class="no-print" onclick="window.print()" style="padding:10px 18px;font-size:14px;font-weight:800;cursor:pointer;">PRINT SHEET</button>
-        </div>
-        <table>
-          <thead><tr><th>#</th><th>SONG / BPM / KEY / TUNING</th><th>SCENE 1</th><th>SCENE 2</th><th>SCENE 3</th><th>SCENE 4</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-        <div class="foot">
-          <strong>FLOOR MIDI QUICK REF:</strong>
-          CC 31 = Prev Song &nbsp;|&nbsp; CC 32 = Next Song &nbsp;|&nbsp; CC 64 = Tap Tempo &nbsp;|&nbsp;
-          Pedal A (CC 4/11/27) = Auto-Wah &nbsp;|&nbsp; Pedal B (CC 7) = Volume Swell &nbsp;|&nbsp;
-          Stomps: CC 20 Boost • CC 21 Mark V EQ • CC 24 Delay • CC 25 Reverb • CC 28 Harmonizer • CC 29 Phaser • CC 30 Tremolo
-        </div>
-      </body></html>`;
-      const w = window.open('', '_blank');
-      if (w) {
-        w.document.open();
-        w.document.write(html);
-        w.document.close();
-      } else {
-        showToast('Popup blocked — allow popups to open printable sheet');
-      }
     }
 
     function savePreset() {
