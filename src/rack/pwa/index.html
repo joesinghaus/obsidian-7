@@ -836,22 +836,60 @@
           <div>Audio: <strong id="hw-audio" style="color:var(--text);">--</strong></div>
           <div>MIDI: <strong id="hw-midi" style="color:var(--text);">--</strong></div>
           <div>Health: <strong id="hw-health" style="color:var(--ok);">Checking...</strong></div>
-          <details style="margin-top:6px;">
-            <summary style="cursor:pointer;color:var(--muted);font-size:11px;font-weight:700;letter-spacing:0.06em;">MIDI MAP</summary>
-            <div style="margin-top:6px;">
-              <div class="pill-row" style="margin-bottom:6px;">
-                <button class="pill fx-on" onclick="exportMidiMapJson()">EXPORT</button>
-                <label class="pill ok-on" style="cursor:pointer;">
-                  IMPORT .JSON
-                  <input type="file" accept=".json,application/json" style="display:none;" onchange="importMidiMapJson(this)" />
-                </label>
-                <button class="pill" onclick="resetMidiMap()">RESET</button>
-              </div>
-              <div id="midi-map-meta" style="font-size:11px;color:var(--muted);margin-bottom:4px;"></div>
-              <div id="midi-map-body" style="font-size:11px;line-height:1.65;color:var(--text);"></div>
-            </div>
-          </details>
         </div>
+      </div>
+
+      <div class="card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" id="midi-led" style="background:#475569;transition:background 0.12s,box-shadow 0.12s;"></span>MIDI Monitor &amp; FCB1010</div>
+          <div class="pill-row">
+            <button class="pill fx-on" onclick="exportMidiMapJson()">EXPORT</button>
+            <label class="pill ok-on" style="cursor:pointer;">
+              IMPORT
+              <input type="file" accept=".json,application/json" style="display:none;" onchange="importMidiMapJson(this)" />
+            </label>
+            <button class="pill" onclick="resetMidiMap()">RESET</button>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+          <span style="font-size:10px;font-weight:700;letter-spacing:0.06em;color:var(--muted);">LIVE MIDI MONITOR</span>
+          <button class="pill" style="padding:2px 7px;font-size:10px;" onclick="clearMidiMonitor()">CLEAR</button>
+        </div>
+        <div id="midi-monitor-feed" style="background:#07070a;border:1px solid #282a35;border-radius:3px;padding:6px 8px;font-family:ui-monospace,monospace;font-size:11px;line-height:1.5;max-height:96px;overflow-y:auto;color:#94a3b8;margin-bottom:8px;">
+          Waiting for MIDI input... stomp a pedal or move Exp A/B.
+        </div>
+
+        <details style="margin-bottom:8px;">
+          <summary style="cursor:pointer;color:var(--text);font-size:11px;font-weight:700;letter-spacing:0.06em;">MIDI MAP &amp; ONE-TAP LEARN</summary>
+          <div style="margin-top:6px;">
+            <div id="midi-map-meta" style="font-size:11px;color:var(--muted);margin-bottom:5px;"></div>
+            <div id="midi-map-body" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:4px;"></div>
+          </div>
+        </details>
+
+        <details ontoggle="if(this.open) refreshFcb1010Info()">
+          <summary style="cursor:pointer;color:var(--text);font-size:11px;font-weight:700;letter-spacing:0.06em;">FCB1010 SYSEX GENERATOR &amp; FLASHER</summary>
+          <div style="margin-top:7px;">
+            <div class="pill-row" style="margin-bottom:6px;">
+              <button class="pill fx-on" data-fcb-layout="stage_all_in_one" onclick="selectFcbLayout('stage_all_in_one')">Stage All-in-One</button>
+              <button class="pill" data-fcb-layout="ten_scenes" onclick="selectFcbLayout('ten_scenes')">10 Scenes</button>
+              <button class="pill" data-fcb-layout="channels_and_stomps" onclick="selectFcbLayout('channels_and_stomps')">5 Ch + Stomps</button>
+            </div>
+            <div id="fcb-preview" style="background:#07070a;border:1px solid #282a35;border-radius:3px;padding:7px;font-family:ui-monospace,monospace;font-size:10px;line-height:1.45;color:#cbd5e1;margin-bottom:6px;">
+              Loading FCB1010 layout preview...
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px;">
+              <select id="fcb-port-select" class="text-in" style="flex:1;min-width:150px;font-size:11px;"></select>
+              <button class="pill" onclick="refreshFcb1010Info()">REFRESH</button>
+              <button class="pill fx-on" onclick="downloadFcbSysex()">DOWNLOAD .SYX</button>
+              <button class="pill warn-on" id="btn-fcb-flash" onclick="flashFcb1010()">FLASH FCB1010</button>
+            </div>
+            <div style="font-size:10.5px;color:var(--muted);line-height:1.45;">
+              Stock FCB1010 SysEx: Cable <code>OUT &rarr; FCB IN</code> &bull; Hold <strong>DOWN</strong> + Power ON &rarr; <strong>UP</strong> &times;2 &rarr; Pedal <strong>7</strong> (SYSEX RCV) &rarr; Flash &rarr; Hold <strong>DOWN</strong> 3s to save.
+            </div>
+          </div>
+        </details>
       </div>
     </section>
   </div>

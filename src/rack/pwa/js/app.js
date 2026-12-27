@@ -22,13 +22,21 @@ import {
   toggleHudMode,
 } from './hud.js';
 import {
+  armMidiLearn,
+  clearMidiMonitor,
+  downloadFcbSysex,
   exportMidiMapJson,
+  flashFcb1010,
+  flashMidiLed,
   importMidiMapJson,
+  refreshFcb1010Info,
   renderCaptureControls,
   renderMidiMap,
+  renderMidiMonitor,
   renderToneLabReport,
   resetMidiMap,
   run4TapCapture,
+  selectFcbLayout,
   setCapCountIn,
   setCapSecs,
   setToneLabTap,
@@ -70,24 +78,30 @@ if ('serviceWorker' in navigator) {
 Object.assign(window, {
   addSceneInEditor,
   addSceneToActiveSong,
+  armMidiLearn,
   captureActiveScene,
+  clearMidiMonitor,
   closeSongEditor,
   cycleWakeLockMode,
+  downloadFcbSysex,
   exportMidiMapJson,
   exportPresetJson,
   exportSetlistJson,
+  flashFcb1010,
   importMidiMapJson,
   importPresetJson,
   importSetlistJson,
   nudgeBpm,
   openSongEditor,
   patch,
+  refreshFcb1010Info,
   resetDefaultTone,
   resetInputPeak,
   resetMidiMap,
   run4TapCapture,
   savePreset,
   selectChannel,
+  selectFcbLayout,
   send,
   setCapCountIn,
   setCapSecs,
@@ -127,9 +141,13 @@ connectWs({
   },
   onTelemetry: renderTelemetry,
   onNotice: showToast,
+  onMidiActivity: () => {
+    flashMidiLed();
+    renderMidiMonitor();
+  },
 });
 
-// Restore latest Tone Lab capture summary & active MIDI map on initial load
+// Restore latest Tone Lab capture summary, active MIDI map & monitor history on initial load
 fetch('/api/diagnostics')
   .then((r) => r.json())
   .then((d) => {
@@ -142,6 +160,18 @@ fetch('/api/midi_map')
   .then((m) => {
     if (m && m.cc) {
       store.midiMap = m;
+      renderMidiMap();
+    }
+  })
+  .catch(() => {});
+
+fetch('/api/midi_monitor')
+  .then((r) => r.json())
+  .then((d) => {
+    if (d && d.ok) {
+      store.midiEvents = d.events || [];
+      store.midiLearn = d.learn_target || null;
+      renderMidiMonitor();
       renderMidiMap();
     }
   })

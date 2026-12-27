@@ -22,6 +22,86 @@ const MIDI_ACTION_LABELS = {
   tuner: 'Tuner',
 };
 
+const MIDI_ACTION_ORDER = [
+  'boost', 'compressor', 'mark_eq', 'delay', 'reverb',
+  'harmonizer', 'phaser', 'tremolo', 'chorus', 'doubler',
+  'room_thump', 'wah', 'volume_swell', 'prev_song', 'next_song',
+  'tap_tempo', 'tuner',
+];
+
+const MIDI_CHANNEL_ORDER = ['acoustic', 'clean', 'crunch', 'rhythm', 'lead'];
+
+let midiLedTimer = null;
+let fcbLayoutsCache = [];
+let selectedFcbLayout = 'stage_all_in_one';
+
+export function flashMidiLed() {
+  const led = document.getElementById('midi-led');
+  if (!led) return;
+  led.style.background = '#4cd982';
+  led.style.boxShadow = '0 0 8px #4cd982';
+  if (midiLedTimer) clearTimeout(midiLedTimer);
+  midiLedTimer = setTimeout(() => {
+    led.style.background = '#475569';
+    led.style.boxShadow = 'none';
+  }, 240);
+}
+
+export function renderMidiMonitor() {
+  const feed = document.getElementById('midi-monitor-feed');
+  if (!feed) return;
+  const evs = store.midiEvents || [];
+  if (!evs.length) {
+    feed.innerHTML = 'Waiting for MIDI input... stomp a pedal or move Exp A/B.';
+    return;
+  }
+  const rows = evs.slice().reverse().map((e) => {
+    const kind = String(e.kind || '').toUpperCase();
+    const valPart = e.value !== null && e.value !== undefined ? ` = ${e.value}` : '';
+    const act = e.mapped_action ? ` &rarr; <strong style="color:${e.learned ? '#fbbf24' : '#e2e8f0'};">${MIDI_ACTION_LABELS[e.mapped_action] || e.mapped_action}</strong>` : ' <span style="color:#64748b;">(unmapped)</span>';
+    const badge = e.learned ? ' <span style="color:#fbbf24;font-weight:700;">[LEARNED]</span>' : '';
+    return `<div><span style="color:#64748b;">Ch ${e.channel}</span> <code style="color:#38bdf8;">${kind} ${e.number}${valPart}</code>${act}${badge}</div>`;
+  });
+  feed.innerHTML = rows.join('');
+}
+
+export async function clearMidiMonitor() {
+  store.midiEvents = [];
+  renderMidiMonitor();
+  try {
+    await fetch('/api/midi_monitor/clear', { method: 'POST' });
+  } catch (e) {}
+}
+
+export async function armMidiLearn(kind, targetKey) {
+  const cur = store.midiLearn;
+  const isSame = cur && (
+    (kind === 'cc' && cur.kind === 'cc' && cur.action === targetKey) ||
+    (kind === 'pc' && cur.kind === 'pc' && cur.channel === targetKey)
+  );
+  const payload = isSame
+    ? { target: null }
+    : (kind === 'cc' ? { target: { kind: 'cc', action: targetKey } } : { target: { kind: 'pc', channel: targetKey } });
+  try {
+    const res = await fetch('/api/midi_learn', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    store.midiLearn = data.learn_target || null;
+    renderMidiMap();
+    if (store.midiLearn) {
+      const lbl = kind === 'cc' ? (MIDI_ACTION_LABELS[targetKey] || targetKey) : targetKey.toUpperCase();
+      showToast(`MIDI Learn armed for ${lbl} — stomp a pedal (15s)`);
+    } else {
+      showToast('MIDI Learn cancelled');
+    }
+  } catch (e) {
+    showToast('MIDI Learn request failed');
+  }
+}
+
 export function renderMidiMap() {
   const metaEl = document.getElementById('midi-map-meta');
   const bodyEl = document.getElementById('midi-map-body');
@@ -35,27 +115,134 @@ export function renderMidiMap() {
   if (midiMap.invert_swell) inv.push('Inv Swell');
   metaEl.textContent = [chTxt, thrTxt, ...inv].join(' • ');
 
-  const lines = [];
-  const pcEntries = Object.entries(midiMap.program_channels || {})
-    .sort((a, b) => Number(a[0]) - Number(b[0]));
-  if (pcEntries.length) {
-    const pcHtml = pcEntries
-      .map(([pc, ch]) => `<code>PC ${Number(pc)}</code> ${String(ch).toUpperCase()}`)
-      .join(' • ');
-    lines.push(`<div><strong style="color:var(--muted);">Preset PC:</strong> ${pcHtml}</div>`);
+  const learn = store.midiLearn;
+  const ccByAction = {};
+  for (const [cc, act] of Object.entries(midiMap.cc || {})) {
+    if (!ccByAction[act]) ccByAction[act] = [];
+    ccByAction[act].push(Number(cc));
+  }
+  const pcByChannel = {};
+  for (const [pc, ch] of Object.entries(midiMap.program_channels || {})) {
+    pcByChannel[String(ch).toLowerCase()] = Number(pc);
   }
 
-  const ccEntries = Object.entries(midiMap.cc || {})
-    .sort((a, b) => Number(a[0]) - Number(b[0]));
-  if (ccEntries.length) {
-    const ccHtml = ccEntries
-      .map(([cc, act]) => `<code>CC ${Number(cc)}</code> ${MIDI_ACTION_LABELS[act] || act}`)
-      .join(' • ');
-    lines.push(`<div style="margin-top:3px;"><strong style="color:var(--muted);">CC:</strong> ${ccHtml}</div>`);
-  } else {
-    lines.push('<div style="color:var(--muted);">No CC bindings configured.</div>');
+  const cards = [];
+  for (const ch of MIDI_CHANNEL_ORDER) {
+    const pc = pcByChannel[ch];
+    const armed = !!(learn && learn.kind === 'pc' && learn.channel === ch);
+    const valTxt = pc !== undefined ? `PC ${pc}` : '--';
+    cards.push(
+      `<div style="display:flex;align-items:center;justify-content:space-between;background:#0a0b10;border:1px solid ${armed ? '#fbbf24' : '#232530'};border-radius:3px;padding:4px 6px;font-size:10.5px;">` +
+      `<span><strong style="color:var(--text);">${ch.toUpperCase()}</strong> <code style="color:#38bdf8;">${valTxt}</code></span>` +
+      `<button class="pill ${armed ? 'warn-on' : ''}" style="padding:2px 6px;font-size:9.5px;" onclick="armMidiLearn('pc','${ch}')">${armed ? 'STOMP...' : 'LEARN'}</button>` +
+      `</div>`
+    );
   }
-  bodyEl.innerHTML = lines.join('');
+  for (const act of MIDI_ACTION_ORDER) {
+    const ccs = (ccByAction[act] || []).sort((a, b) => a - b);
+    const armed = !!(learn && learn.kind === 'cc' && learn.action === act);
+    const valTxt = ccs.length ? `CC ${ccs.join('/')}` : '--';
+    const lbl = MIDI_ACTION_LABELS[act] || act;
+    cards.push(
+      `<div style="display:flex;align-items:center;justify-content:space-between;background:#0a0b10;border:1px solid ${armed ? '#fbbf24' : '#232530'};border-radius:3px;padding:4px 6px;font-size:10.5px;">` +
+      `<span><strong style="color:var(--text);">${lbl}</strong> <code style="color:#4cd982;">${valTxt}</code></span>` +
+      `<button class="pill ${armed ? 'warn-on' : ''}" style="padding:2px 6px;font-size:9.5px;" onclick="armMidiLearn('cc','${act}')">${armed ? 'STOMP...' : 'LEARN'}</button>` +
+      `</div>`
+    );
+  }
+  bodyEl.innerHTML = cards.join('');
+}
+
+export async function refreshFcb1010Info() {
+  try {
+    const res = await fetch('/api/fcb1010/ports');
+    const data = await res.json();
+    if (!data.ok) return;
+    fcbLayoutsCache = data.layouts || [];
+    const sel = document.getElementById('fcb-port-select');
+    if (sel) {
+      const prev = sel.value;
+      const ports = data.ports || [];
+      if (!ports.length) {
+        sel.innerHTML = '<option value="">No MIDI OUT ports detected</option>';
+      } else {
+        sel.innerHTML = ports
+          .map((p) => `<option value="${p.replace(/"/g, '&quot;')}">${p}</option>`)
+          .join('');
+        if (prev && ports.includes(prev)) sel.value = prev;
+      }
+    }
+    renderFcbPreview();
+  } catch (e) {}
+}
+
+export function selectFcbLayout(id) {
+  selectedFcbLayout = id;
+  document.querySelectorAll('[data-fcb-layout]').forEach((b) => {
+    b.classList.toggle('fx-on', b.dataset.fcbLayout === id);
+  });
+  renderFcbPreview();
+}
+
+function renderFcbPreview() {
+  const el = document.getElementById('fcb-preview');
+  if (!el) return;
+  const lay = fcbLayoutsCache.find((l) => l.id === selectedFcbLayout) || fcbLayoutsCache[0];
+  if (!lay) return;
+  const fmtRow = (pedals) => pedals.map((p) => `[${p.pedal}] ${p.label} (${p.midi})`).join('  |  ');
+  const b0Top = lay.bank0.slice(5, 10);
+  const b0Bot = lay.bank0.slice(0, 5);
+  const b1Top = lay.bank1.slice(5, 10);
+  const b1Bot = lay.bank1.slice(0, 5);
+  el.innerHTML =
+    `<div style="color:#38bdf8;font-weight:700;margin-bottom:3px;">${lay.label} &bull; MIDI Ch ${lay.midi_channel} &bull; Exp A: ${lay.exp_a} &bull; Exp B: ${lay.exp_b}</div>` +
+    `<div><strong style="color:#fbbf24;">Bank 00 Top (6-10):</strong> ${fmtRow(b0Top)}</div>` +
+    `<div><strong style="color:#4cd982;">Bank 00 Bot (1-5):</strong>  ${fmtRow(b0Bot)}</div>` +
+    `<div style="margin-top:3px;color:#94a3b8;"><strong>Bank 01 Top (6-10):</strong> ${fmtRow(b1Top)}</div>` +
+    `<div style="color:#94a3b8;"><strong>Bank 01 Bot (1-5):</strong>  ${fmtRow(b1Bot)}</div>`;
+}
+
+export function downloadFcbSysex() {
+  window.location.href = `/api/fcb1010/sysex?layout=${encodeURIComponent(selectedFcbLayout)}`;
+  showToast('Downloading 2,352-byte FCB1010 .syx');
+}
+
+export async function flashFcb1010() {
+  const sel = document.getElementById('fcb-port-select');
+  const port = sel ? sel.value : '';
+  const btn = document.getElementById('btn-fcb-flash');
+  const ok = confirm(
+    'Flash 2,352-byte SysEx directly to your stock Behringer FCB1010?\n\n' +
+    'Make sure:\n' +
+    '1. Cable runs Interface MIDI OUT -> FCB1010 MIDI IN.\n' +
+    '2. FCB1010 is in Global Config with Pedal 7 (SYSEX RCV) LED lit.\n\n' +
+    'After flashing completes, hold DOWN for 3 seconds on the FCB1010 to save.'
+  );
+  if (!ok) return;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'FLASHING...';
+  }
+  try {
+    const res = await fetch('/api/fcb1010/flash', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ layout: selectedFcbLayout, port: port || null }),
+    });
+    const data = await res.json();
+    if (data.ok) {
+      showToast(`Flashed via ${data.port} — hold DOWN 3s on FCB1010 to save!`);
+    } else {
+      showToast(`Flash error: ${data.error}`);
+    }
+  } catch (e) {
+    showToast('FCB1010 SysEx flash failed');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'FLASH FCB1010';
+    }
+  }
 }
 
 export function exportMidiMapJson() {

@@ -10,6 +10,8 @@ export const store = {
     songs: [],
   },
   midiMap: null,
+  midiLearn: null,
+  midiEvents: [],
 };
 
 export const KEY_LABELS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
@@ -38,7 +40,7 @@ export function setStateRenderer(fn) {
   stateRenderer = fn;
 }
 
-export function connectWs({ onState, onTelemetry, onNotice }) {
+export function connectWs({ onState, onTelemetry, onNotice, onMidiActivity }) {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(`${proto}//${location.host}/ws`);
   ws.onopen = () => {
@@ -52,7 +54,7 @@ export function connectWs({ onState, onTelemetry, onNotice }) {
     if (cd) cd.classList.remove('ok');
     const hd = document.getElementById('hud-conn-dot');
     if (hd) hd.classList.remove('ok');
-    setTimeout(() => connectWs({ onState, onTelemetry, onNotice }), 1200);
+    setTimeout(() => connectWs({ onState, onTelemetry, onNotice, onMidiActivity }), 1200);
   };
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
@@ -61,9 +63,14 @@ export function connectWs({ onState, onTelemetry, onNotice }) {
       store.presets = msg.presets || [];
       if (msg.setlist) store.setlist = msg.setlist;
       if (msg.midi_map) store.midiMap = msg.midi_map;
+      store.midiLearn = msg.midi_learn || null;
       if (onState) onState(msg);
     } else if (msg.type === 'telemetry') {
       if (onTelemetry) onTelemetry(msg);
+    } else if (msg.type === 'midi_activity') {
+      store.midiEvents.push(msg);
+      if (store.midiEvents.length > 24) store.midiEvents.shift();
+      if (onMidiActivity) onMidiActivity(msg);
     } else if (msg.type === 'notice') {
       if (onNotice) onNotice(msg.message);
     }

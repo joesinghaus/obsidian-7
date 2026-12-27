@@ -6,8 +6,11 @@ use crate::midi_map::MidiMap;
 use crate::rack::diagnostics::{
     OfflineRenderRequest, lin_to_dbfs, render_offline_reamp, write_and_analyze_4tap,
 };
+use crate::rack::fcb1010::{
+    FcbLayout, build_obsidian_layout, list_midi_output_ports, send_sysex_to_midi_port,
+};
 use crate::rack::setlist::SetlistState;
-use crate::rack::state::{RackParams, RackShared, ServerEvent};
+use crate::rack::state::{MidiLearnTarget, RackParams, RackShared, ServerEvent};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Multipart, Query, State};
 use axum::http::{StatusCode, header};
@@ -71,7 +74,7 @@ const MANIFEST_JSON: &str = r##"{
 }"##;
 
 const SERVICE_WORKER_JS: &str = r#"
-const CACHE = 'obsidian7-pwa-v10';
+const CACHE = 'obsidian7-pwa-v11';
 const ASSETS = [
   '/',
   '/styles.css',
@@ -213,6 +216,12 @@ pub fn build_router(shared: Arc<RackShared>) -> Router {
         .route("/api/midi_map/export", get(api_export_midi_map))
         .route("/api/midi_map/import", post(api_import_midi_map))
         .route("/api/midi_map/reset", post(api_reset_midi_map))
+        .route("/api/midi_monitor", get(api_get_midi_monitor))
+        .route("/api/midi_monitor/clear", post(api_clear_midi_monitor))
+        .route("/api/midi_learn", post(api_set_midi_learn))
+        .route("/api/fcb1010/ports", get(api_fcb1010_ports))
+        .route("/api/fcb1010/sysex", get(api_fcb1010_sysex))
+        .route("/api/fcb1010/flash", post(api_fcb1010_flash))
         .route("/api/ir", post(api_upload_ir))
         .route("/api/ir_b", post(api_upload_ir_b))
         .route("/api/radio/status", get(api_radio_status))
@@ -833,6 +842,132 @@ async fn api_patch_params(
 }
 
 /// Query opt-in buffered telemetry log status (`GET /api/telemetry_log`).
+#[derive(Deserialize)]
+struct MidiLearnReq {
+    target: Option<MidiLearnTarget>,
+}
+
+#[derive(Deserialize)]
+struct FcbSysexQuery {
+    layout: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FcbFlashReq {
+    layout: Option<String>,
+    port: Option<String>,
+}
+
+async fn api_get_midi_monitor(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
+    Json(serde_json::json!({
+        "ok": true,
+        "events": shared.recent_midi_events(),
+        "learn_target": shared.active_midi_learn(),
+    }))
+}
+
+async fn api_clear_midi_monitor(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
+    shared.clear_midi_monitor();
+    Json(serde_json::json!({ "ok": true }))
+}
+
+async fn api_set_midi_learn(
+    State(shared): State<Arc<RackShared>>,
+    Json(req): Json<MidiLearnReq>,
+) -> impl IntoResponse {
+    let armed = shared.set_midi_learn(req.target);
+    Json(serde_json::json!({
+        "ok": true,
+        "learn_target": armed,
+    }))
+}
+
+async fn api_fcb1010_ports(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
+    let map = shared.get_midi_map();
+    let layouts: Vec<_> = [
+        FcbLayout::StageAllInOne,
+        FcbLayout::TenScenes,
+        FcbLayout::ChannelsAndStomps,
+    ]
+    .into_iter()
+    .map(|l| build_obsidian_layout(&map, l).1)
+    .collect();
+    let ports = tokio::task::spawn_blocking(list_midi_output_ports)
+        .await
+        .unwrap_or_default();
+    Json(serde_json::json!({
+        "ok": true,
+        "ports": ports,
+        "layouts": layouts,
+    }))
+}
+
+async fn api_fcb1010_sysex(
+    State(shared): State<Arc<RackShared>>,
+    Query(q): Query<FcbSysexQuery>,
+) -> impl IntoResponse {
+    let layout = FcbLayout::from_str_id(q.layout.as_deref().unwrap_or("stage_all_in_one"));
+    let map = shared.get_midi_map();
+    let (cfg, preview) = build_obsidian_layout(&map, layout);
+    let sysex = cfg.encode_sysex().to_vec();
+    let disp = format!("attachment; filename=\"{}\"", preview.filename);
+    (
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (header::CONTENT_DISPOSITION, disp),
+        ],
+        sysex,
+    )
+}
+
+async fn api_fcb1010_flash(
+    State(shared): State<Arc<RackShared>>,
+    Json(req): Json<FcbFlashReq>,
+) -> impl IntoResponse {
+    let layout = FcbLayout::from_str_id(req.layout.as_deref().unwrap_or("stage_all_in_one"));
+    let map = shared.get_midi_map();
+    let (cfg, preview) = build_obsidian_layout(&map, layout);
+    let sysex = cfg.encode_sysex().to_vec();
+    let port_hint = req.port;
+    let res = tokio::task::spawn_blocking(move || {
+        send_sysex_to_midi_port(port_hint.as_deref(), &sysex)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(port_name)) => {
+            shared.telemetry_log.emit_event(
+                "fcb1010_flash",
+                serde_json::json!({ "port": port_name, "layout": preview.id }),
+            );
+            shared.broadcast_notice(
+                "ok",
+                format!(
+                    "Flashed FCB1010 ({}) via {} — hold DOWN 3s on FCB to save!",
+                    preview.label, port_name
+                ),
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "port": port_name,
+                    "bytes": 2352,
+                    "layout": preview,
+                })),
+            )
+        }
+        Ok(Err(err)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": format!("Flash task failed: {e}") })),
+        ),
+    }
+}
+
 async fn api_get_telemetry_log(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
     let status = shared.telemetry_log.status();
     Json(serde_json::json!({
@@ -1177,11 +1312,13 @@ async fn handle_ws(mut socket: WebSocket, shared: Arc<RackShared>) {
         .unwrap_or_default();
     let init_setlist = shared.setlist.read().map(|s| s.clone()).unwrap_or_default();
     let init_midi_map = shared.get_midi_map();
+    let init_midi_learn = shared.active_midi_learn();
     if let Ok(txt) = serde_json::to_string(&ServerEvent::State {
         params: Box::new(init_params),
         presets: init_presets,
         setlist: init_setlist,
         midi_map: init_midi_map,
+        midi_learn: init_midi_learn,
     }) && socket.send(Message::Text(txt.into())).await.is_err()
     {
         return;

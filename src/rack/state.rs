@@ -16,11 +16,12 @@ use crate::rack::setlist::{
 use crate::rack::telemetry_log::{TelemetryLogController, TelemetryWindow};
 use atomic_float::AtomicF32;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 
 /// Live rack parameters: flattens the single canonical `ObsidianPreset` tone/FX struct
@@ -211,6 +212,26 @@ pub struct TelemetrySnapshot {
     pub telemetry_log_enabled: bool,
 }
 
+/// Live incoming MIDI message captured for the PWA MIDI Monitor.
+#[derive(Debug, Clone, Serialize)]
+pub struct MidiMonitorEvent {
+    pub ts_ms: u64,
+    pub kind: String,
+    pub channel: u8,
+    pub number: u8,
+    pub value: Option<u8>,
+    pub mapped_action: Option<String>,
+    pub learned: bool,
+}
+
+/// Active one-tap MIDI Learn target armed from the PWA.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MidiLearnTarget {
+    Cc { action: MidiCcAction },
+    Pc { channel: String },
+}
+
 /// Broadcast messages pushed to all connected Android PWA clients over WebSocket.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -220,8 +241,10 @@ pub enum ServerEvent {
         presets: Vec<String>,
         setlist: SetlistState,
         midi_map: MidiMap,
+        midi_learn: Option<MidiLearnTarget>,
     },
     Telemetry(TelemetrySnapshot),
+    MidiActivity(MidiMonitorEvent),
     Notice {
         level: String,
         message: String,
@@ -238,6 +261,9 @@ pub struct RackShared {
     pub setlist: RwLock<SetlistState>,
     pub midi_map: RwLock<MidiMap>,
     pub compiled_midi_map: RwLock<CompiledMidiMap>,
+    pub midi_monitor: Mutex<VecDeque<MidiMonitorEvent>>,
+    pub midi_learn: Mutex<Option<(MidiLearnTarget, Instant)>>,
+    midi_monitor_last_expr_ms: AtomicU64,
     pub tap_tempo: Mutex<TapTempoTracker>,
     pub config_dir: PathBuf,
     pub presets_path: PathBuf,
@@ -326,6 +352,9 @@ impl RackShared {
             setlist: RwLock::new(setlist),
             midi_map: RwLock::new(midi_map),
             compiled_midi_map: RwLock::new(compiled_midi_map),
+            midi_monitor: Mutex::new(VecDeque::with_capacity(24)),
+            midi_learn: Mutex::new(None),
+            midi_monitor_last_expr_ms: AtomicU64::new(0),
             tap_tempo: Mutex::new(TapTempoTracker::new()),
             config_dir,
             presets_path,
@@ -558,11 +587,13 @@ impl RackShared {
             .unwrap_or_default();
         let setlist = self.setlist.read().map(|s| s.clone()).unwrap_or_default();
         let midi_map = self.get_midi_map();
+        let midi_learn = self.active_midi_learn();
         if let Ok(txt) = serde_json::to_string(&ServerEvent::State {
             params: Box::new(params),
             presets,
             setlist,
             midi_map,
+            midi_learn,
         }) {
             let _ = self.ws_tx.send(txt);
         }
@@ -1010,31 +1041,256 @@ impl RackShared {
         self.switch_channel(ch);
     }
 
+    /// Return the currently armed MIDI Learn target, auto-expiring after 15 seconds.
+    pub fn active_midi_learn(&self) -> Option<MidiLearnTarget> {
+        let mut guard = self.midi_learn.lock().ok()?;
+        if let Some((target, armed_at)) = guard.as_ref() {
+            if armed_at.elapsed() <= Duration::from_secs(15) {
+                return Some(target.clone());
+            }
+            *guard = None;
+        }
+        None
+    }
+
+    /// Arm or cancel one-tap MIDI Learn and notify connected PWAs.
+    pub fn set_midi_learn(&self, target: Option<MidiLearnTarget>) -> Option<MidiLearnTarget> {
+        if let Ok(mut guard) = self.midi_learn.lock() {
+            *guard = target.clone().map(|t| (t, Instant::now()));
+        }
+        self.broadcast_state();
+        target
+    }
+
+    pub fn recent_midi_events(&self) -> Vec<MidiMonitorEvent> {
+        self.midi_monitor
+            .lock()
+            .map(|q| q.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_midi_monitor(&self) {
+        if let Ok(mut q) = self.midi_monitor.lock() {
+            q.clear();
+        }
+    }
+
+    fn record_midi_monitor(&self, ev: MidiMonitorEvent, throttle_continuous: bool) {
+        if throttle_continuous {
+            let last = self.midi_monitor_last_expr_ms.load(Ordering::Relaxed);
+            if ev.ts_ms.saturating_sub(last) < 50 {
+                return;
+            }
+            self.midi_monitor_last_expr_ms
+                .store(ev.ts_ms, Ordering::Relaxed);
+        }
+        if let Ok(mut q) = self.midi_monitor.lock() {
+            if q.len() >= 24 {
+                q.pop_front();
+            }
+            q.push_back(ev.clone());
+        }
+        if let Ok(json) = serde_json::to_string(&ServerEvent::MidiActivity(ev)) {
+            let _ = self.ws_tx.send(json);
+        }
+    }
+
+    fn try_consume_midi_learn(&self, status: u8, channel_1: u8, data1: u8, data2: Option<u8>) -> bool {
+        let armed = {
+            let mut guard = match self.midi_learn.lock() {
+                Ok(g) => g,
+                Err(_) => return false,
+            };
+            match guard.as_ref() {
+                Some((target, at)) if at.elapsed() <= Duration::from_secs(15) => {
+                    let matches = match target {
+                        MidiLearnTarget::Cc { .. } => status == 0xB0 && data2.is_some(),
+                        MidiLearnTarget::Pc { .. } => status == 0xC0,
+                    };
+                    if matches {
+                        guard.take().map(|(t, _)| t)
+                    } else {
+                        None
+                    }
+                }
+                Some(_) => {
+                    *guard = None;
+                    None
+                }
+                None => None,
+            }
+        };
+
+        let Some(target) = armed else {
+            return false;
+        };
+
+        let ts_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+
+        let mut map = self.midi_map.read().map(|m| m.clone()).unwrap_or_default();
+        let (kind_str, action_label, notice) = match target {
+            MidiLearnTarget::Cc { action } => {
+                map.cc.retain(|_, v| *v != action);
+                map.cc.insert(data1, action);
+                let act_name = serde_json::to_value(action)
+                    .ok()
+                    .and_then(|v| v.as_str().map(|s| s.to_string()))
+                    .unwrap_or_else(|| format!("{action:?}"));
+                (
+                    "cc".to_string(),
+                    act_name.clone(),
+                    format!("Learned CC {data1} -> {act_name}"),
+                )
+            }
+            MidiLearnTarget::Pc { channel } => {
+                let ch_norm = channel.to_ascii_lowercase();
+                map.program_channels
+                    .retain(|_, v| !v.eq_ignore_ascii_case(&ch_norm));
+                map.program_channels.insert(data1, ch_norm.clone());
+                (
+                    "pc".to_string(),
+                    ch_norm.clone(),
+                    format!("Learned PC {data1} -> {}", ch_norm.to_uppercase()),
+                )
+            }
+        };
+
+        if let Err(err) = self.replace_midi_map(map) {
+            self.broadcast_notice("err", format!("MIDI Learn failed: {err}"));
+            return true;
+        }
+        self.record_midi_monitor(
+            MidiMonitorEvent {
+                ts_ms,
+                kind: kind_str,
+                channel: channel_1,
+                number: data1,
+                value: data2,
+                mapped_action: Some(action_label),
+                learned: true,
+            },
+            false,
+        );
+        self.broadcast_notice("ok", notice);
+        true
+    }
+
     /// Dispatch a raw MIDI byte packet (`0xC0` PC or `0xB0` CC) using the live compiled
-    /// O(1) [`CompiledMidiMap`] table.
+    /// O(1) [`CompiledMidiMap`] table, updating the Live MIDI Monitor and honoring MIDI Learn.
     pub fn handle_midi_message(&self, msg: &[u8]) {
         if msg.is_empty() {
             return;
         }
         let status = msg[0] & 0xF0;
         let channel = msg[0] & 0x0F;
+        let channel_1 = channel + 1;
+        let ts_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+
+        if status == 0xC0
+            && msg.len() >= 2
+            && self.try_consume_midi_learn(status, channel_1, msg[1] & 0x7F, None)
+        {
+            return;
+        }
+        if status == 0xB0
+            && msg.len() >= 3
+            && self.try_consume_midi_learn(status, channel_1, msg[1] & 0x7F, Some(msg[2] & 0x7F))
+        {
+            return;
+        }
+
         let compiled = self.get_compiled_midi_map();
         if !compiled.accepts_channel(channel) {
+            if (status == 0xC0 && msg.len() >= 2) || (status == 0xB0 && msg.len() >= 3) {
+                self.record_midi_monitor(
+                    MidiMonitorEvent {
+                        ts_ms,
+                        kind: if status == 0xC0 { "pc" } else { "cc" }.to_string(),
+                        channel: channel_1,
+                        number: msg[1] & 0x7F,
+                        value: (status == 0xB0).then(|| msg[2] & 0x7F),
+                        mapped_action: Some("ignored (channel filter)".to_string()),
+                        learned: false,
+                    },
+                    status == 0xB0,
+                );
+            }
             return;
         }
 
         match status {
-            // Program Change: Song Mode (Bank×4 or Scenes 0-3) or Preset Mode `program_channels`
+            // Program Change: Song Mode (1..10 dynamic scenes) or Preset Mode `program_channels`
             0xC0 if msg.len() >= 2 => {
-                self.handle_midi_pc(msg[1] & 0x7F);
+                let pc = msg[1] & 0x7F;
+                let mapped = if let Ok(sl) = self.setlist.read()
+                    && sl.song_mode_enabled
+                {
+                    sl.resolve_midi_pc(pc)
+                        .map(|(_, sc)| format!("Scene {}", sc + 1))
+                } else {
+                    compiled
+                        .program_channel(pc)
+                        .map(|c| channel_name(c).to_uppercase())
+                };
+                self.record_midi_monitor(
+                    MidiMonitorEvent {
+                        ts_ms,
+                        kind: "pc".to_string(),
+                        channel: channel_1,
+                        number: pc,
+                        value: None,
+                        mapped_action: mapped.clone(),
+                        learned: false,
+                    },
+                    false,
+                );
+                self.telemetry_log.emit_event(
+                    "midi_pc",
+                    serde_json::json!({ "channel": channel_1, "pc": pc, "mapped": mapped }),
+                );
+                self.handle_midi_pc(pc);
             }
             // Control Change (CC)
             0xB0 if msg.len() >= 3 => {
                 let cc = msg[1] & 0x7F;
                 let val_u7 = msg[2] & 0x7F;
-                let Some(action) = compiled.cc_action(cc) else {
+                let action_opt = compiled.cc_action(cc);
+                let is_expr = matches!(
+                    action_opt,
+                    Some(MidiCcAction::Wah | MidiCcAction::VolumeSwell)
+                );
+                let mapped = action_opt.and_then(|a| {
+                    serde_json::to_value(a)
+                        .ok()
+                        .and_then(|v| v.as_str().map(|s| s.to_string()))
+                });
+                self.record_midi_monitor(
+                    MidiMonitorEvent {
+                        ts_ms,
+                        kind: "cc".to_string(),
+                        channel: channel_1,
+                        number: cc,
+                        value: Some(val_u7),
+                        mapped_action: mapped.clone(),
+                        learned: false,
+                    },
+                    is_expr,
+                );
+                let Some(action) = action_opt else {
                     return;
                 };
+                if !is_expr {
+                    self.telemetry_log.emit_event(
+                        "midi_cc",
+                        serde_json::json!({ "channel": channel_1, "cc": cc, "value": val_u7, "action": mapped }),
+                    );
+                }
                 let val_norm = (val_u7 as f32 / 127.0).clamp(0.0, 1.0);
                 let on = compiled.is_toggle_on_u7(val_u7);
 
@@ -1863,6 +2119,63 @@ mod tests {
             assert!(p.comp_enabled);
             assert!((p.comp_amount - 0.66).abs() < 1e-5);
             assert!((p.treble - 0.78).abs() < 1e-5);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn midi_monitor_and_one_tap_learn_work_and_persist() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_midi_learn_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        {
+            let (shared, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+            // Normal incoming unmapped CC appears in monitor
+            shared.handle_midi_message(&[0xB0, 33, 127]);
+            let evs = shared.recent_midi_events();
+            assert_eq!(evs.len(), 1);
+            assert_eq!(evs[0].kind, "cc");
+            assert_eq!(evs[0].number, 33);
+            assert_eq!(evs[0].mapped_action, None);
+            assert!(!evs[0].learned);
+
+            // Arm MIDI Learn for Compressor -> next CC (33) intercepts & binds without triggering old state
+            shared.set_midi_learn(Some(MidiLearnTarget::Cc {
+                action: MidiCcAction::Compressor,
+            }));
+            assert!(shared.active_midi_learn().is_some());
+            shared.handle_midi_message(&[0xB0, 33, 127]);
+            assert!(shared.active_midi_learn().is_none(), "Learn should auto-disarm after capture");
+            assert_eq!(
+                shared.get_midi_map().cc.get(&33),
+                Some(&MidiCcAction::Compressor)
+            );
+            assert!(
+                !shared.params.read().unwrap().comp_enabled,
+                "Learn intercept should not misfire the effect during binding"
+            );
+
+            // Next stomp on CC 33 now toggles Compressor live!
+            shared.handle_midi_message(&[0xB0, 33, 127]);
+            assert!(shared.params.read().unwrap().comp_enabled);
+            let last_ev = shared.recent_midi_events().pop().unwrap();
+            assert_eq!(last_ev.mapped_action.as_deref(), Some("compressor"));
+        }
+
+        // Reboot persistence: learned CC 33 -> Compressor persists in midi_map.json
+        {
+            let (restarted, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+            assert_eq!(
+                restarted.get_midi_map().cc.get(&33),
+                Some(&MidiCcAction::Compressor)
+            );
         }
 
         let _ = std::fs::remove_dir_all(&dir);
