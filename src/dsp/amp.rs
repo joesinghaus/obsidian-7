@@ -67,6 +67,20 @@ impl Adaa1 {
         )
     }
 
+    /// ADAA1 for pure bounded Child-Langmuir even-order harmonic bloom `m*v^2 / (1 + m*v^2)`.
+    /// Generates velvety, phase-coherent 2nd & 4th octave singing overtones from a smooth,
+    /// un-squared fundamental tap — zero odd harshness, exact 0.0 in silence, alias-free!
+    #[inline(always)]
+    fn even_bloom(&mut self, x: f32, drive: f32, m: f64) -> f32 {
+        let sm = m.sqrt();
+        let shape = |v: f64| -> f64 {
+            let v2 = v * v;
+            (m * v2) / (1.0 + m * v2)
+        };
+        let antideriv = |v: f64| -> f64 { v - (sm * v).atan() / sm };
+        self.process(x * drive, shape, antideriv)
+    }
+
     /// ADAA1 for asymmetric tube-triode waveshaper `triode_shape(x * drive + bias) - triode_shape(bias)`.
     #[inline(always)]
     fn triode(&mut self, x: f32, drive: f32, bias: f32) -> f32 {
@@ -218,6 +232,8 @@ pub struct MetalAmp {
     // Pre-computed envelope coefficients (ZERO exp() inside the sample loop!)
     clean_att: f32,
     clean_rel: f32,
+    lead_att: f32,
+    lead_rel: f32,
     grid_att: f32,
     grid_rel_rhythm: f32,
     grid_rel_lead: f32,
@@ -262,10 +278,13 @@ pub struct MetalAmp {
     adaa_s2: Adaa1,
     adaa_s3: Adaa1,
     adaa_s4: Adaa1,
+    adaa_lead_bloom: Adaa1,
     adaa_power: Adaa1,
     stage1_bright: TptSvf,
     inter1_hp: OnePoleHp,
     inter1_lp: OnePoleLp,
+    lead_bloom_dc: OnePoleHp,
+    lead_bloom_lp: OnePoleLp,
     inter2_mid_focus: TptSvf,
     inter2_hp: OnePoleHp,
     inter2_lp: OnePoleLp,
@@ -338,6 +357,8 @@ impl MetalAmp {
 
             clean_att: 0.99,
             clean_rel: 0.999,
+            lead_att: 0.99,
+            lead_rel: 0.999,
             grid_att: 0.99,
             grid_rel_rhythm: 0.999,
             grid_rel_lead: 0.999,
@@ -378,10 +399,13 @@ impl MetalAmp {
             adaa_s2: Adaa1::default(),
             adaa_s3: Adaa1::default(),
             adaa_s4: Adaa1::default(),
+            adaa_lead_bloom: Adaa1::default(),
             adaa_power: Adaa1::default(),
             stage1_bright: TptSvf::new(os_sr, SvfMode::HighShelf, 1800.0, 0.707, 2.5),
             inter1_hp: OnePoleHp::new(os_sr, 65.0),
             inter1_lp: OnePoleLp::new(os_sr, 5200.0),
+            lead_bloom_dc: OnePoleHp::new(os_sr, 240.0),
+            lead_bloom_lp: OnePoleLp::new(os_sr, 920.0),
             inter2_mid_focus: TptSvf::new(os_sr, SvfMode::Bell, 1850.0, 1.2, 2.8),
             inter2_hp: OnePoleHp::new(os_sr, 95.0),
             inter2_lp: OnePoleLp::new(os_sr, 4500.0),
@@ -446,6 +470,8 @@ impl MetalAmp {
         let os = self.os_sr as f32;
         self.clean_att = (-1.0 / (0.012 * os)).exp();
         self.clean_rel = (-1.0 / (0.180 * os)).exp();
+        self.lead_att = (-1.0 / (0.0045 * os)).exp();
+        self.lead_rel = (-1.0 / (0.230 * os)).exp();
         self.ac_comp_att = (-1.0 / (0.0012 * os)).exp();
         self.ac_comp_rel = (-1.0 / (0.145 * os)).exp();
         self.ac_fast_att = (-1.0 / (0.0018 * os)).exp();
@@ -504,6 +530,8 @@ impl MetalAmp {
         self.stage1_bright.set_sample_rate(self.os_sr);
         self.inter1_hp.set_cutoff(self.os_sr, 65.0);
         self.inter1_lp.set_cutoff(self.os_sr, 5200.0);
+        self.lead_bloom_dc.set_cutoff(self.os_sr, 240.0);
+        self.lead_bloom_lp.set_cutoff(self.os_sr, 920.0);
         self.inter2_mid_focus.set_sample_rate(self.os_sr);
         self.inter2_hp.set_cutoff(self.os_sr, 95.0);
         self.inter2_lp.set_cutoff(self.os_sr, 4500.0);
@@ -554,10 +582,13 @@ impl MetalAmp {
         self.adaa_s2.reset();
         self.adaa_s3.reset();
         self.adaa_s4.reset();
+        self.adaa_lead_bloom.reset();
         self.adaa_power.reset();
         self.stage1_bright.reset();
         self.inter1_hp.reset();
         self.inter1_lp.reset();
+        self.lead_bloom_dc.reset();
+        self.lead_bloom_lp.reset();
         self.inter2_mid_focus.reset();
         self.inter2_hp.reset();
         self.inter2_lp.reset();
@@ -1002,41 +1033,57 @@ impl MetalAmp {
     #[inline(always)]
     fn process_lead_preamp(&mut self, input: f32, gain: f32) -> f32 {
         let g = gain.clamp(0.0, 1.0);
-        // Smooth, creamy liquid-lead preamp (Mesa Mark IIC+/V & SLO-100 lead lineage):
-        // 1. Subtle pre-stage optical sustain leveler lifts quiet upper-fret legato &
-        //    held bends into the sweet spot without choking pick dynamics.
+        // Creamy, singing liquid-lead preamp (Mesa Mark IIC+/V & SLO-100 / Dumble lineage):
+        // 1. Fast-attack, slow-release optical sustain bloomer lifts quiet upper-fret legato &
+        //    held bends (~10 dB quieter than low-B chugs) into effortless violin-like sustain
+        //    while gently rounding sharp pick transients so attack stays velvety, never clinical.
         let abs_in = input.abs();
         if abs_in > self.clean_env {
-            self.clean_env = self.clean_att * self.clean_env + (1.0 - self.clean_att) * abs_in;
+            self.clean_env = self.lead_att * self.clean_env + (1.0 - self.lead_att) * abs_in;
         } else {
-            self.clean_env = self.clean_rel * self.clean_env + (1.0 - self.clean_rel) * abs_in;
+            self.clean_env = self.lead_rel * self.clean_env + (1.0 - self.lead_rel) * abs_in;
         }
-        let sustain_lift = 1.60 / (1.0 + self.clean_env * 1.90);
+        let sustain_lift = 2.65 / (1.0 + self.clean_env * 3.40);
 
-        let pot = 0.52 + g * 1.15 + g * g * 0.75;
+        // Dynamic grid-conduction bias follower: swells even-order (2nd/4th octave) singing
+        // overtones naturally on sustained bends and vibrato without sputtery cold-clip choke.
+        let pos = input.max(0.0);
+        if pos > self.grid_env {
+            self.grid_env = self.grid_att * self.grid_env + (1.0 - self.grid_att) * pos;
+        } else {
+            self.grid_env =
+                self.grid_rel_lead * self.grid_env + (1.0 - self.grid_rel_lead) * pos;
+        }
+        let dyn_bias = (self.grid_env * 0.45).min(0.24);
 
-        // Stage 1: warm, thick input triode preserving lower-mid fundamental body
-        let mut x = self.stage1_bright.process(input * sustain_lift * 1.95);
-        x = self.adaa_s1.triode(x, 2.15 + g * 2.65, 0.06);
+        let pot = 0.62 + g * 1.18 + g * g * 0.72;
+
+        // Stage 1: vocal-emphasized warm Class-A input triode (creamy 820 Hz pre-emphasis,
+        // zero harsh pick-scratch shelf -> velvety fundamental saturation + rich 2nd harmonic)
+        let mut x = self.stage1_bright.process(input * sustain_lift * 2.25);
+        x = self.adaa_s1.triode(x, 2.15 + g * 2.45, 0.14);
         x = self.inter1_lp.process(self.inter1_hp.process(x));
 
-        // Stage 2: singing vocal presence focus (1.75 kHz) into rich asymmetric saturation
+        // Stage 2: broad singing vocal throat focus (1.22 kHz) into smooth asymmetric triode
+        // (soft enough to keep harmonic roundness instead of flat-topped square-wave H5 buzz)
         x *= pot;
         x = self.inter2_mid_focus.process(x);
-        x = self.adaa_s2.triode(x, 2.35 + g * 4.10, -0.07);
+        x = self
+            .adaa_s2
+            .triode(x, 2.35 + g * 3.55, 0.20 + dyn_bias * 0.45);
         x = self.inter2_lp.process(self.inter2_hp.process(x));
 
-        // Stage 3: liquid, violin-like soft-knee lead saturator (no sputtery cold-clipper
-        // bias choke — pure fluid harmonic bloom and singing sustain!)
-        let s3 = x * (2.30 + g * 3.40);
-        x = self.adaa_s3.alg_clip(s3, 1.0);
+        // Stage 3: velvety liquid lead triode (fluid sustain without harsh odd-harmonic edge)
+        x *= 1.18 + g * 0.68;
+        x = self
+            .adaa_s3
+            .triode(x, 2.15 + g * 2.85, 0.24 + dyn_bias * 0.50);
         x = self.inter3_lp.process(self.cold_dc.process(x));
 
-        // Stage 4: warm cathode-follower harmonic polish
-        x = self.adaa_s4.triode(x, 1.85 + g * 1.45, 0.05);
+        // Stage 4: smooth Class-A cathode-follower polish
+        x = self.adaa_s4.triode(x, 1.80 + g * 1.25, 0.16);
         x = self.stage4_dc.process(x);
-        // Calibrated for a clean ~+2 dB solo boost over Rhythm (never overcooked)
-        x * 0.66
+        x * 0.64
     }
 
     fn update_controls(&mut self, ctrl: &AmpControl) {
@@ -1170,36 +1217,52 @@ impl MetalAmp {
             self.adaa_s2.reset();
             self.adaa_s3.reset();
             self.adaa_s4.reset();
+            self.adaa_lead_bloom.reset();
             self.adaa_power.reset();
             match ctrl.channel {
                 AmpChannel::Rhythm => {
                     self.stage1_bright
                         .set_params(SvfMode::HighShelf, 1800.0, 0.707, 2.5);
+                    self.inter1_hp.set_cutoff(self.os_sr, 65.0);
+                    self.inter1_lp.set_cutoff(self.os_sr, 5200.0);
                     self.inter2_mid_focus
                         .set_params(SvfMode::Bell, 1780.0, 1.15, 3.2);
+                    self.inter2_hp.set_cutoff(self.os_sr, 95.0);
+                    self.inter2_lp.set_cutoff(self.os_sr, 4500.0);
                     self.inter3_lp.set_cutoff(self.os_sr, 4250.0);
                     self.power_low_body
                         .set_params(SvfMode::Bell, 400.0, 0.85, -1.6);
                     self.power_lp.set_cutoff(self.base_sr, 5200.0);
                 }
                 AmpChannel::Lead => {
-                    // Creamy Mesa Mark IIC+/SLO liquid lead: warm input shelf, singing
-                    // 1.35 kHz vocal core (zero 2.5-5 kHz ear-spike), tight 3.75 kHz
-                    // inter-stage fizz tame, and fuller low-mid body for soaring high bends.
+                    // Creamy Mesa Mark IIC+ / SLO-100 singing liquid lead:
+                    // - Warm 820 Hz vocal pre-emphasis + smoother inter-stage LPs (3.5 / 3.4 kHz)
+                    //   kill clinical pick-scratch intermod BEFORE heavy tube saturation
+                    // - Open post-Stage-3/power LPs (4.85 / 5.7 kHz) let pure, tube-generated
+                    //   2nd/3rd/4th/5th singing overtones bloom cleanly into ShadowDark's ribbon
+                    // - Warm +0.8 dB @ 420 Hz chest resonance fattens upper-fret bends
                     self.stage1_bright
-                        .set_params(SvfMode::HighShelf, 1800.0, 0.707, 0.8);
+                        .set_params(SvfMode::Bell, 820.0, 0.72, 2.6);
+                    self.inter1_hp.set_cutoff(self.os_sr, 55.0);
+                    self.inter1_lp.set_cutoff(self.os_sr, 3500.0);
                     self.inter2_mid_focus
-                        .set_params(SvfMode::Bell, 1350.0, 0.78, 2.6);
-                    self.inter3_lp.set_cutoff(self.os_sr, 3750.0);
+                        .set_params(SvfMode::Bell, 1220.0, 0.72, 3.2);
+                    self.inter2_hp.set_cutoff(self.os_sr, 78.0);
+                    self.inter2_lp.set_cutoff(self.os_sr, 3400.0);
+                    self.inter3_lp.set_cutoff(self.os_sr, 4850.0);
                     self.power_low_body
-                        .set_params(SvfMode::Bell, 360.0, 0.85, -1.2);
-                    self.power_lp.set_cutoff(self.base_sr, 4750.0);
+                        .set_params(SvfMode::Bell, 380.0, 0.78, 1.4);
+                    self.power_lp.set_cutoff(self.base_sr, 5600.0);
                 }
                 AmpChannel::Crunch => {
                     // Woody British Laney/Marshall midrange growl (980 Hz), open chime without
                     // 6-10 kHz power-tube fizz (4.55 kHz / 5.45 kHz), and warm vintage low-mid body.
+                    self.inter1_hp.set_cutoff(self.os_sr, 65.0);
+                    self.inter1_lp.set_cutoff(self.os_sr, 5200.0);
                     self.inter2_mid_focus
                         .set_params(SvfMode::Bell, 980.0, 0.78, 2.8);
+                    self.inter2_hp.set_cutoff(self.os_sr, 95.0);
+                    self.inter2_lp.set_cutoff(self.os_sr, 4500.0);
                     self.inter3_lp.set_cutoff(self.os_sr, 4550.0);
                     self.power_low_body
                         .set_params(SvfMode::Bell, 340.0, 0.80, -0.6);
@@ -1291,7 +1354,7 @@ impl MetalAmp {
             let sag_depth = match ctrl.channel {
                 AmpChannel::Crunch => 0.52,
                 AmpChannel::Rhythm => 0.14,
-                AmpChannel::Lead => 0.16,
+                AmpChannel::Lead => 0.38,
                 AmpChannel::Clean | AmpChannel::Acoustic => 0.0,
             };
             let abs_x = pre_out.abs();
@@ -1305,7 +1368,7 @@ impl MetalAmp {
             let power_drive = match ctrl.channel {
                 AmpChannel::Crunch => 2.35 + ctrl.gain.clamp(0.0, 1.0) * 1.35,
                 AmpChannel::Rhythm => 1.26,
-                AmpChannel::Lead => 1.12,
+                AmpChannel::Lead => 1.52,
                 AmpChannel::Clean | AmpChannel::Acoustic => 1.0,
             };
             let s = pre_out * power_drive * rail;
@@ -1322,6 +1385,20 @@ impl MetalAmp {
                     self.cr_flux_state * self.cr_flux_alpha + flux_sat * (1.0 - self.cr_flux_alpha);
                 // Calibrated to match Rhythm/Lead headroom with zero bus clipping even when boosted
                 ((flux_sat * 0.80 + self.cr_flux_state * 0.12) + high) * 0.72
+            } else if ctrl.channel == AmpChannel::Lead {
+                // Spongy, singing EL34/6L6 lead power stage + Class-A Child-Langmuir even-order
+                // harmonic bloom: low-passing the power-tube output at 920 Hz recovers a smooth,
+                // un-squared fundamental whose ADAA1 quadratic bloom injects lush, phase-locked
+                // 2nd & 4th octave singing overtones right at the output (never erased by clipping!).
+                let pt = self.adaa_power.alg_clip(s, 0.62);
+                let fund = self.lead_bloom_lp.process(pt);
+                let bloom_raw = self.adaa_lead_bloom.even_bloom(
+                    fund,
+                    1.68 + ctrl.gain.clamp(0.0, 1.0) * 0.55,
+                    0.98,
+                );
+                let bloom = self.lead_bloom_dc.process(bloom_raw);
+                (pt + bloom * 1.14) * 0.89
             } else {
                 self.adaa_power.alg_clip(s, 0.55)
             }
@@ -1374,7 +1451,7 @@ impl MetalAmp {
         // - Clean / Acoustic / Crunch (0.44): balanced unity headroom
         let out_trim = match ctrl.channel {
             AmpChannel::Rhythm => 0.36,
-            AmpChannel::Lead => 0.41,
+            AmpChannel::Lead => 0.40,
             _ => 0.44,
         };
         x * out_trim

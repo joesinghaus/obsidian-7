@@ -83,6 +83,19 @@ struct CleanAcousticLinearityEval {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct LeadSingingEval {
+    probe_freq_hz: f32,
+    lead_overtone_ratio_db: f32,
+    rhythm_overtone_ratio_db: f32,
+    lead_even_odd_db: f32,
+    rhythm_even_odd_db: f32,
+    lead_h2_rel_db: f32,
+    lead_h3_rel_db: f32,
+    lead_alias_floor_db: f32,
+    pass: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Scorecard {
     run_name: String,
     input_db: f32,
@@ -90,6 +103,8 @@ struct Scorecard {
     patch_note: Option<String>,
     aliasing: AliasingEval,
     linearity: CleanAcousticLinearityEval,
+    #[serde(default)]
+    lead_singing: Option<LeadSingingEval>,
     crunch_touch: Option<CrunchTouchEval>,
     cases: Vec<CaseEval>,
     gates_passed: bool,
@@ -651,6 +666,97 @@ fn run_aliasing_test(sr: u32, input_db: f32) -> AliasingEval {
     }
 }
 
+/// Evaluate Lead channel singing harmonic richness & even-order warmth vs Rhythm on a sustained
+/// high-register lead note (E5 = 659.25 Hz @ -28 dBFS DI, matching real lead bend levels),
+/// plus a 3713 Hz high-gain aliasing check on the Lead channel itself.
+fn run_lead_singing_test(sr: u32, input_db: f32) -> LeadSingingEval {
+    let f0 = 659.25_f32;
+    let len = sr as usize; // 1.0 s
+    let amp_lin = 10.0_f32.powf(-28.0 / 20.0) * std::f32::consts::SQRT_2;
+    let di: Vec<f32> = (0..len)
+        .map(|i| amp_lin * (2.0 * PI * f0 * i as f32 / sr as f32).sin())
+        .collect();
+
+    let dft_mag = |slice: &[f32], freq: f32| -> f64 {
+        let (mut re, mut im) = (0.0_f64, 0.0_f64);
+        let sr_f = sr as f64;
+        for (i, &s) in slice.iter().enumerate() {
+            let ph = 2.0 * std::f64::consts::PI * freq as f64 * i as f64 / sr_f;
+            re += s as f64 * ph.cos();
+            im -= s as f64 * ph.sin();
+        }
+        (re * re + im * im).sqrt() / slice.len() as f64
+    };
+
+    let measure_channel = |ch: &str| -> (f32, f32, f32, f32) {
+        let mut p = RackParams::default();
+        p.apply_channel_defaults(ch);
+        p.input_db = input_db;
+        p.gate_thresh_db = -80.0;
+        p.delay_enabled = false;
+        p.reverb_enabled = false;
+        p.foh_room_thump = true;
+        p.iem_room_thump = true;
+        let (_pre, _post, ol, or_, _, _) = run_dsp(&di, sr, &p);
+        let skip = (sr as usize) / 2;
+        let mono: Vec<f32> = ol[skip..]
+            .iter()
+            .zip(&or_[skip..])
+            .map(|(l, r)| 0.5 * (l + r))
+            .collect();
+        let h1 = dft_mag(&mono, f0).max(1e-12);
+        let h2 = dft_mag(&mono, 2.0 * f0);
+        let h3 = dft_mag(&mono, 3.0 * f0);
+        let h4 = dft_mag(&mono, 4.0 * f0);
+        let h5 = dft_mag(&mono, 5.0 * f0);
+        let ov = (h2 * h2 + h3 * h3 + h4 * h4 + h5 * h5).sqrt();
+        let even = (h2 * h2 + h4 * h4).sqrt();
+        let odd = (h3 * h3 + h5 * h5).sqrt();
+        let ov_db = (20.0 * (ov / h1).max(1e-12).log10()) as f32;
+        let eo_db = (20.0 * (even / odd.max(1e-12)).max(1e-12).log10()) as f32;
+        let h2_db = (20.0 * (h2 / h1).max(1e-12).log10()) as f32;
+        let h3_db = (20.0 * (h3 / h1).max(1e-12).log10()) as f32;
+        (ov_db, eo_db, h2_db, h3_db)
+    };
+
+    let (lead_ov, lead_eo, lead_h2, lead_h3) = measure_channel("lead");
+    let (rhy_ov, rhy_eo, _, _) = measure_channel("rhythm");
+
+    // 3713 Hz high-gain aliasing check specifically on the Lead channel
+    let af0 = 3713.0_f32;
+    let alen = (sr as usize * 3) / 2;
+    let adi: Vec<f32> = (0..alen)
+        .map(|i| 0.3548 * (2.0 * PI * af0 * i as f32 / sr as f32).sin())
+        .collect();
+    let mut ap = RackParams::default();
+    ap.apply_channel_defaults("lead");
+    ap.input_db = input_db;
+    ap.gate_thresh_db = -80.0;
+    ap.gain = 0.85;
+    ap.delay_enabled = false;
+    ap.reverb_enabled = false;
+    let (_pre, _post, aol, aor, _, _) = run_dsp(&adi, sr, &ap);
+    let amono: Vec<f32> = aol.iter().zip(&aor).map(|(l, r)| 0.5 * (l + r)).collect();
+    let lead_alias = measure_alias_floor_db(&amono[(sr as usize) / 4..], sr, af0);
+
+    // Singing Lead targets:
+    // - Richer overtone bloom than -9.0 dB (old sterile lead sat around -13.5 dB!)
+    // - Stronger even-order (2nd/4th) harmonic warmth than Rhythm (E/O >= -1.5 dB)
+    // - Clean alias floor <= -55 dB
+    let pass = lead_ov >= -9.0 && lead_eo >= -1.5 && lead_alias <= -55.0;
+    LeadSingingEval {
+        probe_freq_hz: f0,
+        lead_overtone_ratio_db: r1(lead_ov),
+        rhythm_overtone_ratio_db: r1(rhy_ov),
+        lead_even_odd_db: r1(lead_eo),
+        rhythm_even_odd_db: r1(rhy_eo),
+        lead_h2_rel_db: r1(lead_h2),
+        lead_h3_rel_db: r1(lead_h3),
+        lead_alias_floor_db: r1(lead_alias),
+        pass,
+    }
+}
+
 /// Measure pre-cab odd-order THD & two-tone IMD3 on Acoustic and Clean channels at hot -6 dBFS DI,
 /// catching power-stage clipping even when downstream cab IR attenuation hides it on output meters.
 fn run_clean_acoustic_linearity_test(sr: u32) -> CleanAcousticLinearityEval {
@@ -922,6 +1028,7 @@ fn main() {
 
     let aliasing = run_aliasing_test(48_000, input_db);
     let linearity = run_clean_acoustic_linearity_test(48_000);
+    let lead_singing = run_lead_singing_test(48_000, input_db);
     let mut cases = Vec::new();
     let mut crunch_touch: Option<CrunchTouchEval> = None;
     let mut gate_failures = Vec::new();
@@ -938,6 +1045,14 @@ fn main() {
             linearity.acoustic_imd3_db,
             linearity.clean_odd_thd_db,
             linearity.clean_imd3_db,
+        ));
+    }
+    if !lead_singing.pass {
+        gate_failures.push(format!(
+            "Lead singing harmonic probe failed (659 Hz): Ov/H1 {:+.1} dB (min -9.0), E/O {:+.1} dB (min -1.5), alias {:+.1} dB (max -55.0)",
+            lead_singing.lead_overtone_ratio_db,
+            lead_singing.lead_even_odd_db,
+            lead_singing.lead_alias_floor_db,
         ));
     }
 
@@ -1215,6 +1330,7 @@ fn main() {
         patch_note: patch_str,
         aliasing: aliasing.clone(),
         linearity: linearity.clone(),
+        lead_singing: Some(lead_singing.clone()),
         crunch_touch: crunch_touch.clone(),
         cases: cases.clone(),
         gates_passed: gate_failures.is_empty(),
@@ -1246,6 +1362,17 @@ fn main() {
         linearity.clean_odd_thd_db,
         linearity.clean_imd3_db,
         if linearity.pass { "PASS" } else { "FAIL" }
+    );
+    println!(
+        "  Lead Singing Probe (659 Hz @ -28 dBFS): Ov/H1 {:+.1} dB (Rhy {:+.1}) | E/O {:+.1} dB (Rhy {:+.1}) | H2 {:+.1} H3 {:+.1} | alias {:+.1} dB [{}]",
+        lead_singing.lead_overtone_ratio_db,
+        lead_singing.rhythm_overtone_ratio_db,
+        lead_singing.lead_even_odd_db,
+        lead_singing.rhythm_even_odd_db,
+        lead_singing.lead_h2_rel_db,
+        lead_singing.lead_h3_rel_db,
+        lead_singing.lead_alias_floor_db,
+        if lead_singing.pass { "PASS" } else { "WARN" }
     );
     if let Some(ct) = &crunch_touch {
         println!(

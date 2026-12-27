@@ -1760,4 +1760,82 @@ mod tests {
             "Clean channel chord IMD3 too high on -6 dBFS input: {imd3_db:.1} dB"
         );
     }
+
+    #[test]
+    fn lead_channel_produces_rich_even_singing_overtones_compared_to_rhythm() {
+        let sr = 48_000.0_f64;
+        let f0 = 659.25_f64; // High-register E5 lead bend
+        let n_total = 32_768usize;
+        let skip = 16_384usize;
+        // Realistic -28 dBFS high-fret lead DI level with -3 dB input trim
+        let amp_lin = 10.0_f64.powf(-31.0 / 20.0) * std::f64::consts::SQRT_2;
+
+        let dft_mag = |slice: &[f32], freq: f64| -> f64 {
+            let (mut re, mut im) = (0.0_f64, 0.0_f64);
+            for (i, &s) in slice.iter().enumerate() {
+                let ph = 2.0 * std::f64::consts::PI * freq * i as f64 / sr;
+                re += s as f64 * ph.cos();
+                im -= s as f64 * ph.sin();
+            }
+            (re * re + im * im).sqrt() / slice.len() as f64
+        };
+
+        let measure = |ch: AmpChannel, cab_preset: BuiltinCab, ch_str: &str| -> (f64, f64, f64) {
+            let strip = crate::preset::ChannelStrip::default_for(ch_str);
+            let ctrl = AmpControl {
+                channel: ch,
+                gain: strip.gain,
+                tight_hz: strip.tight_hz,
+                boost: strip.boost,
+                bass: strip.bass,
+                mid: strip.mid,
+                treble: strip.treble,
+                depth: strip.depth,
+                presence: strip.presence,
+                oversample: true,
+                ..AmpControl::default()
+            };
+            let mut amp = MetalAmp::new(sr);
+            let mut cab = CabConvolver::new();
+            let ir = synthesize_builtin_ir(cab_preset, sr);
+            cab.prepare(512, &ir);
+
+            let mut buf = Vec::with_capacity(n_total);
+            for n in 0..n_total {
+                let x = (amp_lin * (2.0 * std::f64::consts::PI * f0 * n as f64 / sr).sin()) as f32;
+                buf.push(amp.process(x, &ctrl));
+            }
+            cab.process_block_in_place(&mut buf);
+            let slice = &buf[skip..];
+            let h1 = dft_mag(slice, f0).max(1e-12);
+            let h2 = dft_mag(slice, 2.0 * f0);
+            let h3 = dft_mag(slice, 3.0 * f0);
+            let h4 = dft_mag(slice, 4.0 * f0);
+            let h5 = dft_mag(slice, 5.0 * f0);
+            let ov_db = 20.0 * ((h2 * h2 + h3 * h3 + h4 * h4 + h5 * h5).sqrt() / h1).max(1e-12).log10();
+            let eo_db = 20.0
+                * ((h2 * h2 + h4 * h4).sqrt() / (h3 * h3 + h5 * h5).sqrt().max(1e-12))
+                    .max(1e-12)
+                    .log10();
+            let h2_db = 20.0 * (h2 / h1).max(1e-12).log10();
+            (ov_db, eo_db, h2_db)
+        };
+
+        let (lead_ov, lead_eo, lead_h2) = measure(AmpChannel::Lead, BuiltinCab::ShadowDark, "lead");
+        let (_rhy_ov, rhy_eo, rhy_h2) =
+            measure(AmpChannel::Rhythm, BuiltinCab::ObsidianV30, "rhythm");
+
+        assert!(
+            lead_ov > -9.0,
+            "Lead high-register overtone richness too sterile: Ov/H1 = {lead_ov:.1} dB"
+        );
+        assert!(
+            lead_eo > rhy_eo + 6.0,
+            "Lead must be substantially richer in singing even-order harmonics than Rhythm: Lead E/O = {lead_eo:.1} dB vs Rhythm {rhy_eo:.1} dB"
+        );
+        assert!(
+            lead_h2 > rhy_h2 + 6.0,
+            "Lead 2nd-harmonic singing octave too weak: Lead H2 = {lead_h2:.1} dB vs Rhythm {rhy_h2:.1} dB"
+        );
+    }
 }

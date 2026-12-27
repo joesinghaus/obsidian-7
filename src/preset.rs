@@ -167,15 +167,16 @@ impl ChannelStrip {
             }
             "lead" => {
                 s.boost = true;
-                s.tight_hz = 135.0;
-                s.gain = 0.72;
-                s.bass = 0.54;
-                s.mid = 0.58;
-                s.treble = 0.52;
-                s.depth = 0.54;
-                s.presence = 0.50;
-                s.gate_thresh_db = -56.0;
-                s.chug_tamer = 0.25;
+                s.tight_hz = 115.0;
+                s.gain = 0.74;
+                s.bass = 0.52;
+                s.mid = 0.54;
+                s.treble = 0.54;
+                s.depth = 0.52;
+                s.presence = 0.52;
+                s.gate_thresh_db = -64.0;
+                s.gate_release_ms = 115.0;
+                s.chug_tamer = 0.12;
                 s.builtin_cab = "shadow_dark".to_string();
                 s.active_ir_name = BuiltinCab::ShadowDark.name().to_string();
             }
@@ -1020,14 +1021,14 @@ impl ObsidianPreset {
             "lead" => {
                 self.chorus_enabled = false;
                 self.delay_enabled = true;
-                self.delay_time_ms = 380.0;
-                self.delay_feedback = 0.40;
+                self.delay_time_ms = 390.0;
+                self.delay_feedback = 0.42;
                 self.delay_mix = 0.30;
-                self.delay_duck = 0.68;
+                self.delay_duck = 0.62;
                 self.reverb_enabled = true;
-                self.reverb_decay = 0.62;
-                self.reverb_tone_hz = 4200.0;
-                self.reverb_mix = 0.20;
+                self.reverb_decay = 0.66;
+                self.reverb_tone_hz = 3600.0;
+                self.reverb_mix = 0.22;
             }
             _ => {
                 self.chorus_enabled = false;

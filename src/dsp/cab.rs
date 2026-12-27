@@ -297,7 +297,9 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
         }
 
         // Physical dual-mic + modal paper-cone impulse response synthesizer for ShadowDark:
-        // Royer R121 ribbon (58%) + off-axis SM57 (42%) on closed-back Baltic birch 4x12 V30.
+        // Royer R121 ribbon (60%) + smooth off-axis SM57 cone-edge (40%) on closed-back
+        // Baltic birch 4x12 — voiced for creamy, singing vocal leads with rich 1.0-2.6 kHz
+        // harmonic bloom, warm lower-mid body, and silky fizz-free ribbon top-end rolloff.
         BuiltinCab::ShadowDark => {
             let cab_refl: &[(f64, f32)] = &[
                 (0.00050, -0.090),
@@ -312,24 +314,25 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
                 build_dual_mic_impulses(BUILTIN_IR_LEN, sr, 0.000042, cab_refl, 0.82);
 
             let mut f121 = [
-                TptSvf::new(sr, SvfMode::HighPass, 60.0, 0.80, 0.0),
-                TptSvf::new(sr, SvfMode::Bell, 365.0, 0.78, 3.0),
-                TptSvf::new(sr, SvfMode::Bell, 1380.0, 0.72, -8.2),
-                TptSvf::new(sr, SvfMode::Bell, 2200.0, 0.95, -1.0),
-                TptSvf::new(sr, SvfMode::LowPass, 4700.0, 0.76, 0.0),
-                TptSvf::new(sr, SvfMode::LowPass, 5800.0, 0.707, 0.0),
-                TptSvf::new(sr, SvfMode::LowPass, 7100.0, 0.707, 0.0),
+                TptSvf::new(sr, SvfMode::HighPass, 62.0, 0.80, 0.0),
+                TptSvf::new(sr, SvfMode::Bell, 340.0, 0.78, 2.6),
+                TptSvf::new(sr, SvfMode::Bell, 700.0, 0.85, -1.6),
+                TptSvf::new(sr, SvfMode::Bell, 1550.0, 0.72, 1.6),
+                TptSvf::new(sr, SvfMode::LowPass, 5000.0, 0.72, 0.0),
+                TptSvf::new(sr, SvfMode::LowPass, 6200.0, 0.707, 0.0),
+                TptSvf::new(sr, SvfMode::LowPass, 7400.0, 0.707, 0.0),
             ];
             apply_filter_chain(&mut mic121, &mut f121);
 
             let mut f57 = [
                 TptSvf::new(sr, SvfMode::HighPass, 72.0, 0.82, 0.0),
-                TptSvf::new(sr, SvfMode::Bell, 385.0, 0.82, 2.0),
-                TptSvf::new(sr, SvfMode::Bell, 1340.0, 0.74, -7.2),
-                TptSvf::new(sr, SvfMode::Bell, 3300.0, 1.05, 1.6),
-                TptSvf::new(sr, SvfMode::LowPass, 5200.0, 0.76, 0.0),
-                TptSvf::new(sr, SvfMode::LowPass, 6300.0, 0.707, 0.0),
-                TptSvf::new(sr, SvfMode::LowPass, 7600.0, 0.707, 0.0),
+                TptSvf::new(sr, SvfMode::Bell, 360.0, 0.80, 1.8),
+                TptSvf::new(sr, SvfMode::Bell, 780.0, 0.85, -1.5),
+                TptSvf::new(sr, SvfMode::Bell, 2100.0, 0.72, 1.8),
+                TptSvf::new(sr, SvfMode::Bell, 3250.0, 1.10, -1.4),
+                TptSvf::new(sr, SvfMode::LowPass, 5400.0, 0.72, 0.0),
+                TptSvf::new(sr, SvfMode::LowPass, 6600.0, 0.707, 0.0),
+                TptSvf::new(sr, SvfMode::LowPass, 7800.0, 0.707, 0.0),
             ];
             apply_filter_chain(&mut mic57, &mut f57);
 
@@ -340,19 +343,19 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
                 .collect();
 
             let cone_modes: &[(f64, f64, f64, f64)] = &[
-                (330.0, 0.0022, 0.0065, 0.5),
-                (510.0, 0.0020, -0.0050, 1.6),
-                (740.0, 0.0018, 0.0070, 2.4),
-                (1080.0, 0.0016, -0.0075, 0.9),
-                (1420.0, 0.0015, -0.0090, 2.2),
-                (1880.0, 0.0014, 0.0075, 0.7),
+                (330.0, 0.0022, 0.0085, 0.5),
+                (510.0, 0.0020, -0.0070, 1.6),
+                (740.0, 0.0018, 0.0085, 2.4),
+                (1080.0, 0.0016, -0.0090, 0.9),
+                (1420.0, 0.0015, -0.0085, 2.2),
+                (1880.0, 0.0014, 0.0090, 0.7),
                 (2360.0, 0.0012, 0.0085, 1.8),
-                (2960.0, 0.0011, -0.0065, 2.9),
-                (3650.0, 0.0009, 0.0075, 1.2),
+                (2960.0, 0.0011, -0.0070, 2.9),
+                (3650.0, 0.0009, 0.0055, 1.2),
                 (4550.0, 0.0008, 0.0060, 2.1),
             ];
             add_damped_modes(&mut ir, sr, 0.00022, 0.00045, cone_modes);
-            add_diffuse_reflections(&mut ir, sr, 0x5D0A_121B, 0.0022, 0.012, 0.0040, 0.020, 220.0, 3200.0);
+            add_diffuse_reflections(&mut ir, sr, 0x5D0A_121B, 0.0022, 0.012, 0.0040, 0.024, 220.0, 3400.0);
 
             let mut post_cab = [
                 TptSvf::new(sr, SvfMode::HighPass, 54.0, 0.75, 0.0),
