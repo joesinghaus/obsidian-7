@@ -20,34 +20,68 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const INDEX_HTML: &str = include_str!("pwa/index.html");
+const ICON_192_PNG: &[u8] = include_bytes!("pwa/icon-192.png");
+const ICON_512_PNG: &[u8] = include_bytes!("pwa/icon-512.png");
+const ICON_512_MASKABLE_PNG: &[u8] = include_bytes!("pwa/icon-512-maskable.png");
 
 const MANIFEST_JSON: &str = r##"{
+  "id": "/",
   "name": "Obsidian-7 Rack",
   "short_name": "Obsidian-7",
   "description": "7-String Metal Amplifier & Live IEM Rack Controller",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#08080b",
   "theme_color": "#08080b",
   "icons": [
     {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
       "src": "/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "purpose": "any"
     }
   ]
 }"##;
 
 const SERVICE_WORKER_JS: &str = r#"
-const CACHE = 'obsidian7-pwa-v3';
-const ASSETS = ['/', '/manifest.json', '/icon.svg'];
+const CACHE = 'obsidian7-pwa-v4';
+const ASSETS = [
+  '/',
+  '/manifest.json',
+  '/icon.svg',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/icon-512-maskable.png'
+];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
-  e.waitUntil(self.clients.claim());
+  e.waitUntil(
+    caches.keys()
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
 });
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || e.request.url.includes('/api/') || e.request.url.includes('/ws')) return;
@@ -127,6 +161,9 @@ pub fn build_router(shared: Arc<RackShared>) -> Router {
         .route("/manifest.json", get(serve_manifest))
         .route("/sw.js", get(serve_sw))
         .route("/icon.svg", get(serve_icon))
+        .route("/icon-192.png", get(serve_icon_192))
+        .route("/icon-512.png", get(serve_icon_512))
+        .route("/icon-512-maskable.png", get(serve_icon_512_maskable))
         .route("/api/state", get(api_get_state))
         .route("/api/diagnostics", get(api_diagnostics))
         .route("/api/patch", post(api_patch_params))
@@ -168,7 +205,47 @@ async fn serve_sw() -> Response {
 }
 
 async fn serve_icon() -> Response {
-    ([(header::CONTENT_TYPE, "image/svg+xml")], ICON_SVG).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        ICON_SVG,
+    )
+        .into_response()
+}
+
+async fn serve_icon_192() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        ICON_192_PNG,
+    )
+        .into_response()
+}
+
+async fn serve_icon_512() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        ICON_512_PNG,
+    )
+        .into_response()
+}
+
+async fn serve_icon_512_maskable() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        ICON_512_MASKABLE_PNG,
+    )
+        .into_response()
 }
 
 async fn api_get_state(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
@@ -1254,5 +1331,50 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             Ok(()) => shared.broadcast_notice("ok", "Removed song from setlist"),
             Err(e) => shared.broadcast_notice("err", e),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_png_dimensions(bytes: &[u8], expected_w: u32, expected_h: u32) {
+        const PNG_SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
+        assert!(bytes.len() >= 24, "PNG buffer too short");
+        assert_eq!(&bytes[..8], PNG_SIG, "invalid PNG signature");
+        assert_eq!(&bytes[12..16], b"IHDR", "missing PNG IHDR chunk");
+        let w = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+        let h = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+        assert_eq!((w, h), (expected_w, expected_h));
+    }
+
+    #[test]
+    fn pwa_icons_are_valid_pngs_with_expected_dimensions() {
+        assert_png_dimensions(ICON_192_PNG, 192, 192);
+        assert_png_dimensions(ICON_512_PNG, 512, 512);
+        assert_png_dimensions(ICON_512_MASKABLE_PNG, 512, 512);
+    }
+
+    #[test]
+    fn pwa_manifest_meets_chrome_installability_requirements() {
+        let v: serde_json::Value =
+            serde_json::from_str(MANIFEST_JSON).expect("manifest.json must be valid JSON");
+        assert_eq!(v["display"], "standalone");
+        assert_eq!(v["start_url"], "/");
+        let icons = v["icons"].as_array().expect("manifest icons array");
+        let has_192_png = icons.iter().any(|i| {
+            i["src"] == "/icon-192.png" && i["sizes"] == "192x192" && i["type"] == "image/png"
+        });
+        let has_512_png = icons.iter().any(|i| {
+            i["src"] == "/icon-512.png" && i["sizes"] == "512x512" && i["type"] == "image/png"
+        });
+        let has_maskable = icons.iter().any(|i| {
+            i["src"] == "/icon-512-maskable.png"
+                && i["sizes"] == "512x512"
+                && i["purpose"] == "maskable"
+        });
+        assert!(has_192_png, "missing 192x192 PNG icon");
+        assert!(has_512_png, "missing 512x512 PNG icon");
+        assert!(has_maskable, "missing 512x512 maskable PNG icon");
     }
 }

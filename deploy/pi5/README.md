@@ -76,13 +76,42 @@ sudo ~/obsidian-7/deploy/pi5/setup_wired_fallback.sh
 ```
 
 - **Hotspot SSID:** `Obsidian7-Rack` (override with `OBSIDIAN_SSID=...`, country with `OBSIDIAN_COUNTRY=...`) / **Pass:** your chosen `OBSIDIAN_PASS`
-- **Soundcheck Wi-Fi PWA URL:** `http://10.77.0.1` or `http://obsidian-rack.local`
+- **Soundcheck Wi-Fi PWA URL:** `http://10.77.0.1` or `http://obsidian-rack.local` (upgrades to `https://` automatically once Step 4 below is enabled)
 - **Zero-RF Wired Fallback URL (even during Show Mode):** `http://10.77.1.1` or `http://obsidian-rack.local` (plug your phone/Mac directly into the Pi 5 Ethernet port—no router needed)
-- On Android Chrome: open the URL → tap `⋮` → **Add to Home screen**.
 
 ---
 
-## 4. Gig Workflow & Power-Cut-Safe Read-Only Mode
+## 4. Enable Local HTTPS for True Fullscreen PWA Install (`mkcert` + Caddy)
+
+Chrome on Android only allows full standalone PWA installation (**Install app**, no address bar + Service Worker offline caching) over **HTTPS**. Using `mkcert` + Caddy gives you trusted local HTTPS offline on stage with **< 0.05% CPU** (hardware AES-GCM on Pi 5, zero audio impact) and full **Read-Only Gig Mode** compatibility (`auto_https off`, `persist_config off`).
+
+**Security model:** Your private CA key (`rootCA-key.pem`) stays strictly on your Mac. Only the public `obsidian-7-rootCA.pem` goes to your phone once, and only the leaf cert+key scoped to `obsidian-rack.local` / `10.77.0.1` / `10.77.1.1` goes to the Pi.
+
+```bash
+# 1. On your Mac (one-time): install mkcert and generate certs under ./certs/ (git-ignored)
+brew install mkcert
+./deploy/pi5/generate_https_certs.sh
+
+# 2. Trust ONLY the PUBLIC CA cert on your phone (one-time):
+#    Copy ./certs/obsidian-7-rootCA.pem (NEVER rootCA-key.pem!) to your phone:
+#    - Android: Settings -> Security -> Encryption & credentials -> Install a certificate -> CA certificate
+#    - iOS:     AirDrop -> Install Profile -> Settings -> General -> About -> Certificate Trust Settings
+
+# 3. Deploy ONLY the leaf cert+key to the Pi 5 & enable Caddy TLS on :443 (auto-redirects :80 -> :443):
+./deploy/pi5/generate_https_certs.sh --deploy pi@obsidian-rack.local
+```
+
+- Open **`https://obsidian-rack.local`** (or `https://10.77.0.1`) on Android Chrome → tap `⋮` → **Install app** (true fullscreen standalone PWA with zero browser chrome).
+- **Check status / revert to plain HTTP anytime on the Pi:**
+  ```bash
+  ~/obsidian-7/deploy/pi5/setup_https.sh status
+  sudo ~/obsidian-7/deploy/pi5/setup_https.sh disable
+  ```
+- **Test HTTPS PWA install from your Mac over home Wi-Fi:** Pass your Mac's LAN IP to `./deploy/pi5/generate_https_certs.sh <mac-lan-ip>`, run `obsidian-rack --port 8080`, then `caddy run --config ./certs/Caddyfile.local` and open `https://<mac-lan-ip>:8443` on your phone.
+
+---
+
+## 5. Gig Workflow & Power-Cut-Safe Read-Only Mode
 
 - **Soundcheck:** Connect Android to `Obsidian7-Rack`, set MOTU M4 input gain to hit the `-12 to -6 dBFS` green sweet spot, balance FOH (`Mix Cut`) vs IEM (`Room Thump`) trims, and verify your setlist on the **STAGE** tab.
 - **Showtime:** Tap **RADIO SILENCE** on `I/O & RIG`. The Pi disables its Wi-Fi radio (`rfkill block wifi`) for zero RF noise; audio, FCB1010 MIDI, and wired Ethernet (`http://10.77.1.1`) keep running uninterrupted. Power-cycling the rack re-enables Wi-Fi for the next soundcheck.
@@ -100,7 +129,7 @@ sudo ~/obsidian-7/deploy/pi5/setup_wired_fallback.sh
 
 ---
 
-## 5. Backing Up & Syncing Presets, Setlists & Custom IRs
+## 6. Backing Up & Syncing Presets, Setlists & Custom IRs
 
 All runtime user data on the Pi lives in `/var/lib/obsidian-7/` (`last_state.json`, `presets.json`, `setlist.json`, `irs/*.wav`) and survives binary updates untouched.
 
@@ -119,7 +148,7 @@ All runtime user data on the Pi lives in `/var/lib/obsidian-7/` (`last_state.jso
 
 ---
 
-## 6. Quick Diagnostics on the Pi
+## 7. Quick Diagnostics on the Pi
 
 ```bash
 # Watch live boot, MOTU M4 lock, and MIDI port status

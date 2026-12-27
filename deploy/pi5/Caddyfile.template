@@ -1,0 +1,21 @@
+# Obsidian-7 Raspberry Pi 5 local HTTPS reverse proxy (Caddy v2).
+#
+# Designed for offline stage rigs & Read-Only Gig Mode (OverlayFS):
+#   - `auto_https off` prevents ACME/Let's Encrypt internet lookups.
+#   - `persist_config off` and `admin off` prevent disk writes at runtime.
+#   - Proxies both HTTP and WebSockets (`/ws`) transparently to obsidian-rack.
+
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:80 {
+	redir https://{host}{uri} 308
+}
+
+:443 {
+	tls /etc/obsidian-7/tls/cert.pem /etc/obsidian-7/tls/key.pem
+	reverse_proxy 127.0.0.1:8080
+}

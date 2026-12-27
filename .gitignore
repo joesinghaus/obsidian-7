@@ -2,6 +2,7 @@
 /renders
 /test_samples
 /backups
+/certs
 /eval/golden_dis/*.wav
 /eval/runs
 .DS_Store
