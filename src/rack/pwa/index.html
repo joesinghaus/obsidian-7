@@ -1024,7 +1024,7 @@
     <!-- Full-Screen Stage Tuner when Tuner ON inside HUD -->
     <div class="hud-tuner-overlay" id="hud-tuner-overlay">
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <span style="font-size:11px;font-weight:900;letter-spacing:0.12em;color:#9ea3b4;">STAGE CHROMATIC TUNER • A4 = 440 Hz (MIDI CC 65)</span>
+        <span style="font-size:11px;font-weight:900;letter-spacing:0.12em;color:#9ea3b4;">TUNER • 440 Hz</span>
         <div class="pill-row">
           <button class="pill warn-on" id="hud-tuner-mute" style="padding:5px 10px;font-size:10.5px;" onclick="toggleBool('tuner_mute')">MUTED</button>
           <button class="pill" style="padding:5px 10px;font-size:10.5px;" onclick="patch({tuner_enabled:false})">DONE</button>
@@ -1033,7 +1033,7 @@
       <div class="hud-tuner-body">
         <div class="hud-tuner-note-box">
           <div class="hud-tuner-note" id="hud-tuner-note">--</div>
-          <div id="hud-tuner-sub" style="font-size:11px;font-family:ui-monospace,monospace;color:#cbd5e1;margin-top:4px;white-space:nowrap;">Pluck a string...</div>
+          <div id="hud-tuner-sub" style="font-size:11px;font-family:ui-monospace,monospace;color:#cbd5e1;margin-top:4px;white-space:nowrap;">Listening...</div>
           <div class="hud-tuner-badge" id="hud-tuner-dir" style="display:none;">IN TUNE</div>
         </div>
         <div>
@@ -1185,7 +1185,7 @@
       <!-- STAGE CHROMATIC TUNER DRAWER (visible when Tuner ON / MIDI CC 65) -->
       <div id="tuner-drawer" style="display:none;margin-top:9px;padding:12px;border-radius:3px;background:#07070a;border:2px solid #3cd47e;box-shadow:0 8px 24px rgba(0,0,0,0.85);">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-          <span style="font-size:10px;font-weight:800;letter-spacing:0.08em;color:#94a3b8;">CHROMATIC TUNER • A4=440 (CC 65)</span>
+          <span style="font-size:10px;font-weight:800;letter-spacing:0.08em;color:#94a3b8;">TUNER • 440 Hz</span>
           <div class="pill-row">
             <button class="pill warn-on" id="btn-tuner-mute" style="padding:4px 8px;font-size:10px;" onclick="toggleBool('tuner_mute')">MUTED</button>
             <button class="pill" style="padding:4px 8px;font-size:10px;" onclick="patch({tuner_enabled:false})">DONE</button>
@@ -1193,7 +1193,7 @@
         </div>
         <div style="text-align:center;margin:4px 0 10px;">
           <div id="tuner-note" style="font-size:52px;font-weight:900;line-height:1;color:#94a3b8;font-family:ui-monospace,monospace;">--</div>
-          <div id="tuner-sub" style="font-size:12px;color:#cbd5e1;margin-top:4px;font-family:ui-monospace,monospace;">Pluck an open string...</div>
+          <div id="tuner-sub" style="font-size:12px;color:#cbd5e1;margin-top:4px;font-family:ui-monospace,monospace;">Listening...</div>
         </div>
         <div style="position:relative;height:26px;background:#07090d;border-radius:6px;border:1px solid #262e40;overflow:hidden;">
           <div style="position:absolute;left:47%;width:6%;top:0;bottom:0;background:rgba(76,217,130,0.22);border-left:1px solid rgba(76,217,130,0.65);border-right:1px solid rgba(76,217,130,0.65);"></div>
@@ -1256,7 +1256,7 @@
           </div>
         </div>
         <div class="tap-row">
-          <button class="tap-btn" onclick="tapTempo()">TAP TEMPO <span style="font-size:10px;opacity:0.75;">(CC 64)</span></button>
+          <button class="tap-btn" onclick="tapTempo()">TAP TEMPO</button>
           <div class="bpm-box">
             <button class="bpm-nudge" onclick="nudgeBpm(-1)">−</button>
             <div class="bpm-readout">
@@ -1270,7 +1270,7 @@
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip"></span>Setlist (Number ↔ Song Map)</div>
+          <div class="card-title"><span class="card-pip"></span>Setlist</div>
           <div class="pill-row">
             <button class="pill ok-on" onclick="openSongEditor(-1)">+ SONG</button>
             <button class="pill" onclick="exportSetlistJson()">EXPORT</button>
@@ -1361,7 +1361,7 @@
         </div>
         <div id="in-cal-box" onclick="resetInputPeak()" style="margin-top:10px;padding:8px 10px;border-radius:3px;background:#090a0d;border:1px solid #262832;cursor:pointer;">
           <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-bottom:5px;">
-            <span style="color:var(--muted);font-weight:700;">DI LEVEL <span style="font-weight:500;">(target -12 to -6 dBFS)</span></span>
+            <span style="color:var(--muted);font-weight:700;">DI LEVEL</span>
             <span id="in-cal-badge" style="font-weight:800;font-family:ui-monospace,monospace;color:var(--muted);">-- dB • IDLE</span>
           </div>
           <div style="position:relative;height:9px;background:#090b10;border-radius:4px;overflow:hidden;border:1px solid #232938;">
@@ -1409,7 +1409,7 @@
     <section class="page" id="page-eq">
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:var(--eq)"></span>Mark V 5-Band Graphic EQ</div>
+          <div class="card-title"><span class="card-pip" style="background:var(--eq)"></span>5-Band Graphic EQ</div>
           <button class="pill" id="btn-geq" onclick="toggleBool('mark_eq_enabled')">EQ OFF</button>
         </div>
         <div class="pill-row" style="margin-bottom:10px;">
@@ -1429,7 +1429,7 @@
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip"></span>Cabinet IR Convolver</div>
+          <div class="card-title"><span class="card-pip"></span>Cabinet IR</div>
           <div style="display:flex;gap:6px;">
             <button class="pill" id="btn-dual-cab" onclick="toggleBool('dual_cab_enabled')">CAB B OFF</button>
             <button class="pill" id="btn-cab" onclick="toggleBool('cab_enabled')">CAB ON</button>
@@ -1449,7 +1449,7 @@
 
         <div id="dual-cab-box" style="margin-top:10px;padding-top:10px;border-top:1px solid #242a38;">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-            <span style="font-size:11px;font-weight:700;letter-spacing:.06em;color:#8bbce8;">DUAL CAB B (BLEND &amp; STEREO PAN)</span>
+            <span style="font-size:11px;font-weight:700;letter-spacing:.06em;color:#8bbce8;">CAB B</span>
             <button class="pill" id="btn-cab-align" onclick="toggleBool('cab_auto_align')">PHASE ALIGN</button>
           </div>
           <div class="pill-row" style="margin-bottom:8px;">
@@ -1472,7 +1472,7 @@
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip"></span>Chug Tamer (170 Hz)</div>
+          <div class="card-title"><span class="card-pip"></span>Chug Tamer</div>
           <span id="chug-gr-txt" style="font-family:monospace;font-size:12px;color:var(--accent);">GR -0.0 dB</span>
         </div>
         <div class="ctrl">
@@ -1487,7 +1487,7 @@
     <section class="page" id="page-fx">
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#e16cff"></span>Drop-Tune Pitch (Pre-Amp)</div>
+          <div class="card-title"><span class="card-pip" style="background:#e16cff"></span>Drop-Tune</div>
           <span class="ctrl-val" id="v-drop_semitones">OFF</span>
         </div>
         <div class="pill-row" style="margin-bottom:10px;">
@@ -1505,21 +1505,21 @@
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#ffc648"></span>Auto-Engage Wah <span id="wah-led" style="color:#475569;margin-left:4px;">●</span></div>
+          <div class="card-title"><span class="card-pip" style="background:#ffc648"></span>Wah <span id="wah-led" style="color:#475569;margin-left:4px;">●</span></div>
           <div class="pill-row">
             <button class="pill" id="btn-wah" onclick="toggleBool('wah_enabled')">MANUAL</button>
             <button class="pill" id="btn-wah-auto" onclick="toggleBool('wah_auto_engage')">AUTO</button>
           </div>
         </div>
         <div class="slider-grid">
-          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">PEDAL (CC 4/11/27)</span><span class="ctrl-val" id="v-wah_pos">0%</span></div><input type="range" id="s-wah_pos" min="0" max="1" step="0.01" oninput="setNum('wah_pos', this.value)" /></div>
+          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">PEDAL</span><span class="ctrl-val" id="v-wah_pos">0%</span></div><input type="range" id="s-wah_pos" min="0" max="1" step="0.01" oninput="setNum('wah_pos', this.value)" /></div>
           <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">Q PEAK</span><span class="ctrl-val" id="v-wah_q">5.0</span></div><input type="range" id="s-wah_q" min="0" max="1" step="0.01" oninput="setNum('wah_q', this.value)" /></div>
         </div>
       </div>
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#f576b2"></span>Diatonic Harmonizer <span id="harm-track" style="font-size:11px;font-family:ui-monospace,monospace;color:#f576b2;margin-left:4px;"></span></div>
+          <div class="card-title"><span class="card-pip" style="background:#f576b2"></span>Harmonizer <span id="harm-track" style="font-size:11px;font-family:ui-monospace,monospace;color:#f576b2;margin-left:4px;"></span></div>
           <button class="pill" id="btn-harm" onclick="toggleBool('harm_enabled')">OFF</button>
         </div>
         <div style="font-size:10px;color:var(--muted);font-weight:700;margin-bottom:4px;">KEY</div>
@@ -1564,7 +1564,7 @@
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#ff9442"></span>4-Stage Analog Phaser</div>
+          <div class="card-title"><span class="card-pip" style="background:#ff9442"></span>Phaser</div>
           <button class="pill" id="btn-phaser" onclick="toggleBool('phaser_enabled')">OFF</button>
         </div>
         <div class="slider-grid">
@@ -1577,7 +1577,7 @@
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#5ce8a8"></span>Optical / Stereo Pan Tremolo</div>
+          <div class="card-title"><span class="card-pip" style="background:#5ce8a8"></span>Tremolo</div>
           <div class="pill-row">
             <button class="pill" onclick="patch({trem_enabled:true,trem_rate_hz:3.8,trem_depth:0.65,trem_stereo:0.0})">OPTICAL</button>
             <button class="pill" onclick="patch({trem_enabled:true,trem_rate_hz:2.4,trem_depth:0.82,trem_stereo:1.0})">AUTO-PAN</button>
@@ -1593,7 +1593,7 @@
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#b078ff"></span>Live Stereo Doubler</div>
+          <div class="card-title"><span class="card-pip" style="background:#b078ff"></span>Doubler</div>
           <button class="pill" id="btn-doubler" onclick="toggleBool('doubler_enabled')">OFF</button>
         </div>
         <div class="ctrl">
@@ -1604,7 +1604,7 @@
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#48e0b9"></span>Analog BBD Chorus</div>
+          <div class="card-title"><span class="card-pip" style="background:#48e0b9"></span>Chorus</div>
           <button class="pill" id="btn-chorus" onclick="toggleBool('chorus_enabled')">OFF</button>
         </div>
         <div class="slider-grid">
@@ -1616,7 +1616,7 @@
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:var(--fx)"></span>Ducking Tape Delay (Trails)</div>
+          <div class="card-title"><span class="card-pip" style="background:var(--fx)"></span>Delay</div>
           <div class="pill-row">
             <button class="pill" onclick="tapTempo()">TAP</button>
             <button class="pill" id="btn-delay" onclick="toggleBool('delay_enabled')">OFF</button>
@@ -1640,7 +1640,7 @@
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#8aa8ff"></span>Dattorro Studio + Shimmer Reverb</div>
+          <div class="card-title"><span class="card-pip" style="background:#8aa8ff"></span>Reverb</div>
           <button class="pill" id="btn-reverb" onclick="toggleBool('reverb_enabled')">OFF</button>
         </div>
         <div class="slider-grid">
@@ -1684,8 +1684,7 @@
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:var(--eq)"></span>Starter Factory Presets</div>
-          <span style="font-size:10px;color:var(--muted);">1-TAP LOAD</span>
+          <div class="card-title"><span class="card-pip" style="background:var(--eq)"></span>Factory Presets</div>
         </div>
         <div class="pill-row">
           <button class="pill" onclick="send({cmd:'load_factory_preset',id:'wittr_black'})">WITTR Warm Black</button>
@@ -1699,7 +1698,7 @@
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip"></span>User Presets (VST ↔ Rack JSON)</div>
+          <div class="card-title"><span class="card-pip"></span>User Presets</div>
           <div class="pill-row">
             <button class="pill fx-on" onclick="exportPresetJson()">EXPORT .JSON</button>
             <label class="pill ok-on" style="cursor:pointer;">
@@ -1721,15 +1720,13 @@
           <button class="pill mute-on" id="btn-show-mode" onclick="triggerShowMode()">RADIO SILENCE</button>
         </div>
         <div style="font-size:12px;color:var(--muted);line-height:1.55;">
-          <div>Hotspot: <strong style="color:var(--ok);">5 GHz UNII-1 Ch 36 (5.18 GHz) • 4 dBm</strong></div>
-          <div>Clear of Shure GLX-D+ <code>2.4 GHz</code> &amp; <code>5.8 GHz</code> hopping bands.</div>
-          <div style="margin-top:4px;">Wired fallback: Ethernet (<code>obsidian-rack.local</code>) or USB-C. Reboot re-enables Wi-Fi.</div>
+          <div>Hotspot: <strong style="color:var(--ok);">5 GHz Ch 36 (4 dBm)</strong> • Fallback: <code>obsidian-rack.local</code></div>
         </div>
       </div>
 
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#38bdf8"></span>Tone Lab &amp; Diagnostics (4-Tap)</div>
+          <div class="card-title"><span class="card-pip" style="background:#38bdf8"></span>Tone Lab</div>
           <div class="pill-row">
             <button class="pill fx-on" id="btn-capture" onclick="run4TapCapture()">CAPTURE 10s</button>
             <button class="pill" id="btn-reamp" onclick="toggleReampDi()">LOOP MY DI</button>
@@ -1792,7 +1789,10 @@
           <div>Audio: <strong id="hw-audio" style="color:var(--text);">--</strong></div>
           <div>MIDI: <strong id="hw-midi" style="color:var(--text);">--</strong></div>
           <div>Health: <strong id="hw-health" style="color:var(--ok);">Checking...</strong></div>
-          <div style="margin-top:6px;">MIDI: <code>PC 0–127</code> Songs×4 (or Scenes 1–4) • <code>CC 31/32</code> Prev/Next Song • <code>CC 64</code> Tap Tempo • <code>CC 65</code> Tuner Mute • <code>CC 4/7</code> Wah/Swell • <code>CC 20–30</code> FX</div>
+          <details style="margin-top:6px;">
+            <summary style="cursor:pointer;color:var(--muted);font-size:11px;font-weight:700;letter-spacing:0.06em;">MIDI MAP</summary>
+            <div style="margin-top:4px;font-size:11px;"><code>PC 0–127</code> Songs×4 / Scenes • <code>CC 31/32</code> Song • <code>CC 64</code> Tap • <code>CC 65</code> Tuner • <code>CC 4/7</code> Wah/Swell • <code>CC 20–30</code> FX</div>
+          </details>
         </div>
       </div>
     </section>
@@ -2259,7 +2259,7 @@
             const dir = inTune ? 'IN TUNE' : (cents < 0 ? 'FLAT ▲' : '▼ SHARP');
             tSub.textContent = `${hz.toFixed(1)} Hz • ${cents >= 0 ? '+' : ''}${cents.toFixed(1)} ¢ • ${dir}`;
           } else {
-            tSub.textContent = 'Pluck an open string...';
+            tSub.textContent = 'Listening...';
           }
         }
         if (tNeedle) {
@@ -2502,7 +2502,7 @@
           noteEl.textContent = locked ? (KEY_LABELS[((midi % 12) + 12) % 12] + (Math.floor(midi / 12) - 1)) : '--';
         }
         if (subEl) {
-          subEl.textContent = locked ? `${hz.toFixed(1)} Hz • ${cents >= 0 ? '+' : ''}${cents.toFixed(1)} ¢` : 'Pluck an open string...';
+          subEl.textContent = locked ? `${hz.toFixed(1)} Hz • ${cents >= 0 ? '+' : ''}${cents.toFixed(1)} ¢` : 'Listening...';
         }
         const dirEl = document.getElementById('hud-tuner-dir');
         if (dirEl) {

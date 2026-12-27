@@ -937,7 +937,7 @@ impl ObsidianEguiApp {
                         ui.set_min_width(420.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                egui::RichText::new("CHROMATIC TUNER  •  A4 = 440 Hz")
+                                egui::RichText::new("TUNER  •  440 Hz")
                                     .font(FontId::proportional(11.0))
                                     .strong()
                                     .color(Color32::from_rgb(165, 176, 198)),
@@ -985,7 +985,7 @@ impl ObsidianEguiApp {
                                 };
                                 format!("{freq:.1} Hz   •   {:+.1} ¢   •   {dir}", cents)
                             } else {
-                                "Pluck an open string (tracks down to Drop G / A / Low B)".to_string()
+                                "Listening...".to_string()
                             };
                             ui.label(
                                 egui::RichText::new(sub_txt)
@@ -1049,7 +1049,7 @@ impl ObsidianEguiApp {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             // --- LEFT (368 x 292): MESA MARK V 5-BAND GRAPHIC EQ ---
-            section_panel(ui, "MARK V 5-BAND GRAPHIC EQ", 368.0, 292.0, eq_col, |ui| {
+            section_panel(ui, "5-BAND GRAPHIC EQ", 368.0, 292.0, eq_col, |ui| {
                 ui.horizontal(|ui| {
                     let geq_on = self.params.mark_eq_enabled.value();
                     if pill_toggle(ui, if geq_on { "EQ ON" } else { "EQ OFF" }, geq_on, eq_col) {
@@ -1088,7 +1088,7 @@ impl ObsidianEguiApp {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 // DUAL CABINET IR CONVOLVER (472 x 166)
-                section_panel(ui, "CABINET IR CONVOLVER (DUAL BLEND & PAN)", 472.0, 166.0, accent, |ui| {
+                section_panel(ui, "CABINET IR", 472.0, 166.0, accent, |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     // Row 1: Cab A
                     ui.horizontal(|ui| {
@@ -1322,13 +1322,13 @@ impl ObsidianEguiApp {
                 });
 
                 // CHUG CONTROL & ROOM THUMP / MIX CUT (472 x 118)
-                section_panel(ui, "CHUG CONTROL & LOW-END (170 Hz)", 472.0, 118.0, accent, |ui| {
+                section_panel(ui, "CHUG CONTROL", 472.0, 118.0, accent, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         draw_knob(ui, &self.params.chug_tamer, setter, "TAMER", 36.0, accent);
                         ui.add_space(16.0);
                         ui.vertical(|ui| {
-                            ui.add_space(4.0);
+                            ui.add_space(12.0);
                             let gr_db = self.telemetry.chug_gr_db.load(Ordering::Relaxed);
                             ui.label(
                                 egui::RichText::new(format!("PALM-MUTE GR: -{gr_db:.1} dB"))
@@ -1336,7 +1336,7 @@ impl ObsidianEguiApp {
                                     .strong()
                                     .color(accent),
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(6.0);
                             let (rect, _) =
                                 ui.allocate_exact_size(vec2(170.0, 9.0), Sense::hover());
                             ui.painter()
@@ -1349,16 +1349,10 @@ impl ObsidianEguiApp {
                                 );
                                 ui.painter().rect_filled(fill, 2.0, accent);
                             }
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new("Dynamic Sneap C4 170 Hz clamp")
-                                    .font(FontId::proportional(9.5))
-                                    .color(Color32::from_rgb(128, 136, 152)),
-                            );
                         });
                         ui.add_space(18.0);
                         ui.vertical(|ui| {
-                            ui.add_space(6.0);
+                            ui.add_space(16.0);
                             let thump_on = self.params.room_thump.value();
                             if pill_toggle(
                                 ui,
@@ -1368,16 +1362,6 @@ impl ObsidianEguiApp {
                             ) {
                                 self.set_param(setter, &self.params.room_thump, !thump_on);
                             }
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new(if thump_on {
-                                    "Live 4x12 chest\n48 Hz low-B body"
-                                } else {
-                                    "Studio mix curve\n78 Hz bass HPF"
-                                })
-                                .font(FontId::proportional(9.5))
-                                .color(Color32::from_rgb(130, 138, 154)),
-                            );
                         });
                     });
                 });
@@ -1394,10 +1378,10 @@ impl ObsidianEguiApp {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let drop_col = Color32::from_rgb(225, 108, 255);
-                section_panel(ui, "DROP-TUNE PITCH (PRE-AMP)", 360.0, 134.0, drop_col, |ui| {
+                section_panel(ui, "DROP-TUNE", 360.0, 134.0, drop_col, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.add_space(4.0);
+                            ui.add_space(18.0);
                             let semi = self.params.drop_semitones.value();
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -1407,12 +1391,6 @@ impl ObsidianEguiApp {
                                     }
                                 }
                             });
-                            ui.add_space(8.0);
-                            ui.label(
-                                egui::RichText::new("Zero-latency bypass at OFF\nLower MIX for octave blend")
-                                    .font(FontId::proportional(9.5))
-                                    .color(Color32::from_rgb(128, 136, 152)),
-                            );
                         });
                         ui.add_space(10.0);
                         draw_knob(ui, &self.params.drop_semitones, setter, "SHIFT", 44.0, drop_col);
@@ -1422,10 +1400,10 @@ impl ObsidianEguiApp {
                 });
 
                 let wah_col = Color32::from_rgb(255, 198, 72);
-                section_panel(ui, "INDUCTOR WAH (PRE-AMP • AUTO-ENGAGE)", 480.0, 134.0, wah_col, |ui| {
+                section_panel(ui, "WAH", 480.0, 134.0, wah_col, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.add_space(4.0);
+                            ui.add_space(12.0);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let w_on = self.params.wah_enabled.value();
@@ -1442,7 +1420,7 @@ impl ObsidianEguiApp {
                                     self.set_param(setter, &self.params.wah_auto_engage, !auto_on);
                                 }
                             });
-                            ui.add_space(8.0);
+                            ui.add_space(10.0);
                             let active = self.telemetry.wah_active.load(Ordering::Relaxed);
                             ui.horizontal(|ui| {
                                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
@@ -1466,15 +1444,10 @@ impl ObsidianEguiApp {
                                         }),
                                 );
                             });
-                            ui.label(
-                                egui::RichText::new("MIDI CC 4 / CC 11 expression")
-                                    .font(FontId::proportional(9.2))
-                                    .color(Color32::from_rgb(124, 132, 148)),
-                            );
                         });
-                        ui.add_space(26.0);
+                        ui.add_space(40.0);
                         draw_knob(ui, &self.params.wah_pos, setter, "PEDAL", 50.0, wah_col);
-                        ui.add_space(16.0);
+                        ui.add_space(18.0);
                         draw_knob(ui, &self.params.wah_q, setter, "Q PEAK", 46.0, wah_col);
                     });
                 });
@@ -1505,7 +1478,7 @@ impl ObsidianEguiApp {
                 // 2. ANALOG BBD CHORUS (184 px)
                 let ch_col = Color32::from_rgb(72, 224, 185);
                 let ch_on = self.params.chorus_enabled.value();
-                if fx_panel_with_toggle(ui, "ANALOG CHORUS", 184.0, 134.0, ch_on, ch_col, |ui| {
+                if fx_panel_with_toggle(ui, "CHORUS", 184.0, 134.0, ch_on, ch_col, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         draw_knob(ui, &self.params.chorus_rate_hz, setter, "RATE", 42.0, ch_col);
@@ -1522,7 +1495,7 @@ impl ObsidianEguiApp {
                 let dly_sync = self.params.delay_sync.value();
                 let host_bpm = self.telemetry.host_bpm.load(Ordering::Relaxed);
                 let dly_title = if dly_sync == DelaySyncParam::Free {
-                    "DELAY (TRAILS)".to_string()
+                    "DELAY".to_string()
                 } else {
                     format!("DELAY • {:.0} BPM", host_bpm)
                 };
@@ -1569,7 +1542,7 @@ impl ObsidianEguiApp {
                 // 4. DATTORRO STUDIO + SHIMMER REVERB w/ TRAILS (236 px)
                 let rev_col = Color32::from_rgb(138, 168, 255);
                 let rev_on = self.params.reverb_enabled.value();
-                if fx_panel_with_toggle(ui, "REVERB + SHIMMER", 236.0, 134.0, rev_on, rev_col, |ui| {
+                if fx_panel_with_toggle(ui, "REVERB", 236.0, 134.0, rev_on, rev_col, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         draw_knob(ui, &self.params.reverb_decay, setter, "DECAY", 42.0, rev_col);
@@ -1596,7 +1569,7 @@ impl ObsidianEguiApp {
             // --- LEFT (472 x 276): INTELLIGENT DIATONIC HARMONIZER ---
             section_panel(
                 ui,
-                "DIATONIC HARMONIZER (CLEAN-DI TRACKED • POST-CAB)",
+                "HARMONIZER",
                 472.0,
                 276.0,
                 harm_col,
@@ -1608,7 +1581,7 @@ impl ObsidianEguiApp {
                     ui.horizontal(|ui| {
                         if pill_toggle(
                             ui,
-                            if h_on { "HARMONY ON" } else { "HARMONY OFF" },
+                            if h_on { "ON" } else { "OFF" },
                             h_on,
                             harm_col,
                         ) {
@@ -1617,31 +1590,33 @@ impl ObsidianEguiApp {
                         ui.add_space(8.0);
 
                         let track_txt = if !h_on {
-                            "Bypassed (MIDI CC 28)".to_string()
+                            String::new()
                         } else if det_midi >= 0 {
                             let root_name = midi_note_name(det_midi);
                             let dst_name = midi_note_name(det_midi + det_st.round() as i32);
-                            format!("TRACK: {root_name}  ->  {det_st:+.0} st ({dst_name})")
+                            format!("{root_name}  ->  {det_st:+.0} st ({dst_name})")
                         } else {
-                            "Listening on clean DI...".to_string()
+                            "READY".to_string()
                         };
-                        ui.label(
-                            egui::RichText::new(track_txt)
-                                .font(FontId::proportional(10.0))
-                                .strong()
-                                .color(if h_on && det_midi >= 0 {
-                                    harm_col
-                                } else {
-                                    Color32::from_rgb(132, 140, 158)
-                                }),
-                        );
+                        if !track_txt.is_empty() {
+                            ui.label(
+                                egui::RichText::new(track_txt)
+                                    .font(FontId::proportional(10.0))
+                                    .strong()
+                                    .color(if det_midi >= 0 {
+                                        harm_col
+                                    } else {
+                                        Color32::from_rgb(132, 140, 158)
+                                    }),
+                            );
+                        }
                     });
 
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
 
                     // 12-Key selector row
                     ui.label(
-                        egui::RichText::new("KEY (TONIC)")
+                        egui::RichText::new("KEY")
                             .font(FontId::proportional(9.0))
                             .strong()
                             .color(Color32::from_rgb(138, 146, 164)),
@@ -1657,7 +1632,7 @@ impl ObsidianEguiApp {
                         }
                     });
 
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
 
                     // Scale + Interval + Mix row
                     ui.horizontal(|ui| {
@@ -1686,10 +1661,10 @@ impl ObsidianEguiApp {
                                 }
                             });
 
-                            ui.add_space(10.0);
+                            ui.add_space(12.0);
 
                             ui.label(
-                                egui::RichText::new("HARMONY INTERVAL")
+                                egui::RichText::new("INTERVAL")
                                     .font(FontId::proportional(9.0))
                                     .strong()
                                     .color(Color32::from_rgb(138, 146, 164)),
@@ -1712,20 +1687,11 @@ impl ObsidianEguiApp {
                                     }
                                 }
                             });
-
-                            ui.add_space(10.0);
-                            ui.label(
-                                egui::RichText::new(
-                                    "Tracks clean DI pitch, shifts post-cab tone for zero-mud twin-guitar harmonies.",
-                                )
-                                .font(FontId::proportional(8.8))
-                                .color(Color32::from_rgb(118, 126, 144)),
-                            );
                         });
 
-                        ui.add_space(12.0);
+                        ui.add_space(14.0);
                         ui.vertical(|ui| {
-                            ui.add_space(12.0);
+                            ui.add_space(10.0);
                             draw_knob(ui, &self.params.harm_mix, setter, "MIX", 54.0, harm_col);
                         });
                     });
@@ -1738,7 +1704,7 @@ impl ObsidianEguiApp {
 
                 // TOP RIGHT: 4-STAGE ANALOG PHASER (368 x 134)
                 let ph_on = self.params.phaser_enabled.value();
-                if fx_panel_with_toggle(ui, "ANALOG PHASER (CC 29)", 368.0, 134.0, ph_on, ph_col, |ui| {
+                if fx_panel_with_toggle(ui, "PHASER", 368.0, 134.0, ph_on, ph_col, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 4.0;
@@ -1777,10 +1743,11 @@ impl ObsidianEguiApp {
 
                 // BOTTOM RIGHT: OPTICAL & STEREO PAN TREMOLO (368 x 134)
                 let tr_on = self.params.trem_enabled.value();
-                if fx_panel_with_toggle(ui, "OPTICAL / STEREO TREMOLO (CC 30)", 368.0, 134.0, tr_on, tr_col, |ui| {
+                if fx_panel_with_toggle(ui, "TREMOLO", 368.0, 134.0, tr_on, tr_col, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 4.0;
+                            ui.add_space(6.0);
+                            ui.spacing_mut().item_spacing.y = 6.0;
                             if mini_pill(ui, "OPTICAL", false, tr_col) {
                                 self.set_param(setter, &self.params.trem_enabled, true);
                                 self.set_param(setter, &self.params.trem_rate_hz, 3.8);
@@ -1793,11 +1760,6 @@ impl ObsidianEguiApp {
                                 self.set_param(setter, &self.params.trem_depth, 0.82);
                                 self.set_param(setter, &self.params.trem_stereo, 1.0);
                             }
-                            ui.label(
-                                egui::RichText::new("Mono -> L/R Pan")
-                                    .font(FontId::proportional(8.5))
-                                    .color(Color32::from_rgb(122, 130, 148)),
-                            );
                         });
                         ui.add_space(16.0);
                         ui.spacing_mut().item_spacing.x = 18.0;
