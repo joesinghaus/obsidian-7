@@ -103,7 +103,6 @@ export function renderState() {
   document.querySelectorAll('.ch-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.ch === p.channel);
   });
-  document.getElementById('btn-auto-eq').classList.toggle('on', !!p.auto_eq);
 
   // Amp controls
   const btnBoost = document.getElementById('btn-boost');

@@ -404,6 +404,7 @@ async fn api_import_preset(
             let iem_thump = merged.iem_room_thump;
             let iem_mute = merged.iem_mute;
             let demo_loop = merged.demo_loop;
+            let mut preserved_bank = merged.channel_bank.clone();
 
             if let Ok(mut parsed) = serde_json::from_value::<RackParams>(incoming_val.clone()) {
                 // Only preserve rack routing if the imported JSON came from the VST (didn't specify FOH/IEM)
@@ -418,6 +419,11 @@ async fn api_import_preset(
                     parsed.demo_loop = demo_loop;
                 }
                 parsed.clamp_all();
+                if obj.and_then(|o| o.get("channel_bank")).is_none() {
+                    *preserved_bank.get_mut(&parsed.tone.channel) =
+                        parsed.tone.capture_channel_strip();
+                    parsed.channel_bank = preserved_bank;
+                }
                 merged = parsed;
             } else {
                 return (
@@ -1161,13 +1167,13 @@ fn apply_params_patch(
         shared.load_factory_preset(fid)?;
     }
     if let Some(ch) = src.get("channel_with_defaults").and_then(|v| v.as_str()) {
-        let cab_swap = shared
-            .params
-            .write()
-            .ok()
-            .and_then(|mut p| p.apply_channel_defaults(ch));
-        if let Some(cab) = cab_swap {
+        let cab_swap = shared.params.write().ok().map(|mut p| {
+            let cab = p.apply_channel_defaults(ch);
+            (cab, p.builtin_cab_b_enum())
+        });
+        if let Some((cab, cab_b)) = cab_swap {
             shared.load_builtin_cab(cab);
+            shared.load_builtin_cab_b(cab_b);
         }
     }
 
@@ -1252,16 +1258,7 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             }
         }
         ClientCommand::SelectChannel { channel } => {
-            let cab_swap = shared
-                .params
-                .write()
-                .ok()
-                .and_then(|mut p| p.apply_channel_defaults(&channel));
-            if let Some(cab) = cab_swap {
-                shared.load_builtin_cab(cab);
-            }
-            shared.save_last_state();
-            shared.broadcast_state();
+            shared.switch_channel(&channel);
         }
         ClientCommand::SelectCab { cab } => {
             let builtin = match cab.as_str() {

@@ -17,6 +17,368 @@ use crate::params::{
 use nice_plug::prelude::*;
 use serde::{Deserialize, Serialize};
 
+/// Canonical per-channel settings remembered independently for each of the 5 amp channels
+/// (`acoustic`, `clean`, `crunch`, `rhythm`, `lead`): everything on the **AMP** and
+/// **EQ & CAB** tabs except rig-level hardware switches (`input_db`, `output_db`,
+/// `oversample_4x`, `cab_enabled`, `room_thump`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChannelStrip {
+    // Gate (AMP tab)
+    pub gate_thresh_db: f32,
+    pub gate_release_ms: f32,
+
+    // Pre-Amp Parallel Compressor (AMP tab)
+    pub comp_enabled: bool,
+    pub comp_amount: f32,
+    pub comp_mix: f32,
+
+    // Preamp & Switchable Boost (AMP tab)
+    pub boost: bool,
+    pub boost_mode: String,
+    pub tight_hz: f32,
+    pub gain: f32,
+
+    // Parallel Dual Amp (AMP tab)
+    pub dual_amp_enabled: bool,
+    pub dual_amp_voice: String,
+    pub dual_amp_blend: f32,
+
+    // Tone Stack & Power Amp (AMP tab)
+    pub bass: f32,
+    pub mid: f32,
+    pub treble: f32,
+    pub depth: f32,
+    pub presence: f32,
+
+    // Mesa Mark V 5-Band Graphic EQ (EQ & CAB tab)
+    pub mark_eq_enabled: bool,
+    pub mark_eq_80: f32,
+    pub mark_eq_240: f32,
+    pub mark_eq_750: f32,
+    pub mark_eq_2200: f32,
+    pub mark_eq_6600: f32,
+
+    // Cabinet A + B / Dual-Cab (EQ & CAB tab)
+    pub builtin_cab: String,
+    pub active_ir_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_ir_path: Option<String>,
+    pub dual_cab_enabled: bool,
+    pub builtin_cab_b: String,
+    pub active_ir_b_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_ir_b_path: Option<String>,
+    pub cab_blend: f32,
+    pub cab_spread: f32,
+    pub cab_auto_align: bool,
+
+    // Chug Control (EQ & CAB tab)
+    pub chug_tamer: f32,
+}
+
+impl Default for ChannelStrip {
+    fn default() -> Self {
+        Self {
+            gate_thresh_db: -62.0,
+            gate_release_ms: 65.0,
+            comp_enabled: false,
+            comp_amount: 0.45,
+            comp_mix: 0.70,
+            boost: true,
+            boost_mode: "od808".to_string(),
+            tight_hz: 155.0,
+            gain: 0.62,
+            dual_amp_enabled: false,
+            dual_amp_voice: "grind_5150".to_string(),
+            dual_amp_blend: 0.35,
+            bass: 0.58,
+            mid: 0.56,
+            treble: 0.56,
+            depth: 0.64,
+            presence: 0.56,
+            mark_eq_enabled: false,
+            mark_eq_80: 0.0,
+            mark_eq_240: 0.0,
+            mark_eq_750: 0.0,
+            mark_eq_2200: 0.0,
+            mark_eq_6600: 0.0,
+            builtin_cab: "obsidian_v30".to_string(),
+            active_ir_name: BuiltinCab::ObsidianV30.name().to_string(),
+            custom_ir_path: None,
+            dual_cab_enabled: false,
+            builtin_cab_b: "greenback_4x12".to_string(),
+            active_ir_b_name: BuiltinCab::GreenbackVintage.name().to_string(),
+            custom_ir_b_path: None,
+            cab_blend: 0.50,
+            cab_spread: 0.0,
+            cab_auto_align: true,
+            chug_tamer: 0.28,
+        }
+    }
+}
+
+impl ChannelStrip {
+    /// Curated, volume-matched 7-string starting point for one of the 5 channels.
+    pub fn default_for(channel: &str) -> Self {
+        let mut s = Self::default();
+        match channel {
+            "acoustic" => {
+                s.boost = false;
+                s.tight_hz = 80.0;
+                s.gain = 0.50;
+                s.bass = 0.52;
+                s.mid = 0.48;
+                s.treble = 0.52;
+                s.depth = 0.50;
+                s.presence = 0.52;
+                s.gate_thresh_db = -68.0;
+                s.chug_tamer = 0.12;
+                s.builtin_cab = "acoustic_dread".to_string();
+                s.active_ir_name = BuiltinCab::AcousticDread.name().to_string();
+            }
+            "clean" => {
+                s.boost = false;
+                s.tight_hz = 95.0;
+                s.gain = 0.38;
+                s.bass = 0.54;
+                s.mid = 0.46;
+                s.treble = 0.62;
+                s.depth = 0.52;
+                s.presence = 0.58;
+                s.gate_thresh_db = -66.0;
+                s.chug_tamer = 0.15;
+                s.builtin_cab = "glass_open".to_string();
+                s.active_ir_name = BuiltinCab::GlassOpen.name().to_string();
+            }
+            "crunch" => {
+                s.boost = false;
+                s.tight_hz = 135.0;
+                s.gain = 0.56;
+                s.bass = 0.52;
+                s.mid = 0.62;
+                s.treble = 0.58;
+                s.depth = 0.52;
+                s.presence = 0.56;
+                s.gate_thresh_db = -62.0;
+                s.chug_tamer = 0.18;
+                s.builtin_cab = "greenback_4x12".to_string();
+                s.active_ir_name = BuiltinCab::GreenbackVintage.name().to_string();
+            }
+            "lead" => {
+                s.boost = true;
+                s.tight_hz = 135.0;
+                s.gain = 0.72;
+                s.bass = 0.54;
+                s.mid = 0.58;
+                s.treble = 0.52;
+                s.depth = 0.54;
+                s.presence = 0.50;
+                s.gate_thresh_db = -56.0;
+                s.chug_tamer = 0.25;
+                s.builtin_cab = "shadow_dark".to_string();
+                s.active_ir_name = BuiltinCab::ShadowDark.name().to_string();
+            }
+            _ => {}
+        }
+        s
+    }
+
+    pub fn clamp_all(&mut self) {
+        self.gate_thresh_db = self.gate_thresh_db.clamp(-80.0, -20.0);
+        self.gate_release_ms = self.gate_release_ms.clamp(15.0, 250.0);
+        self.comp_amount = self.comp_amount.clamp(0.0, 1.0);
+        self.comp_mix = self.comp_mix.clamp(0.0, 1.0);
+        self.tight_hz = self.tight_hz.clamp(60.0, 350.0);
+        self.gain = self.gain.clamp(0.0, 1.0);
+        self.dual_amp_blend = self.dual_amp_blend.clamp(0.0, 1.0);
+        self.bass = self.bass.clamp(0.0, 1.0);
+        self.mid = self.mid.clamp(0.0, 1.0);
+        self.treble = self.treble.clamp(0.0, 1.0);
+        self.depth = self.depth.clamp(0.0, 1.0);
+        self.presence = self.presence.clamp(0.0, 1.0);
+        self.mark_eq_80 = self.mark_eq_80.clamp(-12.0, 12.0);
+        self.mark_eq_240 = self.mark_eq_240.clamp(-12.0, 12.0);
+        self.mark_eq_750 = self.mark_eq_750.clamp(-12.0, 12.0);
+        self.mark_eq_2200 = self.mark_eq_2200.clamp(-12.0, 12.0);
+        self.mark_eq_6600 = self.mark_eq_6600.clamp(-12.0, 12.0);
+        self.cab_blend = self.cab_blend.clamp(0.0, 1.0);
+        self.cab_spread = self.cab_spread.clamp(0.0, 1.0);
+        self.chug_tamer = self.chug_tamer.clamp(0.0, 1.0);
+    }
+
+    pub fn builtin_cab_enum(&self) -> BuiltinCab {
+        match self.builtin_cab.as_str() {
+            "shadow_dark" => BuiltinCab::ShadowDark,
+            "glass_open" => BuiltinCab::GlassOpen,
+            "greenback_4x12" => BuiltinCab::GreenbackVintage,
+            "acoustic_dread" => BuiltinCab::AcousticDread,
+            _ => BuiltinCab::ObsidianV30,
+        }
+    }
+
+    pub fn builtin_cab_b_enum(&self) -> BuiltinCab {
+        match self.builtin_cab_b.as_str() {
+            "shadow_dark" => BuiltinCab::ShadowDark,
+            "glass_open" => BuiltinCab::GlassOpen,
+            "greenback_4x12" => BuiltinCab::GreenbackVintage,
+            "acoustic_dread" => BuiltinCab::AcousticDread,
+            _ => BuiltinCab::ObsidianV30,
+        }
+    }
+
+    #[cfg(feature = "plugin")]
+    pub fn boost_mode_param(&self) -> BoostModeParam {
+        match self.boost_mode.as_str() {
+            "grind33" => BoostModeParam::Grind33,
+            "tc_pre" => BoostModeParam::TcPre,
+            "rat_fuzz" => BoostModeParam::RatFuzz,
+            _ => BoostModeParam::Od808,
+        }
+    }
+
+    #[cfg(feature = "plugin")]
+    pub fn dual_voice_param(&self) -> DualVoiceParam {
+        match self.dual_amp_voice.as_str() {
+            "recto_modern" => DualVoiceParam::RectoModern,
+            "clean_clarity" => DualVoiceParam::CleanClarity,
+            "valvestate_8100" => DualVoiceParam::Valvestate8100,
+            _ => DualVoiceParam::Grind5150,
+        }
+    }
+
+    #[cfg(feature = "plugin")]
+    pub fn cab_preset_param(&self) -> CabPresetParam {
+        match self.builtin_cab.as_str() {
+            "shadow_dark" => CabPresetParam::ShadowDark,
+            "glass_open" => CabPresetParam::GlassOpen,
+            "greenback_4x12" => CabPresetParam::GreenbackVintage,
+            "acoustic_dread" => CabPresetParam::AcousticDread,
+            _ => CabPresetParam::ObsidianV30,
+        }
+    }
+
+    #[cfg(feature = "plugin")]
+    pub fn cab_b_preset_param(&self) -> CabPresetParam {
+        match self.builtin_cab_b.as_str() {
+            "shadow_dark" => CabPresetParam::ShadowDark,
+            "glass_open" => CabPresetParam::GlassOpen,
+            "greenback_4x12" => CabPresetParam::GreenbackVintage,
+            "acoustic_dread" => CabPresetParam::AcousticDread,
+            _ => CabPresetParam::ObsidianV30,
+        }
+    }
+
+    /// Apply only this channel's Amp + EQ & Cab strip to VST parameters,
+    /// leaving shared rig switches (`input_db`, `output_db`, `oversample_4x`,
+    /// `cab_enabled`, `room_thump`) and all FX pedals untouched.
+    #[cfg(feature = "plugin")]
+    pub fn apply_to_vst_params(&self, params: &ObsidianParams, setter: &ParamSetter) {
+        let mut s = self.clone();
+        s.clamp_all();
+
+        fn set_p<P: Param>(setter: &ParamSetter, param: &P, val: P::Plain) {
+            setter.begin_set_parameter(param);
+            setter.set_parameter(param, val);
+            setter.end_set_parameter(param);
+        }
+
+        set_p(setter, &params.gate_thresh_db, s.gate_thresh_db);
+        set_p(setter, &params.gate_release_ms, s.gate_release_ms);
+        set_p(setter, &params.comp_enabled, s.comp_enabled);
+        set_p(setter, &params.comp_amount, s.comp_amount);
+        set_p(setter, &params.comp_mix, s.comp_mix);
+        set_p(setter, &params.boost, s.boost);
+        set_p(setter, &params.boost_mode, s.boost_mode_param());
+        set_p(setter, &params.tight_hz, s.tight_hz);
+        set_p(setter, &params.gain, s.gain);
+        set_p(setter, &params.dual_amp_enabled, s.dual_amp_enabled);
+        set_p(setter, &params.dual_amp_voice, s.dual_voice_param());
+        set_p(setter, &params.dual_amp_blend, s.dual_amp_blend);
+        set_p(setter, &params.bass, s.bass);
+        set_p(setter, &params.mid, s.mid);
+        set_p(setter, &params.treble, s.treble);
+        set_p(setter, &params.depth, s.depth);
+        set_p(setter, &params.presence, s.presence);
+        set_p(setter, &params.mark_eq_enabled, s.mark_eq_enabled);
+        set_p(setter, &params.mark_eq_80, s.mark_eq_80);
+        set_p(setter, &params.mark_eq_240, s.mark_eq_240);
+        set_p(setter, &params.mark_eq_750, s.mark_eq_750);
+        set_p(setter, &params.mark_eq_2200, s.mark_eq_2200);
+        set_p(setter, &params.mark_eq_6600, s.mark_eq_6600);
+        set_p(setter, &params.builtin_cab, s.cab_preset_param());
+        set_p(setter, &params.dual_cab_enabled, s.dual_cab_enabled);
+        set_p(setter, &params.builtin_cab_b, s.cab_b_preset_param());
+        set_p(setter, &params.cab_blend, s.cab_blend);
+        set_p(setter, &params.cab_spread, s.cab_spread);
+        set_p(setter, &params.cab_auto_align, s.cab_auto_align);
+        set_p(setter, &params.chug_tamer, s.chug_tamer);
+    }
+}
+
+/// 5-channel Amp + EQ & Cab memory bank persisted alongside live state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChannelBank {
+    pub acoustic: ChannelStrip,
+    pub clean: ChannelStrip,
+    pub crunch: ChannelStrip,
+    pub rhythm: ChannelStrip,
+    pub lead: ChannelStrip,
+}
+
+impl Default for ChannelBank {
+    fn default() -> Self {
+        Self {
+            acoustic: ChannelStrip::default_for("acoustic"),
+            clean: ChannelStrip::default_for("clean"),
+            crunch: ChannelStrip::default_for("crunch"),
+            rhythm: ChannelStrip::default_for("rhythm"),
+            lead: ChannelStrip::default_for("lead"),
+        }
+    }
+}
+
+impl ChannelBank {
+    pub fn canonical_channel(channel: &str) -> &'static str {
+        match channel {
+            "acoustic" => "acoustic",
+            "clean" => "clean",
+            "crunch" => "crunch",
+            "lead" => "lead",
+            _ => "rhythm",
+        }
+    }
+
+    pub fn get(&self, channel: &str) -> &ChannelStrip {
+        match Self::canonical_channel(channel) {
+            "acoustic" => &self.acoustic,
+            "clean" => &self.clean,
+            "crunch" => &self.crunch,
+            "lead" => &self.lead,
+            _ => &self.rhythm,
+        }
+    }
+
+    pub fn get_mut(&mut self, channel: &str) -> &mut ChannelStrip {
+        match Self::canonical_channel(channel) {
+            "acoustic" => &mut self.acoustic,
+            "clean" => &mut self.clean,
+            "crunch" => &mut self.crunch,
+            "lead" => &mut self.lead,
+            _ => &mut self.rhythm,
+        }
+    }
+
+    pub fn clamp_all(&mut self) {
+        self.acoustic.clamp_all();
+        self.clean.clamp_all();
+        self.crunch.clamp_all();
+        self.rhythm.clamp_all();
+        self.lead.clamp_all();
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ObsidianPreset {
@@ -532,22 +894,96 @@ impl ObsidianPreset {
         self.mark_eq_6600 = g[4];
     }
 
-    /// Apply curated, volume-matched 7-string defaults for `acoustic`, `clean`, `rhythm`, or `lead`.
+    /// Snapshot all per-channel Amp + EQ & Cab parameters from this preset.
+    pub fn capture_channel_strip(&self) -> ChannelStrip {
+        ChannelStrip {
+            gate_thresh_db: self.gate_thresh_db,
+            gate_release_ms: self.gate_release_ms,
+            comp_enabled: self.comp_enabled,
+            comp_amount: self.comp_amount,
+            comp_mix: self.comp_mix,
+            boost: self.boost,
+            boost_mode: self.boost_mode.clone(),
+            tight_hz: self.tight_hz,
+            gain: self.gain,
+            dual_amp_enabled: self.dual_amp_enabled,
+            dual_amp_voice: self.dual_amp_voice.clone(),
+            dual_amp_blend: self.dual_amp_blend,
+            bass: self.bass,
+            mid: self.mid,
+            treble: self.treble,
+            depth: self.depth,
+            presence: self.presence,
+            mark_eq_enabled: self.mark_eq_enabled,
+            mark_eq_80: self.mark_eq_80,
+            mark_eq_240: self.mark_eq_240,
+            mark_eq_750: self.mark_eq_750,
+            mark_eq_2200: self.mark_eq_2200,
+            mark_eq_6600: self.mark_eq_6600,
+            builtin_cab: self.builtin_cab.clone(),
+            active_ir_name: self.active_ir_name.clone(),
+            custom_ir_path: self.custom_ir_path.clone(),
+            dual_cab_enabled: self.dual_cab_enabled,
+            builtin_cab_b: self.builtin_cab_b.clone(),
+            active_ir_b_name: self.active_ir_b_name.clone(),
+            custom_ir_b_path: self.custom_ir_b_path.clone(),
+            cab_blend: self.cab_blend,
+            cab_spread: self.cab_spread,
+            cab_auto_align: self.cab_auto_align,
+            chug_tamer: self.chug_tamer,
+        }
+    }
+
+    /// Apply a saved per-channel Amp + EQ & Cab strip onto this preset,
+    /// leaving shared rig switches and all FX pedals untouched.
+    pub fn apply_channel_strip(&mut self, s: &ChannelStrip) {
+        self.gate_thresh_db = s.gate_thresh_db;
+        self.gate_release_ms = s.gate_release_ms;
+        self.comp_enabled = s.comp_enabled;
+        self.comp_amount = s.comp_amount;
+        self.comp_mix = s.comp_mix;
+        self.boost = s.boost;
+        self.boost_mode = s.boost_mode.clone();
+        self.tight_hz = s.tight_hz;
+        self.gain = s.gain;
+        self.dual_amp_enabled = s.dual_amp_enabled;
+        self.dual_amp_voice = s.dual_amp_voice.clone();
+        self.dual_amp_blend = s.dual_amp_blend;
+        self.bass = s.bass;
+        self.mid = s.mid;
+        self.treble = s.treble;
+        self.depth = s.depth;
+        self.presence = s.presence;
+        self.mark_eq_enabled = s.mark_eq_enabled;
+        self.mark_eq_80 = s.mark_eq_80;
+        self.mark_eq_240 = s.mark_eq_240;
+        self.mark_eq_750 = s.mark_eq_750;
+        self.mark_eq_2200 = s.mark_eq_2200;
+        self.mark_eq_6600 = s.mark_eq_6600;
+        self.builtin_cab = s.builtin_cab.clone();
+        self.active_ir_name = s.active_ir_name.clone();
+        self.custom_ir_path = s.custom_ir_path.clone();
+        self.dual_cab_enabled = s.dual_cab_enabled;
+        self.builtin_cab_b = s.builtin_cab_b.clone();
+        self.active_ir_b_name = s.active_ir_b_name.clone();
+        self.custom_ir_b_path = s.custom_ir_b_path.clone();
+        self.cab_blend = s.cab_blend;
+        self.cab_spread = s.cab_spread;
+        self.cab_auto_align = s.cab_auto_align;
+        self.chug_tamer = s.chug_tamer;
+    }
+
+    /// Apply curated, volume-matched 7-string starter defaults (Amp/Cab + starter FX)
+    /// for building factory presets, starter setlist scenes, and offline benchmarks.
     /// Returns the matching built-in cabinet preset.
     pub fn apply_channel_defaults(&mut self, channel: &str) -> BuiltinCab {
-        self.channel = channel.to_string();
-        match channel {
+        let ch = ChannelBank::canonical_channel(channel);
+        self.channel = ch.to_string();
+        let strip = ChannelStrip::default_for(ch);
+        let cab = strip.builtin_cab_enum();
+        self.apply_channel_strip(&strip);
+        match ch {
             "acoustic" => {
-                self.boost = false;
-                self.tight_hz = 80.0;
-                self.gain = 0.50;
-                self.bass = 0.52;
-                self.mid = 0.48;
-                self.treble = 0.52;
-                self.depth = 0.50;
-                self.presence = 0.52;
-                self.gate_thresh_db = -68.0;
-                self.chug_tamer = 0.12;
                 self.chorus_enabled = false;
                 self.chorus_rate_hz = 0.50;
                 self.chorus_depth = 0.35;
@@ -557,22 +993,8 @@ impl ObsidianPreset {
                 self.reverb_decay = 0.58;
                 self.reverb_tone_hz = 6200.0;
                 self.reverb_mix = 0.22;
-                self.builtin_cab = "acoustic_dread".to_string();
-                self.active_ir_name = BuiltinCab::AcousticDread.name().to_string();
-                self.custom_ir_path = None;
-                BuiltinCab::AcousticDread
             }
             "clean" => {
-                self.boost = false;
-                self.tight_hz = 95.0;
-                self.gain = 0.38;
-                self.bass = 0.54;
-                self.mid = 0.46;
-                self.treble = 0.62;
-                self.depth = 0.52;
-                self.presence = 0.58;
-                self.gate_thresh_db = -66.0;
-                self.chug_tamer = 0.15;
                 self.chorus_enabled = true;
                 self.chorus_rate_hz = 0.65;
                 self.chorus_depth = 0.55;
@@ -586,44 +1008,16 @@ impl ObsidianPreset {
                 self.reverb_decay = 0.68;
                 self.reverb_tone_hz = 4800.0;
                 self.reverb_mix = 0.24;
-                self.builtin_cab = "glass_open".to_string();
-                self.active_ir_name = BuiltinCab::GlassOpen.name().to_string();
-                self.custom_ir_path = None;
-                BuiltinCab::GlassOpen
             }
             "crunch" => {
-                self.boost = false;
-                self.tight_hz = 135.0;
-                self.gain = 0.56;
-                self.bass = 0.52;
-                self.mid = 0.62;
-                self.treble = 0.58;
-                self.depth = 0.52;
-                self.presence = 0.56;
-                self.gate_thresh_db = -62.0;
-                self.chug_tamer = 0.18;
                 self.chorus_enabled = false;
                 self.delay_enabled = false;
                 self.reverb_enabled = true;
                 self.reverb_decay = 0.56;
                 self.reverb_tone_hz = 4600.0;
                 self.reverb_mix = 0.18;
-                self.builtin_cab = "greenback_4x12".to_string();
-                self.active_ir_name = BuiltinCab::GreenbackVintage.name().to_string();
-                self.custom_ir_path = None;
-                BuiltinCab::GreenbackVintage
             }
             "lead" => {
-                self.boost = true;
-                self.tight_hz = 135.0;
-                self.gain = 0.72;
-                self.bass = 0.54;
-                self.mid = 0.58;
-                self.treble = 0.52;
-                self.depth = 0.54;
-                self.presence = 0.50;
-                self.gate_thresh_db = -56.0;
-                self.chug_tamer = 0.25;
                 self.chorus_enabled = false;
                 self.delay_enabled = true;
                 self.delay_time_ms = 380.0;
@@ -634,31 +1028,14 @@ impl ObsidianPreset {
                 self.reverb_decay = 0.62;
                 self.reverb_tone_hz = 4200.0;
                 self.reverb_mix = 0.20;
-                self.builtin_cab = "shadow_dark".to_string();
-                self.active_ir_name = BuiltinCab::ShadowDark.name().to_string();
-                self.custom_ir_path = None;
-                BuiltinCab::ShadowDark
             }
             _ => {
-                self.boost = true;
-                self.tight_hz = 155.0;
-                self.gain = 0.62;
-                self.bass = 0.58;
-                self.mid = 0.56;
-                self.treble = 0.56;
-                self.depth = 0.64;
-                self.presence = 0.56;
-                self.gate_thresh_db = -62.0;
-                self.chug_tamer = 0.28;
                 self.chorus_enabled = false;
                 self.delay_enabled = false;
                 self.reverb_enabled = false;
-                self.builtin_cab = "obsidian_v30".to_string();
-                self.active_ir_name = BuiltinCab::ObsidianV30.name().to_string();
-                self.custom_ir_path = None;
-                BuiltinCab::ObsidianV30
             }
         }
+        cab
     }
 
     #[cfg(feature = "plugin")]
@@ -1034,5 +1411,72 @@ mod tests {
             assert_eq!(parsed.dual_amp_voice, p.dual_amp_voice);
             assert_eq!(parsed.builtin_cab, p.builtin_cab);
         }
+    }
+
+    #[test]
+    fn channel_strip_roundtrips_amp_eq_cab_and_leaves_fx_and_rig_shared() {
+        let mut p = ObsidianPreset {
+            // Shared rig & FX controls
+            input_db: 4.5,
+            output_db: -3.0,
+            oversample_4x: false,
+            cab_enabled: false,
+            room_thump: true,
+            drop_semitones: -2,
+            delay_enabled: true,
+            delay_time_ms: 415.0,
+            reverb_enabled: true,
+            // Per-channel Rhythm Amp + EQ & Cab settings
+            gain: 0.88,
+            comp_enabled: true,
+            comp_amount: 0.72,
+            dual_amp_enabled: true,
+            dual_amp_voice: "valvestate_8100".to_string(),
+            mark_eq_enabled: true,
+            mark_eq_750: -6.0,
+            dual_cab_enabled: true,
+            builtin_cab_b: "shadow_dark".to_string(),
+            chug_tamer: 0.77,
+            gate_thresh_db: -50.0,
+            ..Default::default()
+        };
+
+        let mut bank = ChannelBank::default();
+        *bank.get_mut("rhythm") = p.capture_channel_strip();
+
+        // Switch to Clean
+        p.channel = "clean".to_string();
+        p.apply_channel_strip(bank.get("clean"));
+        assert!((p.gain - 0.38).abs() < 1e-5);
+        assert!(!p.comp_enabled);
+        assert!(!p.dual_amp_enabled);
+        assert!(!p.mark_eq_enabled);
+        assert!(!p.dual_cab_enabled);
+        assert_eq!(p.builtin_cab, "glass_open");
+        // Shared controls must be completely untouched
+        assert!((p.input_db - 4.5).abs() < 1e-5);
+        assert!((p.output_db + 3.0).abs() < 1e-5);
+        assert!(!p.oversample_4x);
+        assert!(!p.cab_enabled);
+        assert!(p.room_thump);
+        assert_eq!(p.drop_semitones, -2);
+        assert!(p.delay_enabled);
+        assert!((p.delay_time_ms - 415.0).abs() < 1e-5);
+        assert!(p.reverb_enabled);
+
+        // Switch back to Rhythm -> every per-channel tweak returns verbatim
+        p.channel = "rhythm".to_string();
+        p.apply_channel_strip(bank.get("rhythm"));
+        assert!((p.gain - 0.88).abs() < 1e-5);
+        assert!(p.comp_enabled);
+        assert!((p.comp_amount - 0.72).abs() < 1e-5);
+        assert!(p.dual_amp_enabled);
+        assert_eq!(p.dual_amp_voice, "valvestate_8100");
+        assert!(p.mark_eq_enabled);
+        assert!((p.mark_eq_750 + 6.0).abs() < 1e-5);
+        assert!(p.dual_cab_enabled);
+        assert_eq!(p.builtin_cab_b, "shadow_dark");
+        assert!((p.chug_tamer - 0.77).abs() < 1e-5);
+        assert!((p.gate_thresh_db + 50.0).abs() < 1e-5);
     }
 }

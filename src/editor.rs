@@ -34,8 +34,6 @@ pub struct ObsidianEguiApp {
     last_cab_preset: CabPresetParam,
     last_cab_b_preset: CabPresetParam,
     last_cab_auto_align: bool,
-    /// When enabled, clicking CLEAN / RHYTHM / LEAD (or MIDI PC 0/1/2) loads curated defaults.
-    link_channel_presets: bool,
     active_tab: RackTab,
 }
 
@@ -56,7 +54,6 @@ impl ObsidianEguiApp {
             last_cab_preset,
             last_cab_b_preset,
             last_cab_auto_align,
-            link_channel_presets: true,
             active_tab: RackTab::EqCab,
         }
     }
@@ -76,39 +73,87 @@ impl ObsidianEguiApp {
         self.set_param(setter, &self.params.mark_eq_6600, gains[4]);
     }
 
-    /// Apply curated, volume-matched 7-string defaults when switching channels
-    /// using the single canonical `ObsidianPreset::apply_channel_defaults` definition.
-    fn apply_channel_defaults(&mut self, setter: &ParamSetter, ch: ChannelParam) {
-        let has_custom_ir = self
-            .params
-            .custom_ir_path
-            .lock()
-            .ok()
-            .and_then(|p| p.clone())
-            .is_some();
-
-        let ch_id = match ch {
+    fn channel_id(ch: ChannelParam) -> &'static str {
+        match ch {
             ChannelParam::Acoustic => "acoustic",
             ChannelParam::Clean => "clean",
             ChannelParam::Crunch => "crunch",
             ChannelParam::Rhythm => "rhythm",
             ChannelParam::Lead => "lead",
-        };
-        let mut preset = ObsidianPreset::from_vst_params(&self.params, "", None);
-        let prev_cab = preset.builtin_cab.clone();
-        let prev_ir_name = preset.active_ir_name.clone();
-        let prev_custom = preset.custom_ir_path.clone();
-        preset.apply_channel_defaults(ch_id);
-        if has_custom_ir {
-            preset.builtin_cab = prev_cab;
-            preset.active_ir_name = prev_ir_name;
-            preset.custom_ir_path = prev_custom;
         }
-        preset.apply_to_vst_params(&self.params, setter);
-        if !has_custom_ir {
-            let cab_param = preset.cab_preset_param();
-            self.last_cab_preset = cab_param;
-            self.apply_builtin_cab(cab_param);
+    }
+
+    /// Switch amp channel with per-channel Amp + EQ & Cab memory:
+    /// saves the outgoing channel's strip into `channel_bank`, recalls the target channel's
+    /// strip, preserves shared rig switches & all FX pedals, and hot-swaps only changed cab IRs.
+    fn switch_channel(&mut self, setter: &ParamSetter, target_ch: ChannelParam) {
+        let prev_ch = self.params.channel.value();
+        if prev_ch == target_ch {
+            return;
+        }
+        let prev_id = Self::channel_id(prev_ch);
+        let next_id = Self::channel_id(target_ch);
+
+        let ir_label = self
+            .telemetry
+            .active_ir_label
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        let prev_strip =
+            ObsidianPreset::from_vst_params(&self.params, &ir_label, None).capture_channel_strip();
+
+        let next_strip = {
+            let Ok(mut bank) = self.params.channel_bank.lock() else {
+                return;
+            };
+            *bank.get_mut(prev_id) = prev_strip.clone();
+            bank.get(next_id).clone()
+        };
+
+        self.set_param(setter, &self.params.channel, target_ch);
+        next_strip.apply_to_vst_params(&self.params, setter);
+
+        let cab_preset = next_strip.cab_preset_param();
+        let cab_b_preset = next_strip.cab_b_preset_param();
+        self.last_cab_preset = cab_preset;
+        self.last_cab_b_preset = cab_b_preset;
+        self.last_cab_auto_align = next_strip.cab_auto_align;
+
+        let cab_a_changed = next_strip.builtin_cab != prev_strip.builtin_cab
+            || next_strip.custom_ir_path != prev_strip.custom_ir_path;
+        if cab_a_changed {
+            let custom_a_ok = next_strip
+                .custom_ir_path
+                .as_ref()
+                .map(|p| PathBuf::from(p).is_file())
+                .unwrap_or(false);
+            if custom_a_ok {
+                if let Some(ir_p) = next_strip.custom_ir_path {
+                    self.load_ir_from_path(PathBuf::from(ir_p));
+                }
+            } else {
+                self.apply_builtin_cab(cab_preset);
+            }
+        }
+
+        let cab_b_changed = next_strip.builtin_cab_b != prev_strip.builtin_cab_b
+            || next_strip.custom_ir_b_path != prev_strip.custom_ir_b_path;
+        if cab_b_changed {
+            let custom_b_ok = next_strip
+                .custom_ir_b_path
+                .as_ref()
+                .map(|p| PathBuf::from(p).is_file())
+                .unwrap_or(false);
+            if custom_b_ok {
+                if let Some(ir_p) = next_strip.custom_ir_b_path {
+                    self.load_ir_b_from_path(PathBuf::from(ir_p));
+                }
+            } else {
+                self.apply_builtin_cab_b(cab_b_preset);
+            }
+        } else if next_strip.cab_auto_align != prev_strip.cab_auto_align {
+            self.ir_bridge.realign_b(next_strip.cab_auto_align);
         }
     }
 
@@ -293,6 +338,9 @@ impl ObsidianEguiApp {
                 Ok(txt) => match ObsidianPreset::from_json(&txt) {
                     Ok(preset) => {
                         preset.apply_to_vst_params(&self.params, setter);
+                        if let Ok(mut bank) = self.params.channel_bank.lock() {
+                            *bank.get_mut(&preset.channel) = preset.capture_channel_strip();
+                        }
                         let cab_preset = preset.cab_preset_param();
                         self.last_cab_preset = cab_preset;
                         let cab_b_preset = preset.cab_b_preset_param();
@@ -382,10 +430,7 @@ impl ObsidianEguiApp {
                 3 => ChannelParam::Rhythm,
                 _ => ChannelParam::Lead,
             };
-            self.set_param(&setter, &self.params.channel, ch);
-            if self.link_channel_presets {
-                self.apply_channel_defaults(&setter, ch);
-            }
+            self.switch_channel(&setter, ch);
         }
 
         // Sync FCB1010 top-row Stompbox CCs (CC 20-26, 28=Harm, 29=Phaser, 30=Trem) into DAW params
@@ -508,21 +553,8 @@ impl ObsidianEguiApp {
                         (ChannelParam::Lead, "LEAD", Color32::from_rgb(245, 147, 38)),
                     ] {
                         if channel_switch(ui, label, active_ch == ch, color) {
-                            self.set_param(&setter, &self.params.channel, ch);
-                            if self.link_channel_presets {
-                                self.apply_channel_defaults(&setter, ch);
-                            }
+                            self.switch_channel(&setter, ch);
                         }
-                    }
-
-                    ui.add_space(3.0);
-                    if pill_toggle(
-                        ui,
-                        "AUTO EQ",
-                        self.link_channel_presets,
-                        Color32::from_rgb(148, 156, 178),
-                    ) {
-                        self.link_channel_presets = !self.link_channel_presets;
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -957,9 +989,17 @@ impl ObsidianEguiApp {
                                         && let Some(preset) = ObsidianPreset::factory_preset(id)
                                     {
                                         preset.apply_to_vst_params(&self.params, &setter);
+                                        if let Ok(mut bank) = self.params.channel_bank.lock() {
+                                            *bank.get_mut(&preset.channel) =
+                                                preset.capture_channel_strip();
+                                        }
                                         let cab_preset = preset.cab_preset_param();
+                                        let cab_b_preset = preset.cab_b_preset_param();
                                         self.last_cab_preset = cab_preset;
+                                        self.last_cab_b_preset = cab_b_preset;
+                                        self.last_cab_auto_align = preset.cab_auto_align;
                                         self.apply_builtin_cab(cab_preset);
+                                        self.apply_builtin_cab_b(cab_b_preset);
                                         if let Ok(mut status) =
                                             self.telemetry.ir_status_msg.lock()
                                         {
