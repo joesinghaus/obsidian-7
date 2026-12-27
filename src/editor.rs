@@ -3130,7 +3130,7 @@ mod preview_render {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(logical_w, logical_h))),
                 ..Default::default()
             };
-            let full_output = ctx.run_ui(raw_input, |ui| {
+            let mut full_output = ctx.run_ui(raw_input, |ui| {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| {
@@ -3138,6 +3138,7 @@ mod preview_render {
                     });
             });
             apply_textures(&mut textures, &full_output.textures_delta);
+            full_output.textures_delta.clear();
             last_output = Some(full_output);
         }
 
