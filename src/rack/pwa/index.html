@@ -737,8 +737,9 @@
 
     /* Right HUD Telemetry & Tone Snapshot */
     .hud-meters {
-      flex: 1.05; min-height: 0;
-      display: flex; flex-direction: column; justify-content: space-between; gap: 5px;
+      flex: 0 0 auto;
+      display: flex; flex-direction: column; gap: 7px;
+      padding: 2px 0 4px;
     }
     .hud-m-row {
       display: grid; grid-template-columns: 56px 1fr 64px; align-items: center; gap: 6px;
@@ -774,9 +775,11 @@
     .hud-next-strip strong { color: var(--fx); flex-shrink: 0; }
 
     .hud-tone-row {
-      flex: 1.1; min-height: 0;
+      flex: 1; min-height: 0;
       display: grid; grid-template-columns: 1.25fr 1fr; gap: 6px;
       align-items: stretch;
+      padding-top: 10px;
+      border-top: 1px solid rgba(255,255,255,0.08);
     }
     .hud-knobs {
       display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: 1fr 1fr; gap: 4px;
@@ -827,31 +830,36 @@
     .hud-scenes .sc-name { font-size: 13px; margin-top: 2px; }
     .hud-scenes .sc-sub { font-size: 9px; margin-top: 2px; }
 
-    /* Full-Screen Stage Tuner Overlay inside HUD */
+    /* Inline Stage Tuner Panel inside HUD (replaces Meters + Amp/EQ panel) */
     .hud-tuner-overlay {
       display: none; flex: 1; min-height: 0;
-      background: #07070a; border: 2px solid #3cd47e; border-radius: 4px;
-      padding: 12px 18px;
-      flex-direction: column; justify-content: space-between;
-      box-shadow: inset 0 0 30px rgba(0,0,0,0.9);
+      background: #07070a; border: 1.5px solid #3cd47e; border-radius: 4px;
+      padding: 10px 12px;
+      flex-direction: column; justify-content: space-between; gap: 10px;
+      box-shadow: inset 0 0 24px rgba(0,0,0,0.9);
     }
-    .rack-hud.tuner-open .hud-main,
-    .rack-hud.tuner-open .hud-scenes { display: none; }
+    .rack-hud.tuner-open .hud-telemetry-panel {
+      padding: 0; border-color: transparent; background: transparent; box-shadow: none;
+    }
+    .rack-hud.tuner-open .hud-telemetry-panel::before,
+    .rack-hud.tuner-open .hud-telemetry-panel::after,
+    .rack-hud.tuner-open .hud-telemetry-panel .hud-meters,
+    .rack-hud.tuner-open .hud-telemetry-panel .hud-tone-row { display: none; }
     .rack-hud.tuner-open .hud-tuner-overlay { display: flex; }
     .hud-tuner-body {
-      display: grid; grid-template-columns: 225px 1fr; align-items: center; gap: 22px; flex: 1;
+      display: flex; flex-direction: column; justify-content: center; gap: 12px; flex: 1; min-height: 0;
     }
     .hud-tuner-note-box {
-      text-align: center; padding: 10px 12px; border-radius: 4px;
+      text-align: center; padding: 10px 12px; border-radius: 3px;
       background: #0b0c11; border: 1px solid #242734;
     }
     .hud-tuner-note {
-      font-size: 76px; font-weight: 900; line-height: 1;
+      font-size: 62px; font-weight: 900; line-height: 1;
       font-family: ui-monospace, monospace; color: #94a3b8;
     }
     .hud-tuner-badge {
       display: inline-block; margin-top: 5px; padding: 2px 8px; border-radius: 2px;
-      font-family: ui-monospace, monospace; font-size: 10.5px; font-weight: 900;
+      font-family: ui-monospace, monospace; font-size: 10px; font-weight: 900;
       letter-spacing: 0.1em; background: rgba(60,212,126,0.16); color: #3cd47e;
       border: 1px solid rgba(60,212,126,0.4);
     }
@@ -892,12 +900,12 @@
       .hud-chain { grid-template-columns: repeat(4, 1fr); gap: 5px; }
       .hud-led { padding: 9px 4px; font-size: 9.5px; }
 
-      .hud-meters { flex: 1; gap: 6px; }
+      .hud-meters { flex: 0 0 auto; gap: 8px; padding: 2px 0 4px; }
       .hud-m-row { grid-template-columns: 54px 1fr 62px; font-size: 10px; }
-      .hud-m-track { height: 18px; }
+      .hud-m-track { height: 15px; }
       .hud-next-strip { padding: 6px 8px; font-size: 10px; }
 
-      .hud-tone-row { flex: 1.25; grid-template-columns: 1.15fr 1fr; gap: 7px; }
+      .hud-tone-row { flex: 1; grid-template-columns: 1.15fr 1fr; gap: 7px; padding-top: 11px; }
       .hud-knobs { gap: 5px; }
       .hud-knob span { font-size: 8.5px; }
       .hud-knob strong { font-size: 16px; }
@@ -909,14 +917,10 @@
       .hud-scenes .sc-name { font-size: 15px; margin-top: 3px; }
       .hud-scenes .sc-sub { font-size: 10px; margin-top: 3px; }
 
-      .hud-tuner-overlay { padding: 14px 14px; }
-      .hud-tuner-body {
-        grid-template-columns: 1fr;
-        align-content: center;
-        gap: 24px;
-      }
-      .hud-tuner-note-box { padding: 20px 16px; }
-      .hud-tuner-note { font-size: 92px; }
+      .hud-tuner-overlay { padding: 11px 12px; }
+      .hud-tuner-body { gap: 14px; }
+      .hud-tuner-note-box { padding: 14px 12px; }
+      .hud-tuner-note { font-size: 72px; }
     }
 
     @media (orientation: portrait) and (max-height: 720px) {
@@ -1106,34 +1110,6 @@
       </div>
     </div>
 
-    <!-- Full-Screen Stage Tuner when Tuner ON inside HUD -->
-    <div class="hud-tuner-overlay" id="hud-tuner-overlay">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <span style="font-size:11px;font-weight:900;letter-spacing:0.12em;color:#9ea3b4;">TUNER • 440 Hz</span>
-        <div class="pill-row">
-          <button class="pill warn-on" id="hud-tuner-mute" style="padding:5px 10px;font-size:10.5px;" onclick="toggleBool('tuner_mute')">MUTED</button>
-          <button class="pill" style="padding:5px 10px;font-size:10.5px;" onclick="patch({tuner_enabled:false})">DONE</button>
-        </div>
-      </div>
-      <div class="hud-tuner-body">
-        <div class="hud-tuner-note-box">
-          <div class="hud-tuner-note" id="hud-tuner-note">--</div>
-          <div id="hud-tuner-sub" style="font-size:11px;font-family:ui-monospace,monospace;color:#cbd5e1;margin-top:4px;white-space:nowrap;">Listening...</div>
-          <div class="hud-tuner-badge" id="hud-tuner-dir" style="display:none;">IN TUNE</div>
-        </div>
-        <div>
-          <div style="position:relative;height:46px;background:#090b10;border-radius:4px;border:1px solid #2b3042;overflow:hidden;">
-            <div style="position:absolute;left:46%;width:8%;top:0;bottom:0;background:rgba(60,212,126,0.2);border-left:1px solid rgba(60,212,126,0.7);border-right:1px solid rgba(60,212,126,0.7);"></div>
-            <div style="position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:#3cd47e;"></div>
-            <div id="hud-tuner-needle" style="position:absolute;left:50%;top:4px;bottom:4px;width:12px;margin-left:-6px;border-radius:3px;background:#3cd47e;opacity:0;transition:left 0.04s linear;"></div>
-          </div>
-          <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:800;color:#6e7488;font-family:ui-monospace,monospace;margin-top:6px;">
-            <span>-50¢ ♭</span><span>-25¢</span><span style="color:#3cd47e;">0¢ IN TUNE</span><span>+25¢</span><span>+50¢ ♯</span>
-          </div>
-        </div>
-      </div>
-    </div>
-
     <div class="hud-main">
       <!-- LEFT: SONG + NEXT + CHANNEL + SIGNAL CHAIN -->
       <div class="hud-panel hud-hero-panel">
@@ -1178,8 +1154,35 @@
         </div>
       </div>
 
-      <!-- RIGHT: LIVE METERS + AMP & EQ SNAPSHOT -->
-      <div class="hud-panel">
+      <!-- RIGHT / MIDDLE: LIVE METERS + AMP & EQ SNAPSHOT (swaps cleanly to Tuner when ON) -->
+      <div class="hud-panel hud-telemetry-panel">
+        <div class="hud-tuner-overlay" id="hud-tuner-overlay">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-size:10.5px;font-weight:900;letter-spacing:0.12em;color:#9ea3b4;">TUNER • 440 Hz</span>
+            <div class="pill-row">
+              <button class="pill warn-on" id="hud-tuner-mute" style="padding:4px 9px;font-size:10px;" onclick="toggleBool('tuner_mute')">MUTED</button>
+              <button class="pill" style="padding:4px 9px;font-size:10px;" onclick="patch({tuner_enabled:false})">DONE</button>
+            </div>
+          </div>
+          <div class="hud-tuner-body">
+            <div class="hud-tuner-note-box">
+              <div class="hud-tuner-note" id="hud-tuner-note">--</div>
+              <div id="hud-tuner-sub" style="font-size:11px;font-family:ui-monospace,monospace;color:#cbd5e1;margin-top:4px;white-space:nowrap;">Listening...</div>
+              <div class="hud-tuner-badge" id="hud-tuner-dir" style="display:none;">IN TUNE</div>
+            </div>
+            <div>
+              <div style="position:relative;height:36px;background:#090b10;border-radius:3px;border:1px solid #2b3042;overflow:hidden;">
+                <div style="position:absolute;left:46%;width:8%;top:0;bottom:0;background:rgba(60,212,126,0.2);border-left:1px solid rgba(60,212,126,0.7);border-right:1px solid rgba(60,212,126,0.7);"></div>
+                <div style="position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:#3cd47e;"></div>
+                <div id="hud-tuner-needle" style="position:absolute;left:50%;top:3px;bottom:3px;width:10px;margin-left:-5px;border-radius:2px;background:#3cd47e;opacity:0;transition:left 0.04s linear;"></div>
+              </div>
+              <div style="display:flex;justify-content:space-between;font-size:10px;font-weight:800;color:#6e7488;font-family:ui-monospace,monospace;margin-top:5px;">
+                <span>-50¢ ♭</span><span>-25¢</span><span style="color:#3cd47e;">0¢ IN TUNE</span><span>+25¢</span><span>+50¢ ♯</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="hud-meters">
           <div class="hud-m-row">
             <span class="hud-m-lbl">IN DI</span>
