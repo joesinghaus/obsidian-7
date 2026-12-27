@@ -872,7 +872,7 @@
 
       .hud-main {
         grid-template-columns: 1fr;
-        grid-template-rows: 1.05fr 1fr;
+        grid-template-rows: 1.18fr 1fr;
         gap: 6px;
       }
       .hud-panel { padding: 8px 9px; gap: 7px; }
@@ -1135,7 +1135,7 @@
     </div>
 
     <div class="hud-main">
-      <!-- LEFT: SONG + CHANNEL + SIGNAL CHAIN -->
+      <!-- LEFT: SONG + NEXT + CHANNEL + SIGNAL CHAIN -->
       <div class="hud-panel hud-hero-panel">
         <div class="hud-song-bar">
           <button class="hud-step-btn" onclick="send({cmd:'step_song',delta:-1})" title="Prev Song">◀</button>
@@ -1147,6 +1147,11 @@
             <div class="hud-song-title" id="hud-song-name">Song 1</div>
           </div>
           <button class="hud-step-btn" onclick="send({cmd:'step_song',delta:1})" title="Next Song">▶</button>
+        </div>
+
+        <div class="hud-next-strip">
+          <span id="hud-next-song">NEXT: --</span>
+          <strong id="hud-dly-chip">1/8D • 317 ms</strong>
         </div>
 
         <div class="hud-ch-display">
@@ -1196,11 +1201,6 @@
             <div class="hud-m-track"><div class="hud-m-fill gr" id="hud-m-gr"></div></div>
             <span class="hud-m-val" id="hud-v-gr">-0.0 dB</span>
           </div>
-        </div>
-
-        <div class="hud-next-strip">
-          <span id="hud-next-song">NEXT: --</span>
-          <strong id="hud-dly-chip">1/8D • 317 ms</strong>
         </div>
 
         <div class="hud-tone-row">
