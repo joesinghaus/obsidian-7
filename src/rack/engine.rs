@@ -1445,15 +1445,15 @@ pub fn pin_process_memory() {
 fn promote_current_thread_realtime(priority: i32, audio_core: Option<usize>) {
     #[cfg(target_os = "linux")]
     unsafe {
-        if let Some(core) = audio_core {
-            if core < libc::CPU_SETSIZE as usize {
-                let mut set: libc::cpu_set_t = std::mem::zeroed();
-                libc::CPU_ZERO(&mut set);
-                libc::CPU_SET(core, &mut set);
-                let rc = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
-                if rc != 0 {
-                    eprintln!("Note: could not pin audio thread to CPU core {core} (rc={rc})");
-                }
+        if let Some(core) = audio_core
+            && core < libc::CPU_SETSIZE as usize
+        {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_ZERO(&mut set);
+            libc::CPU_SET(core, &mut set);
+            let rc = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
+            if rc != 0 {
+                eprintln!("Note: could not pin audio thread to CPU core {core} (rc={rc})");
             }
         }
         let param = libc::sched_param {
@@ -1490,13 +1490,13 @@ fn poll_system_health(shared: &RackShared) {
     #[cfg(target_os = "linux")]
     {
         // 1. CPU temperature in degrees C
-        if let Ok(raw) = std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp") {
-            if let Ok(milli_c) = raw.trim().parse::<f32>() {
-                shared
-                    .telemetry
-                    .cpu_temp_c
-                    .store(milli_c / 1000.0, Ordering::Relaxed);
-            }
+        if let Ok(raw) = std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp")
+            && let Ok(milli_c) = raw.trim().parse::<f32>()
+        {
+            shared
+                .telemetry
+                .cpu_temp_c
+                .store(milli_c / 1000.0, Ordering::Relaxed);
         }
 
         // 2. OverlayFS Read-Only Gig Mode detection (`/` mounted as overlay)

@@ -976,14 +976,14 @@ async fn api_radio_silence(State(shared): State<Arc<RackShared>>) -> impl IntoRe
                 .args(["-n", "nmcli", "radio", "wifi", "off"])
                 .status();
         });
-        return (
+        (
             StatusCode::OK,
             Json(serde_json::json!({
                 "ok": true,
                 "simulated": false,
                 "message": "Pi Wi-Fi radio shutting down for Show Mode. Reboot rack or use wired Eth/USB-C to re-enable."
             })),
-        );
+        )
     }
 
     #[cfg(not(target_os = "linux"))]
