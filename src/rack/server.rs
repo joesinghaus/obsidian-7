@@ -71,7 +71,7 @@ const MANIFEST_JSON: &str = r##"{
 }"##;
 
 const SERVICE_WORKER_JS: &str = r#"
-const CACHE = 'obsidian7-pwa-v8';
+const CACHE = 'obsidian7-pwa-v9';
 const ASSETS = [
   '/',
   '/styles.css',
@@ -144,12 +144,24 @@ enum ClientCommand {
     TapTempo,
     SetSongMode {
         enabled: Option<bool>,
-        midi_pc_mode: Option<String>,
     },
     CaptureScene {
         song_idx: usize,
         scene_idx: usize,
         name: Option<String>,
+    },
+    AddScene {
+        song_idx: usize,
+        name: Option<String>,
+    },
+    DeleteScene {
+        song_idx: usize,
+        scene_idx: usize,
+    },
+    MoveScene {
+        song_idx: usize,
+        from_idx: usize,
+        to_idx: usize,
     },
     AddSong {
         name: String,
@@ -165,7 +177,7 @@ enum ClientCommand {
         harm_key: i32,
         harm_scale: String,
         drop_semitones: i32,
-        scene_names: Option<[String; 4]>,
+        scene_names: Option<Vec<String>>,
     },
     MoveSong { from_idx: usize, to_idx: usize },
     DeleteSong { song_idx: usize },
@@ -1350,11 +1362,8 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
                 shared.broadcast_notice("ok", format!("Tap Tempo: {bpm:.1} BPM"));
             }
         }
-        ClientCommand::SetSongMode {
-            enabled,
-            midi_pc_mode,
-        } => {
-            shared.set_song_mode(enabled, midi_pc_mode);
+        ClientCommand::SetSongMode { enabled } => {
+            shared.set_song_mode(enabled);
         }
         ClientCommand::CaptureScene {
             song_idx,
@@ -1364,6 +1373,26 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             Ok(lbl) => shared.broadcast_notice("ok", format!("Saved tone to {lbl}")),
             Err(e) => shared.broadcast_notice("err", e),
         },
+        ClientCommand::AddScene { song_idx, name } => match shared.add_scene(song_idx, name) {
+            Ok(lbl) => shared.broadcast_notice("ok", lbl),
+            Err(e) => shared.broadcast_notice("err", e),
+        },
+        ClientCommand::DeleteScene {
+            song_idx,
+            scene_idx,
+        } => match shared.delete_scene(song_idx, scene_idx) {
+            Ok(lbl) => shared.broadcast_notice("ok", lbl),
+            Err(e) => shared.broadcast_notice("err", e),
+        },
+        ClientCommand::MoveScene {
+            song_idx,
+            from_idx,
+            to_idx,
+        } => {
+            if let Err(e) = shared.move_scene(song_idx, from_idx, to_idx) {
+                shared.broadcast_notice("err", e);
+            }
+        }
         ClientCommand::AddSong {
             name,
             bpm,

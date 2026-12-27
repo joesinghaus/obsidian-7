@@ -164,7 +164,7 @@ cargo run --release --features rack --bin obsidian-rack -- --port 8080
 > **Windows latency note:** The standalone Windows binary (`obsidian-rack.exe`) uses **WASAPI** (Steinberg ASIO is not included), so audio round-trip latency is higher than on macOS CoreAudio, Linux ALSA, or Raspberry Pi 5. For low-latency live playing on Windows, load the **VST3 / CLAP plugin** inside an ASIO-capable DAW or host instead.
 
 - **Live 4-Out Split:** Independent FOH (`Outs 1–2`, `Mix Cut`) and IEM (`Outs 3–4`, `Room Thump`) polish/FX buses, safety limiter, auto input-device guard (blocks laptop/Bluetooth mics), and 4-tap live diagnostic capture (`/api/capture`).
-- **Zero-Scroll Stage HUD (`/?hud=1`):** Tap **HUD** in the top bar (in portrait or landscape) or bookmark `http://<rack-ip>/?hud=1` for a zero-scroll stage faceplate with live meters, 12 signal-chain LEDs, mini Mark V EQ curve, 4 scene blades, and an inline stage tuner via MIDI.
+- **Zero-Scroll Stage HUD (`/?hud=1`):** Tap **HUD** in the top bar (in portrait or landscape) or bookmark `http://<rack-ip>/?hud=1` for a zero-scroll stage faceplate with live meters, 12 signal-chain LEDs, mini Mark V EQ curve, 1–10 per-song scene blades (`PC 0..N-1`, auto-compressed for 5–8 and scrollable for 9–10), and an inline stage tuner via MIDI.
 - **Raspberry Pi 5 Turnkey Deployment:** See [deploy/pi5/README.md](deploy/pi5/README.md) for headless systemd setup, `SCHED_FIFO` real-time audio priority, RF-safe 5 GHz UNII-1 hotspot, wired Ethernet fallback, and power-cut-safe Read-Only Gig Mode.
 
 ## Offline Tone Evaluation (`tone-eval`)

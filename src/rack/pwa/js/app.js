@@ -39,6 +39,8 @@ import {
   uploadIrB,
 } from './io.js';
 import {
+  addSceneInEditor,
+  addSceneToActiveSong,
   captureActiveScene,
   closeSongEditor,
   exportSetlistJson,
@@ -47,7 +49,6 @@ import {
   openSongEditor,
   submitSongEditor,
   tapTempo,
-  toggleMidiPcMode,
   toggleSongMode,
 } from './setlist.js';
 import {
@@ -66,6 +67,8 @@ if ('serviceWorker' in navigator) {
 
 // Expose callbacks used by inline HTML onclick/oninput/onchange attributes
 Object.assign(window, {
+  addSceneInEditor,
+  addSceneToActiveSong,
   captureActiveScene,
   closeSongEditor,
   cycleWakeLockMode,
@@ -96,7 +99,6 @@ Object.assign(window, {
   toggleBool,
   toggleCapBeep,
   toggleHudMode,
-  toggleMidiPcMode,
   toggleReampDi,
   toggleSongMode,
   triggerShowMode,

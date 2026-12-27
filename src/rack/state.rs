@@ -10,7 +10,8 @@ use crate::midi_map::{
 };
 use crate::preset::{ChannelBank, ObsidianPreset};
 use crate::rack::setlist::{
-    SetlistState, SongEntry, TapTempoTracker, load_setlist_disk, save_setlist_disk,
+    MAX_SCENES_PER_SONG, SceneSlot, SetlistState, SongEntry, TapTempoTracker, load_setlist_disk,
+    save_setlist_disk,
 };
 use atomic_float::AtomicF32;
 use serde::{Deserialize, Serialize};
@@ -839,7 +840,7 @@ impl RackShared {
         self.broadcast_state();
     }
 
-    /// Recall a Song & Scene (`0..3`) with 0 ms glitch-free switching:
+    /// Recall a Song & Scene (`0..song.scenes.len()`) with 0 ms glitch-free switching:
     /// - Preserves rack-local FOH/IEM output trims, mutes, Room Thump/Mix Cut routing, and demo loop.
     /// - Enforces song-wide globals (`harm_key`, `harm_scale`, `drop_semitones`, and `bpm` unless
     ///   `keep_live_bpm` is true while staying inside the same song after a live Tap Tempo).
@@ -850,12 +851,16 @@ impl RackShared {
         scene_idx: usize,
         keep_live_bpm: bool,
     ) -> Result<(String, String), String> {
-        let sc_idx = scene_idx.min(3);
         let (song_name, scene_name, mut target, song_bpm, song_key, song_scale, song_drop) = {
             let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
             if song_idx >= sl.songs.len() {
                 return Err("Song index out of range".to_string());
             }
+            let song = &sl.songs[song_idx];
+            if song.scenes.is_empty() {
+                return Err("Song has no scenes".to_string());
+            }
+            let sc_idx = scene_idx.min(song.scenes.len() - 1);
             sl.active_song_idx = song_idx;
             sl.active_scene_idx = sc_idx;
             let song = &sl.songs[song_idx];
@@ -1100,31 +1105,23 @@ impl RackShared {
         Some(bpm)
     }
 
-    pub fn set_song_mode(&self, enabled: Option<bool>, midi_pc_mode: Option<String>) {
+    pub fn set_song_mode(&self, enabled: Option<bool>) {
         if let Ok(mut sl) = self.setlist.write() {
             if let Some(en) = enabled {
                 sl.song_mode_enabled = en;
-            }
-            if let Some(mode) = midi_pc_mode {
-                sl.midi_pc_mode = if mode == "scenes4" {
-                    "scenes4".to_string()
-                } else {
-                    "bank4".to_string()
-                };
             }
             let _ = save_setlist_disk(&self.setlist_path, &sl);
         }
         self.broadcast_state();
     }
 
-    /// Capture the current live tone (`RackParams`) into a song's scene slot (`0..3`).
+    /// Capture the current live tone (`RackParams`) into a song's scene slot.
     pub fn capture_current_to_scene(
         &self,
         song_idx: usize,
         scene_idx: usize,
         new_name: Option<String>,
     ) -> Result<String, String> {
-        let sc_idx = scene_idx.min(3);
         let snap = self.params.read().map(|p| p.clone()).unwrap_or_default();
         let label = {
             let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
@@ -1132,6 +1129,10 @@ impl RackShared {
                 return Err("Song index out of range".to_string());
             }
             let song = &mut sl.songs[song_idx];
+            if song.scenes.is_empty() {
+                return Err("Song has no scenes".to_string());
+            }
+            let sc_idx = scene_idx.min(song.scenes.len() - 1);
             if let Some(n) = new_name {
                 let clean = n.trim();
                 if !clean.is_empty() {
@@ -1145,6 +1146,124 @@ impl RackShared {
         };
         self.broadcast_state();
         Ok(label)
+    }
+
+    /// Append a new scene (up to `MAX_SCENES_PER_SONG = 10`) to a song, capturing the current live tone.
+    pub fn add_scene(&self, song_idx: usize, name: Option<String>) -> Result<String, String> {
+        let mut snap = self.params.read().map(|p| p.clone()).unwrap_or_default();
+        let label = {
+            let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
+            if song_idx >= sl.songs.len() {
+                return Err("Song index out of range".to_string());
+            }
+            let is_active = sl.active_song_idx == song_idx;
+            let song = &mut sl.songs[song_idx];
+            if song.scenes.len() >= MAX_SCENES_PER_SONG {
+                return Err(format!("Maximum {MAX_SCENES_PER_SONG} scenes per song"));
+            }
+            let next_num = song.scenes.len() + 1;
+            let sc_name = name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("SCENE {next_num}"));
+            snap.bpm = song.bpm;
+            snap.harm_key = song.harm_key;
+            snap.harm_scale = song.harm_scale.clone();
+            snap.drop_semitones = song.drop_semitones;
+            snap.clamp_all();
+            song.scenes.push(SceneSlot {
+                name: sc_name.clone(),
+                params: snap,
+            });
+            let new_idx = song.scenes.len() - 1;
+            let song_name = song.name.clone();
+            if is_active {
+                sl.active_scene_idx = new_idx;
+            }
+            save_setlist_disk(&self.setlist_path, &sl)?;
+            format!("{song_name} — Added Scene {next_num}: {sc_name}")
+        };
+        self.broadcast_state();
+        Ok(label)
+    }
+
+    /// Delete a scene from a song (always keeping at least 1 scene).
+    pub fn delete_scene(&self, song_idx: usize, scene_idx: usize) -> Result<String, String> {
+        let (label, recall_active) = {
+            let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
+            if song_idx >= sl.songs.len() {
+                return Err("Song index out of range".to_string());
+            }
+            let is_active = sl.active_song_idx == song_idx;
+            let prev_active_scene = sl.active_scene_idx;
+            let song = &mut sl.songs[song_idx];
+            if song.scenes.len() <= 1 {
+                return Err("Song must contain at least 1 scene".to_string());
+            }
+            if scene_idx >= song.scenes.len() {
+                return Err("Scene index out of range".to_string());
+            }
+            let removed = song.scenes.remove(scene_idx);
+            let new_len = song.scenes.len();
+            let mut needs_recall = None;
+            if is_active {
+                if prev_active_scene == scene_idx {
+                    sl.active_scene_idx = scene_idx.min(new_len - 1);
+                    needs_recall = Some((song_idx, sl.active_scene_idx));
+                } else if prev_active_scene > scene_idx {
+                    sl.active_scene_idx = prev_active_scene - 1;
+                }
+            }
+            save_setlist_disk(&self.setlist_path, &sl)?;
+            (format!("Removed scene '{}'", removed.name), needs_recall)
+        };
+        if let Some((s_idx, sc_idx)) = recall_active {
+            let _ = self.recall_song_scene(s_idx, sc_idx, true);
+        } else {
+            self.broadcast_state();
+        }
+        Ok(label)
+    }
+
+    /// Reorder a scene inside a song (updating `active_scene_idx` if needed).
+    pub fn move_scene(
+        &self,
+        song_idx: usize,
+        from_idx: usize,
+        to_idx: usize,
+    ) -> Result<(), String> {
+        {
+            let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
+            if song_idx >= sl.songs.len() {
+                return Err("Song index out of range".to_string());
+            }
+            let is_active = sl.active_song_idx == song_idx;
+            let prev_active = sl.active_scene_idx;
+            let song = &mut sl.songs[song_idx];
+            if from_idx >= song.scenes.len() || to_idx >= song.scenes.len() {
+                return Err("Scene index out of range".to_string());
+            }
+            if from_idx != to_idx {
+                let item = song.scenes.remove(from_idx);
+                song.scenes.insert(to_idx, item);
+                if is_active {
+                    sl.active_scene_idx = if prev_active == from_idx {
+                        to_idx
+                    } else if from_idx < prev_active && prev_active <= to_idx {
+                        prev_active - 1
+                    } else if to_idx <= prev_active && prev_active < from_idx {
+                        prev_active + 1
+                    } else {
+                        prev_active
+                    };
+                }
+                save_setlist_disk(&self.setlist_path, &sl)?;
+            }
+        }
+        self.broadcast_state();
+        Ok(())
     }
 
     pub fn add_song(
@@ -1194,7 +1313,7 @@ impl RackShared {
         harm_key: i32,
         harm_scale: String,
         drop_semitones: i32,
-        scene_names: Option<[String; 4]>,
+        scene_names: Option<Vec<String>>,
     ) -> Result<(), String> {
         let is_active = {
             let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
@@ -1212,7 +1331,7 @@ impl RackShared {
             song.harm_scale = harm_scale.clone();
             song.drop_semitones = drop_semitones.clamp(-12, 12);
             if let Some(names) = scene_names {
-                for (i, n) in names.into_iter().enumerate() {
+                for (i, n) in names.into_iter().enumerate().take(song.scenes.len()) {
                     let c = n.trim();
                     if !c.is_empty() {
                         song.scenes[i].name = c.to_string();
@@ -1435,8 +1554,8 @@ mod tests {
             assert!((p.foh_trim_db + 3.5).abs() < 1e-3);
         }
 
-        // Advance to Song 02 ("Drop-A Crusher", 118 BPM, Drop -2) via MIDI PC 4 (Bank 2, Scene 1)
-        shared.handle_midi_pc(4);
+        // Advance to Song 02 ("Drop-A Crusher", 118 BPM, Drop -2) via step_song(+1)
+        shared.step_song(1).unwrap();
         {
             let p = shared.params.read().unwrap();
             assert!((p.bpm - 118.0).abs() < 1e-3, "New song must restore its own saved BPM");
@@ -1445,6 +1564,34 @@ mod tests {
             assert!((p.foh_trim_db + 3.5).abs() < 1e-3);
             assert!((p.iem_trim_db - 2.0).abs() < 1e-3);
         }
+
+        // Dynamic scenes: add up to 10 scenes, reorder, delete, and verify PC 0..N-1 recall
+        for i in 5..=10 {
+            shared
+                .add_scene(1, Some(format!("EXTRA {i}")))
+                .expect("add scene up to 10");
+        }
+        assert!(shared.add_scene(1, Some("OVERFLOW".to_string())).is_err());
+        assert_eq!(shared.setlist.read().unwrap().songs[1].scenes.len(), 10);
+
+        // Recall 10th scene via MIDI PC 9
+        shared.handle_midi_pc(9);
+        assert_eq!(shared.setlist.read().unwrap().active_scene_idx, 9);
+
+        // Move scene 9 to index 0 -> active_scene_idx follows to 0
+        shared.move_scene(1, 9, 0).unwrap();
+        {
+            let sl = shared.setlist.read().unwrap();
+            assert_eq!(sl.active_scene_idx, 0);
+            assert_eq!(sl.songs[1].scenes[0].name, "EXTRA 10");
+        }
+
+        // Delete down to 1 scene, then verify 1-scene floor is enforced
+        for _ in 0..9 {
+            shared.delete_scene(1, 0).unwrap();
+        }
+        assert_eq!(shared.setlist.read().unwrap().songs[1].scenes.len(), 1);
+        assert!(shared.delete_scene(1, 0).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1461,7 +1608,7 @@ mod tests {
             assert_eq!(shared.get_midi_map(), MidiMap::default());
 
             // Disable Song Mode so PC uses program_channels
-            shared.set_song_mode(Some(false), None);
+            shared.set_song_mode(Some(false));
 
             // Replace MIDI map live (Channel 2 only, inverted Wah on CC 1, Boost on CC 50 >= 100, PC 9 -> lead)
             let mut custom = MidiMap {

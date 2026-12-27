@@ -1,10 +1,10 @@
-//! Live Song Mode, Setlist -> Song -> 4 Scenes data model, atomic disk persistence,
+//! Live Song Mode, Setlist -> Song -> 1..10 Scenes data model, atomic disk persistence,
 //! and real-time Tap Tempo tracker for **Obsidian-7 Rack**.
 //!
-//! Designed around touring workflows (FCB1010 Bank×4 + paper floor cheat sheet, or
-//! compact 4-button MIDI controllers):
+//! Designed around live touring workflows:
 //! - Each **Song** stores song-wide globals (`bpm`, `harm_key`, `harm_scale`, `drop_semitones`)
-//!   plus **4 Scenes** (`1..4`) for 0 ms glitch-free switching with full Delay/Reverb Trails.
+//!   plus **1 to 10 Scenes** (`PC 0..N-1` per song) for 0 ms glitch-free switching with full
+//!   Delay/Reverb Trails, and Prev/Next Song navigation (MIDI CCs or PWA `◀ / ▶`).
 //! - Switching scenes inside the same song preserves any live **Tap Tempo** BPM override
 //!   and always preserves soundcheck FOH/IEM trims, mutes, and Mix Cut / Room Thump routing.
 
@@ -12,6 +12,8 @@ use crate::rack::state::{RackParams, atomic_write_file};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::{Duration, Instant};
+
+pub const MAX_SCENES_PER_SONG: usize = 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SceneSlot {
@@ -27,7 +29,7 @@ pub struct SongEntry {
     pub harm_key: i32,
     pub harm_scale: String,
     pub drop_semitones: i32,
-    pub scenes: [SceneSlot; 4],
+    pub scenes: Vec<SceneSlot>,
 }
 
 impl SongEntry {
@@ -35,6 +37,20 @@ impl SongEntry {
         self.bpm = self.bpm.clamp(40.0, 260.0);
         self.harm_key = self.harm_key.clamp(0, 11);
         self.drop_semitones = self.drop_semitones.clamp(-12, 12);
+        if self.scenes.is_empty() {
+            let mut p = RackParams::default();
+            p.apply_channel_defaults("rhythm");
+            p.bpm = self.bpm;
+            p.harm_key = self.harm_key;
+            p.harm_scale = self.harm_scale.clone();
+            p.drop_semitones = self.drop_semitones;
+            self.scenes.push(SceneSlot {
+                name: "RHYTHM".to_string(),
+                params: p,
+            });
+        } else if self.scenes.len() > MAX_SCENES_PER_SONG {
+            self.scenes.truncate(MAX_SCENES_PER_SONG);
+        }
         for sc in &mut self.scenes {
             sc.params.clamp_all();
         }
@@ -92,7 +108,7 @@ impl SongEntry {
             harm_key,
             harm_scale: harm_scale.to_string(),
             drop_semitones,
-            scenes: [
+            scenes: vec![
                 SceneSlot {
                     name: "RHYTHM".to_string(),
                     params: s1,
@@ -120,9 +136,6 @@ impl SongEntry {
 #[serde(default)]
 pub struct SetlistState {
     pub song_mode_enabled: bool,
-    /// `"bank4"` (FCB1010 Bank×4: PC 0..3 = Song 01, PC 4..7 = Song 02, ..., up to 32 songs)
-    /// or `"scenes4"` (Compact 4-button controller: PC 0..3 = Scenes 1..4 of current song, CC 31/32 = Prev/Next Song).
-    pub midi_pc_mode: String,
     pub active_song_idx: usize,
     pub active_scene_idx: usize,
     pub songs: Vec<SongEntry>,
@@ -212,7 +225,6 @@ impl SetlistState {
 
         Self {
             song_mode_enabled: true,
-            midi_pc_mode: "bank4".to_string(),
             active_song_idx: 0,
             active_scene_idx: 0,
             songs: vec![song1, song2, song3],
@@ -223,37 +235,30 @@ impl SetlistState {
         if self.songs.is_empty() {
             *self = Self::factory_default();
         }
-        if self.midi_pc_mode != "scenes4" {
-            self.midi_pc_mode = "bank4".to_string();
+        for s in &mut self.songs {
+            s.clamp_globals();
         }
         if self.active_song_idx >= self.songs.len() {
             self.active_song_idx = self.songs.len().saturating_sub(1);
         }
-        if self.active_scene_idx >= 4 {
-            self.active_scene_idx = 0;
-        }
-        for s in &mut self.songs {
-            s.clamp_globals();
+        let max_sc = self.songs[self.active_song_idx].scenes.len();
+        if self.active_scene_idx >= max_sc {
+            self.active_scene_idx = max_sc.saturating_sub(1);
         }
     }
 
-    /// Resolve an incoming MIDI Program Change (`0..=127`) into `(song_idx, scene_idx)`.
+    /// Resolve an incoming MIDI Program Change (`0..=127`) into `(active_song_idx, scene_idx)`
+    /// using per-song indexing (`PC 0..N-1` -> Scenes `1..N`). Out-of-range PCs are ignored.
     pub fn resolve_midi_pc(&self, program: u8) -> Option<(usize, usize)> {
         if self.songs.is_empty() {
             return None;
         }
-        if self.midi_pc_mode == "scenes4" {
-            let scene_idx = (program % 4) as usize;
-            Some((self.active_song_idx.min(self.songs.len() - 1), scene_idx))
+        let song_idx = self.active_song_idx.min(self.songs.len() - 1);
+        let scene_idx = program as usize;
+        if scene_idx < self.songs[song_idx].scenes.len() {
+            Some((song_idx, scene_idx))
         } else {
-            let song_idx = (program / 4) as usize;
-            let scene_idx = (program % 4) as usize;
-            if song_idx < self.songs.len() {
-                Some((song_idx, scene_idx))
-            } else {
-                // Out-of-range bank clamps cleanly to the last song's matching scene
-                Some((self.songs.len() - 1, scene_idx))
-            }
+            None
         }
     }
 }
@@ -356,20 +361,27 @@ mod tests {
     }
 
     #[test]
-    fn setlist_midi_pc_bank4_and_scenes4_mapping() {
-        let mut sl = SetlistState::factory_default(); // 3 songs
-        sl.midi_pc_mode = "bank4".to_string();
-        assert_eq!(sl.resolve_midi_pc(0), Some((0, 0)));
-        assert_eq!(sl.resolve_midi_pc(3), Some((0, 3)));
-        assert_eq!(sl.resolve_midi_pc(4), Some((1, 0)));
-        assert_eq!(sl.resolve_midi_pc(10), Some((2, 2)));
-        // Out of range clamps safely to last song
-        assert_eq!(sl.resolve_midi_pc(17), Some((2, 1)));
-
-        sl.midi_pc_mode = "scenes4".to_string();
+    fn setlist_midi_pc_per_song_dynamic_scene_mapping() {
+        let mut sl = SetlistState::factory_default(); // 3 songs, 4 scenes each
         sl.active_song_idx = 1;
         assert_eq!(sl.resolve_midi_pc(0), Some((1, 0)));
-        assert_eq!(sl.resolve_midi_pc(2), Some((1, 2)));
-        assert_eq!(sl.resolve_midi_pc(5), Some((1, 1)));
+        assert_eq!(sl.resolve_midi_pc(3), Some((1, 3)));
+        // Out-of-range PC is safely ignored instead of wrapping onto another scene
+        assert_eq!(sl.resolve_midi_pc(4), None);
+
+        // Expand song 1 to 6 scenes -> PC 0..5 resolve directly
+        let extra = sl.songs[1].scenes[0].clone();
+        sl.songs[1].scenes.push(extra.clone());
+        sl.songs[1].scenes.push(extra);
+        assert_eq!(sl.resolve_midi_pc(5), Some((1, 5)));
+        assert_eq!(sl.resolve_midi_pc(6), None);
+
+        // Truncate song 1 to 2 scenes -> sanitize clamps active_scene_idx
+        sl.active_scene_idx = 5;
+        sl.songs[1].scenes.truncate(2);
+        sl.sanitize();
+        assert_eq!(sl.active_scene_idx, 1);
+        assert_eq!(sl.resolve_midi_pc(1), Some((1, 1)));
+        assert_eq!(sl.resolve_midi_pc(2), None);
     }
 }
