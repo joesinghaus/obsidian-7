@@ -77,7 +77,7 @@ jobs:
           if-no-files-found: error
 
   build-windows:
-    name: Windows x64 (VST3/CLAP)
+    name: Windows x64 (VST3/CLAP + Rack)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -91,29 +91,45 @@ jobs:
         with:
           key: windows-x64
 
-      - name: Run plugin tests & Clippy
+      - name: Run tests & Clippy (plugin + rack)
         run: |
-          cargo test
-          cargo clippy --all-targets -- -D warnings
+          cargo test --features rack
+          cargo clippy --all-targets --features rack -- -D warnings
 
       - name: Bundle Windows VST3 & CLAP
         run: cargo xtask bundle obsidian_7 --release
 
-      - name: Verify & zip Windows bundles
+      - name: Build Windows standalone obsidian-rack (WASAPI)
+        run: cargo build --release --no-default-features --features rack --bin obsidian-rack
+
+      - name: Verify & zip Windows archives
         shell: pwsh
         run: |
           if (!(Test-Path "target/bundled/Obsidian-7.vst3")) { throw "Missing Obsidian-7.vst3" }
           if (!(Test-Path "target/bundled/Obsidian-7.clap")) { throw "Missing Obsidian-7.clap" }
+          if (!(Test-Path "target/release/obsidian-rack.exe")) { throw "Missing obsidian-rack.exe" }
           Compress-Archive `
             -Path "target/bundled/Obsidian-7.vst3", "target/bundled/Obsidian-7.clap" `
             -DestinationPath "Obsidian-7-Windows-x64.zip" `
             -Force
+          Compress-Archive `
+            -Path "target/release/obsidian-rack.exe" `
+            -DestinationPath "Obsidian-7-Rack-Windows-x64.zip" `
+            -Force
 
-      - name: Upload Windows artifact
+      - name: Upload Windows plugin artifact
         uses: actions/upload-artifact@v7
         with:
           name: Obsidian-7-Windows-x64
           path: Obsidian-7-Windows-x64.zip
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload Windows standalone rack artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Obsidian-7-Rack-Windows-x64
+          path: Obsidian-7-Rack-Windows-x64.zip
           retention-days: 14
           if-no-files-found: error
 
@@ -214,5 +230,6 @@ jobs:
             dist/Obsidian-7-macOS-Universal.zip
             dist/Obsidian-7-Windows-x64.zip
             dist/Obsidian-7-Rack-macOS-Universal.tar.gz
+            dist/Obsidian-7-Rack-Windows-x64.zip
             dist/Obsidian-7-Rack-Linux-x86_64.tar.gz
             dist/Obsidian-7-Rack-Pi5-aarch64.tar.gz

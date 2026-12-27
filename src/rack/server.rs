@@ -993,7 +993,7 @@ async fn api_radio_silence(State(shared): State<Arc<RackShared>>) -> impl IntoRe
             Json(serde_json::json!({
                 "ok": true,
                 "simulated": true,
-                "message": "Show Mode simulated on macOS (on Raspberry Pi 5 this runs `rfkill block wifi`)."
+                "message": "Show Mode simulated on desktop (on Raspberry Pi 5 this runs `rfkill block wifi`)."
             })),
         )
     }

@@ -111,7 +111,7 @@ Both the VST3/CLAP plugin and standalone `obsidian-rack` load a **preset-indepen
 
 ## Build, Test & Install (macOS, Windows & Linux)
 
-Prebuilt **macOS Universal (`arm64` + `x86_64`)** and **Windows x64** VST3/CLAP bundles — plus standalone **`obsidian-rack`** binaries for **macOS Universal**, **Linux x86_64**, and **Raspberry Pi 5 (`aarch64` Bookworm)** — are built automatically by GitHub Actions ([build-plugins.yml](.github/workflows/build-plugins.yml)) on every push to `main` (available under the **Actions** tab, and attached to **Releases** on `v*` tags).
+Prebuilt **macOS Universal (`arm64` + `x86_64`)** and **Windows x64** VST3/CLAP bundles — plus standalone **`obsidian-rack`** binaries for **macOS Universal**, **Windows x64**, **Linux x86_64**, and **Raspberry Pi 5 (`aarch64` Bookworm)** — are built automatically by GitHub Actions ([build-plugins.yml](.github/workflows/build-plugins.yml)) on every push to `main` (available under the **Actions** tab, and attached to **Releases** on `v*` tags).
 
 ### macOS
 ```bash
@@ -140,13 +140,15 @@ Copy-Item -Recurse -Force target\bundled\Obsidian-7.vst3 "$env:CommonProgramFile
 Copy-Item -Force target\bundled\Obsidian-7.clap "$env:CommonProgramFiles\CLAP\"
 ```
 
-## Standalone Rack + PWA (macOS & Raspberry Pi 5)
+## Standalone Rack + PWA (macOS, Windows & Raspberry Pi 5)
 
 ```bash
 # Build & run standalone 4-out FOH/IEM rack server + embedded mobile PWA
-# (binds to 127.0.0.1 by default on macOS; pass --bind 0.0.0.0 for LAN/Pi access)
+# (binds to 127.0.0.1 by default on macOS/Windows; pass --bind 0.0.0.0 for LAN/Pi access)
 cargo run --release --features rack --bin obsidian-rack -- --port 8080
 ```
+
+> **Windows latency note:** The standalone Windows binary (`obsidian-rack.exe`) uses **WASAPI** (Steinberg ASIO is not included), so audio round-trip latency is higher than on macOS CoreAudio, Linux ALSA, or Raspberry Pi 5. For low-latency live playing on Windows, load the **VST3 / CLAP plugin** inside an ASIO-capable DAW or host instead.
 
 - **Live 4-Out Split:** Independent FOH (`Outs 1–2`, `Mix Cut`) and IEM (`Outs 3–4`, `Room Thump`) polish/FX buses, safety limiter, auto input-device guard (blocks laptop/Bluetooth mics), and 4-tap live diagnostic capture (`/api/capture`).
 - **Zero-Scroll Stage HUD (`/?hud=1`):** Tap **HUD** in the top bar (in portrait or landscape) or bookmark `http://<rack-ip>/?hud=1` for a zero-scroll stage faceplate with live meters, 12 signal-chain LEDs, mini Mark V EQ curve, 4 scene blades, and an inline stage tuner via MIDI.

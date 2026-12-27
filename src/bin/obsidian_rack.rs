@@ -22,9 +22,9 @@ use std::path::PathBuf;
 #[tokio::main]
 async fn main() {
     let mut port: u16 = 8080;
-    // Default to localhost-only on macOS so shared Wi-Fi networks cannot reach the rack API;
-    // keep 0.0.0.0 on Linux / Raspberry Pi 5 where the WPA-protected hotspot is the boundary.
-    let mut bind_ip = if cfg!(target_os = "macos") {
+    // Default to localhost-only on desktop OSes (macOS/Windows) so shared Wi-Fi networks cannot
+    // reach the rack API; keep 0.0.0.0 on Linux / Raspberry Pi 5 where the WPA hotspot is the boundary.
+    let mut bind_ip = if cfg!(any(target_os = "macos", target_os = "windows")) {
         "127.0.0.1".to_string()
     } else {
         "0.0.0.0".to_string()
@@ -121,6 +121,10 @@ async fn main() {
         println!("  Android Wi-Fi URL: http://{lan_ip}:{port}");
     }
     println!("  Audio I/O:  {audio_dev}");
+    #[cfg(target_os = "windows")]
+    println!(
+        "  Note:       Windows standalone uses WASAPI (ASIO is not included), so latency is higher than the VST3/CLAP plugin in an ASIO host."
+    );
     if let Some(core) = pinned_core {
         println!("  Audio Core: CPU Core {core} (SCHED_FIFO 80 on Linux)");
     }
