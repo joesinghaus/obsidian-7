@@ -132,9 +132,12 @@
       .brand h1 { font-size: 14px; letter-spacing: 0.1em; white-space: nowrap; }
       .brand-sub { font-size: 7.5px; letter-spacing: 0.12em; }
       .mini-stats { gap: 5px; font-size: 9.5px; flex-shrink: 0; }
-      .meter-bar { width: 24px; height: 7px; }
+      .meter-bar { width: 22px; height: 7px; }
       #cpu-txt { min-width: 0 !important; font-size: 9.5px; }
-      #btn-hud-top { display: none; }
+      #btn-hud-top, #btn-tuner-top { padding: 4px 7px !important; font-size: 9.5px !important; }
+    }
+    @media (max-width: 460px) {
+      .topbar .meter-wrap { display: none; }
     }
 
     .mini-stats { display: flex; align-items: center; gap: 8px; font-size: 10.5px; color: var(--muted); }
@@ -843,6 +846,86 @@
       font-family: ui-monospace, monospace; font-size: 10.5px; font-weight: 900;
       letter-spacing: 0.1em; background: rgba(60,212,126,0.16); color: #3cd47e;
       border: 1px solid rgba(60,212,126,0.4);
+    }
+
+    /* Responsive Portrait Phone / Narrow Screen HUD Layout */
+    @media (orientation: portrait), (max-width: 660px) {
+      .rack-hud {
+        padding: max(8px, env(safe-area-inset-top, 0px)) max(10px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
+        gap: 8px;
+      }
+      .hud-top { padding: 6px 9px; gap: 6px; }
+      .hud-brand { gap: 5px; }
+      .hud-brand .tube-bank { display: none !important; }
+      .hud-brand-name { font-size: 12px; letter-spacing: 0.1em; white-space: nowrap; }
+      .hud-top-right { gap: 4px; }
+      .hud-stat-chip { font-size: 9px; padding: 3px 5px; white-space: nowrap; }
+      #hud-health-chip { display: none; }
+
+      .hud-main {
+        grid-template-columns: 1fr;
+        grid-template-rows: 1fr 1fr;
+        gap: 8px;
+      }
+      .hud-panel { padding: 11px 11px; gap: 10px; justify-content: space-between; }
+
+      .hud-song-bar { padding: 7px 8px; gap: 8px; }
+      .hud-step-btn { width: 34px; height: 34px; font-size: 14px; }
+      .hud-song-top { font-size: 8.8px; gap: 6px; letter-spacing: 0.04em; }
+      .hud-song-idx { white-space: nowrap; flex-shrink: 0; }
+      .hud-song-meta { overflow: hidden; text-overflow: ellipsis; }
+      .hud-song-title { font-size: 19px; }
+
+      .hud-ch-display { padding: 18px 13px; gap: 8px; }
+      .hud-ch-name { font-size: 33px; letter-spacing: 0.08em; }
+      .hud-scene-active { font-size: 13px; }
+      .hud-rig-line { font-size: 10px; }
+
+      .hud-chain { grid-template-columns: repeat(4, 1fr); gap: 6px; }
+      .hud-led { padding: 8px 4px; font-size: 9.5px; }
+
+      .hud-meters { gap: 12px; }
+      .hud-m-row { grid-template-columns: 54px 1fr 62px; font-size: 10px; }
+      .hud-m-track { height: 15px; }
+      .hud-next-strip { padding: 7px 9px; font-size: 10px; }
+
+      .hud-tone-row { grid-template-columns: 1.12fr 1fr; gap: 8px; padding-top: 9px; }
+      .hud-knobs { gap: 5px; }
+      .hud-knob { padding: 7px 4px; }
+      .hud-knob span { font-size: 8px; }
+      .hud-knob strong { font-size: 13.5px; }
+      .hud-mini-eq { padding: 6px 7px 5px; }
+      .hud-mini-eq-bars { height: 60px; gap: 5px; }
+      .hud-mini-eq-lbls { font-size: 8px; }
+
+      .hud-scenes { grid-template-columns: 1fr 1fr; gap: 7px; }
+      .hud-scenes .scene-pad { min-height: 70px; padding: 10px 10px 9px 14px; }
+      .hud-scenes .sc-name { font-size: 14.5px; margin-top: 3px; }
+      .hud-scenes .sc-sub { font-size: 9.5px; margin-top: 3px; }
+
+      .hud-tuner-overlay { padding: 14px 14px; }
+      .hud-tuner-body {
+        grid-template-columns: 1fr;
+        align-content: center;
+        gap: 24px;
+      }
+      .hud-tuner-note-box { padding: 20px 16px; }
+      .hud-tuner-note { font-size: 92px; }
+    }
+
+    @media (orientation: portrait) and (max-height: 720px) {
+      .rack-hud { gap: 6px; }
+      .hud-panel { padding: 8px 10px; gap: 6px; }
+      .hud-ch-display { padding: 10px 10px; }
+      .hud-ch-name { font-size: 26px; }
+      .hud-led { padding: 5px 3px; font-size: 8.5px; }
+      .hud-meters { gap: 7px; }
+      .hud-m-track { height: 11px; }
+      .hud-knob { padding: 4px 3px; }
+      .hud-knob strong { font-size: 11.5px; }
+      .hud-mini-eq-bars { height: 38px; }
+      .hud-scenes .scene-pad { min-height: 54px; padding: 6px 8px 6px 11px; }
+      .hud-scenes .sc-name { font-size: 13px; }
     }
 
     /* =========================================================================
