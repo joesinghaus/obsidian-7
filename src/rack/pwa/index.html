@@ -1127,7 +1127,7 @@
 
         <div class="hud-next-strip">
           <span id="hud-next-song">NEXT: --</span>
-          <strong id="hud-dly-chip">1/8D • 317 ms</strong>
+          <strong id="hud-dly-chip" style="display:none;">DLY 1/8D</strong>
         </div>
 
         <div class="hud-ch-display">
@@ -2507,9 +2507,19 @@
       const activeSc = (song.scenes || [])[scIdx];
       setTxt('hud-scene-name', `SCENE ${scIdx + 1} • ${(activeSc && activeSc.name) || 'SCENE ' + (scIdx + 1)}`);
       const nextIdx = (sIdx + 1) % songs.length;
-      setTxt('hud-next-song', `NEXT: ${pad2(nextIdx + 1)}. ${songs[nextIdx].name}`);
-      const effMs = calcDelayMs(p.delay_sync || 'free', p.bpm || 120, p.delay_time_ms || 380);
-      setTxt('hud-dly-chip', `${(p.delay_sync || 'free').toUpperCase()} • ${Math.round(effMs)} ms`);
+      const nextSong = songs[nextIdx];
+      setTxt('hud-next-song', `NEXT: ${pad2(nextIdx + 1)}. ${nextSong.name} • ${Math.round(nextSong.bpm)} BPM`);
+      const dlyEl = document.getElementById('hud-dly-chip');
+      if (dlyEl) {
+        if (p.delay_enabled) {
+          const sync = p.delay_sync || 'free';
+          const effMs = calcDelayMs(sync, p.bpm || 120, p.delay_time_ms || 380);
+          dlyEl.textContent = sync === 'free' ? `DLY ${Math.round(effMs)}ms` : `DLY ${sync.toUpperCase()}`;
+          dlyEl.style.display = '';
+        } else {
+          dlyEl.style.display = 'none';
+        }
+      }
 
       const grid = document.getElementById('hud-scenes');
       if (grid) {
