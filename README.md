@@ -29,8 +29,8 @@ Bookmark `http://<rack-ip>/?hud=1` on a spare phone mounted in a 3U rack for an 
 | Stage & Setlist (Landscape) | Amp & Parallel Dual-Amp |
 | :---: | :---: |
 | ![Obsidian-7 PWA — Landscape Stage](docs/screenshots/pwa-landscape-stage.png) | ![Obsidian-7 PWA — Landscape Amp](docs/screenshots/pwa-landscape-amp.png) |
-| **Mark V 5-Band EQ & Dual-Cab IR** | **Full-Screen Stage Chromatic Tuner (MIDI CC 65)** |
-| ![Obsidian-7 PWA — Landscape EQ & Cab](docs/screenshots/pwa-landscape-eq-cab.png) | ![Obsidian-7 PWA — Stage Chromatic Tuner](docs/screenshots/pwa-landscape-tuner.png) |
+| **5-Band Graphic EQ & Dual-Cab IR** | **Full-Screen Stage Tuner** |
+| ![Obsidian-7 PWA — Landscape EQ & Cab](docs/screenshots/pwa-landscape-eq-cab.png) | ![Obsidian-7 PWA — Stage Tuner](docs/screenshots/pwa-landscape-tuner.png) |
 
 ## Signal Chain
 
