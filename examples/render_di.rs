@@ -160,11 +160,11 @@ fn main() {
         tight_hz: 195.0,
         boost: true,
         boost_mode: BoostMode::Od808,
-        bass: 0.54,
-        mid: 0.56,
-        treble: 0.56,
-        depth: 0.58,
-        presence: 0.54,
+        bass: 0.50,
+        mid: 0.50,
+        treble: 0.50,
+        depth: 0.50,
+        presence: 0.50,
         oversample: true,
         dual_amp: false,
         dual_voice: DualAmpVoice::Grind5150,
@@ -279,11 +279,11 @@ fn main() {
         gain: 0.66,
         tight_hz: 160.0,
         boost: true,
-        bass: 0.50,
-        mid: 0.65,
-        treble: 0.55,
-        depth: 0.52,
-        presence: 0.56,
+        bass: 0.48,
+        mid: 0.61,
+        treble: 0.51,
+        depth: 0.50,
+        presence: 0.54,
         ..AmpControl::default()
     };
     let mut di_71_tail = di_71.clone();
@@ -321,11 +321,11 @@ fn main() {
         gain: 0.38,
         tight_hz: 95.0,
         boost: false,
-        bass: 0.54,
-        mid: 0.46,
-        treble: 0.62,
-        depth: 0.52,
-        presence: 0.58,
+        bass: 0.50,
+        mid: 0.50,
+        treble: 0.50,
+        depth: 0.50,
+        presence: 0.50,
         ..AmpControl::default()
     };
     let clean_mono = process_mono(
@@ -402,11 +402,11 @@ fn main() {
             gain: 0.55,
             tight_hz: 85.0,
             boost: false,
-            bass: 0.52,
-            mid: 0.44,
-            treble: 0.58,
-            depth: 0.50,
-            presence: 0.56,
+            bass: 0.44,
+            mid: 0.38,
+            treble: 0.52,
+            depth: 0.36,
+            presence: 0.50,
             ..AmpControl::default()
         };
         for (fname, out_name) in [

@@ -773,27 +773,27 @@ impl Default for ObsidianParams {
             .with_value_to_string(formatters::v2s_f32_percentage(0))
             .with_string_to_value(formatters::s2v_f32_percentage()),
 
-            bass: FloatParam::new("Bass", 0.54, FloatRange::Linear { min: 0.0, max: 1.0 })
+            bass: FloatParam::new("Bass", 0.50, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(15.0))
                 .with_value_to_string(format_ten_scale())
                 .with_string_to_value(parse_ten_scale()),
 
-            mid: FloatParam::new("Mid", 0.56, FloatRange::Linear { min: 0.0, max: 1.0 })
+            mid: FloatParam::new("Mid", 0.50, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(15.0))
                 .with_value_to_string(format_ten_scale())
                 .with_string_to_value(parse_ten_scale()),
 
-            treble: FloatParam::new("Treble", 0.56, FloatRange::Linear { min: 0.0, max: 1.0 })
+            treble: FloatParam::new("Treble", 0.50, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(15.0))
                 .with_value_to_string(format_ten_scale())
                 .with_string_to_value(parse_ten_scale()),
 
-            depth: FloatParam::new("Depth", 0.58, FloatRange::Linear { min: 0.0, max: 1.0 })
+            depth: FloatParam::new("Depth", 0.50, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(15.0))
                 .with_value_to_string(format_ten_scale())
                 .with_string_to_value(parse_ten_scale()),
 
-            presence: FloatParam::new("Presence", 0.54, FloatRange::Linear { min: 0.0, max: 1.0 })
+            presence: FloatParam::new("Presence", 0.50, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(15.0))
                 .with_value_to_string(format_ten_scale())
                 .with_string_to_value(parse_ten_scale()),

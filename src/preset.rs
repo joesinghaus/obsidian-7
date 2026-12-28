@@ -92,11 +92,11 @@ impl Default for ChannelStrip {
             dual_amp_enabled: false,
             dual_amp_voice: "grind_5150".to_string(),
             dual_amp_blend: 0.35,
-            bass: 0.58,
-            mid: 0.56,
-            treble: 0.56,
-            depth: 0.64,
-            presence: 0.56,
+            bass: 0.50,
+            mid: 0.50,
+            treble: 0.50,
+            depth: 0.50,
+            presence: 0.50,
             mark_eq_enabled: false,
             mark_eq_80: 0.0,
             mark_eq_240: 0.0,
@@ -127,11 +127,6 @@ impl ChannelStrip {
                 s.boost = false;
                 s.tight_hz = 80.0;
                 s.gain = 0.50;
-                s.bass = 0.52;
-                s.mid = 0.48;
-                s.treble = 0.52;
-                s.depth = 0.50;
-                s.presence = 0.52;
                 s.gate_thresh_db = -68.0;
                 s.chug_tamer = 0.12;
                 s.builtin_cab = "acoustic_dread".to_string();
@@ -141,11 +136,6 @@ impl ChannelStrip {
                 s.boost = false;
                 s.tight_hz = 95.0;
                 s.gain = 0.38;
-                s.bass = 0.54;
-                s.mid = 0.46;
-                s.treble = 0.62;
-                s.depth = 0.52;
-                s.presence = 0.58;
                 s.gate_thresh_db = -66.0;
                 s.chug_tamer = 0.15;
                 s.builtin_cab = "glass_open".to_string();
@@ -155,11 +145,6 @@ impl ChannelStrip {
                 s.boost = false;
                 s.tight_hz = 135.0;
                 s.gain = 0.56;
-                s.bass = 0.52;
-                s.mid = 0.62;
-                s.treble = 0.58;
-                s.depth = 0.52;
-                s.presence = 0.56;
                 s.gate_thresh_db = -62.0;
                 s.chug_tamer = 0.18;
                 s.builtin_cab = "greenback_4x12".to_string();
@@ -169,11 +154,6 @@ impl ChannelStrip {
                 s.boost = true;
                 s.tight_hz = 115.0;
                 s.gain = 0.74;
-                s.bass = 0.52;
-                s.mid = 0.54;
-                s.treble = 0.54;
-                s.depth = 0.52;
-                s.presence = 0.52;
                 s.gate_thresh_db = -64.0;
                 s.gate_release_ms = 115.0;
                 s.chug_tamer = 0.12;
@@ -516,11 +496,11 @@ impl Default for ObsidianPreset {
             dual_amp_enabled: false,
             dual_amp_voice: "grind_5150".to_string(),
             dual_amp_blend: 0.35,
-            bass: 0.58,
-            mid: 0.56,
-            treble: 0.56,
-            depth: 0.64,
-            presence: 0.56,
+            bass: 0.50,
+            mid: 0.50,
+            treble: 0.50,
+            depth: 0.50,
+            presence: 0.50,
             oversample_4x: true,
             mark_eq_enabled: false,
             mark_eq_80: 0.0,
@@ -1227,11 +1207,11 @@ impl ObsidianPreset {
                 p.boost_mode = "rat_fuzz".to_string();
                 p.tight_hz = 105.0;
                 p.gain = 0.66;
-                p.bass = 0.56;
-                p.mid = 0.58;
-                p.treble = 0.52;
-                p.depth = 0.58;
-                p.presence = 0.50;
+                p.bass = 0.54;
+                p.mid = 0.46;
+                p.treble = 0.44;
+                p.depth = 0.56;
+                p.presence = 0.44;
                 p.mark_eq_enabled = true;
                 p.mark_eq_80 = 1.0;
                 p.mark_eq_240 = 2.0;
@@ -1257,11 +1237,11 @@ impl ObsidianPreset {
                 p.dual_amp_enabled = true;
                 p.dual_amp_voice = "valvestate_8100".to_string();
                 p.dual_amp_blend = 0.68;
-                p.bass = 0.50;
-                p.mid = 0.62;
-                p.treble = 0.60;
-                p.depth = 0.48;
-                p.presence = 0.60;
+                p.bass = 0.42;
+                p.mid = 0.56;
+                p.treble = 0.54;
+                p.depth = 0.34;
+                p.presence = 0.54;
                 p.mark_eq_enabled = true;
                 p.mark_eq_80 = 1.5;
                 p.mark_eq_240 = -2.0;
@@ -1283,11 +1263,11 @@ impl ObsidianPreset {
                 p.dual_amp_enabled = true;
                 p.dual_amp_voice = "valvestate_8100".to_string();
                 p.dual_amp_blend = 0.45;
-                p.bass = 0.52;
-                p.mid = 0.56;
-                p.treble = 0.58;
-                p.depth = 0.54;
-                p.presence = 0.58;
+                p.bass = 0.44;
+                p.mid = 0.50;
+                p.treble = 0.52;
+                p.depth = 0.40;
+                p.presence = 0.52;
                 p.mark_eq_enabled = true;
                 p.mark_eq_80 = 2.0;
                 p.mark_eq_240 = -2.5;
@@ -1467,5 +1447,17 @@ mod tests {
         assert_eq!(p.builtin_cab_b, "shadow_dark");
         assert!((p.chug_tamer - 0.77).abs() < 1e-5);
         assert!((p.gate_thresh_db + 50.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn all_channel_defaults_center_tone_and_power_knobs_at_noon() {
+        for ch in ["acoustic", "clean", "crunch", "rhythm", "lead"] {
+            let s = ChannelStrip::default_for(ch);
+            assert!((s.bass - 0.50).abs() < 1e-6, "{ch} bass != 0.50");
+            assert!((s.mid - 0.50).abs() < 1e-6, "{ch} mid != 0.50");
+            assert!((s.treble - 0.50).abs() < 1e-6, "{ch} treble != 0.50");
+            assert!((s.depth - 0.50).abs() < 1e-6, "{ch} depth != 0.50");
+            assert!((s.presence - 0.50).abs() < 1e-6, "{ch} presence != 0.50");
+        }
     }
 }

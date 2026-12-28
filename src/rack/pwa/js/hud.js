@@ -203,10 +203,10 @@ export function renderHudState() {
   // Amp Knob Readout Snapshot
   const setTxt = (id, v) => { const e = document.getElementById(id); if (e) e.textContent = v; };
   setTxt('hk-gain', ((p.gain ?? 0.58) * 10).toFixed(1));
-  setTxt('hk-bass', ((p.bass ?? 0.54) * 10).toFixed(1));
-  setTxt('hk-mid', ((p.mid ?? 0.56) * 10).toFixed(1));
-  setTxt('hk-treble', ((p.treble ?? 0.56) * 10).toFixed(1));
-  setTxt('hk-presence', ((p.presence ?? 0.54) * 10).toFixed(1));
+  setTxt('hk-bass', ((p.bass ?? 0.50) * 10).toFixed(1));
+  setTxt('hk-mid', ((p.mid ?? 0.50) * 10).toFixed(1));
+  setTxt('hk-treble', ((p.treble ?? 0.50) * 10).toFixed(1));
+  setTxt('hk-presence', ((p.presence ?? 0.50) * 10).toFixed(1));
   const odb = p.output_db ?? 0;
   setTxt('hk-output_db', (odb >= 0 ? '+' : '') + odb.toFixed(1));
 

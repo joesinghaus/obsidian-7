@@ -165,6 +165,20 @@ impl AmpChannel {
     pub const fn supports_preamp_blend(self) -> bool {
         matches!(self, Self::Crunch | Self::Rhythm | Self::Lead)
     }
+
+    /// Per-channel tone-stack / power-stage center offsets `(bass, mid, treble, depth, presence)`
+    /// in normalized knob units (`0.0..=1.0`) so that `0.50` (`5.0` noon) produces each channel's
+    /// exact calibrated voicing.
+    #[inline(always)]
+    pub const fn tone_center_offsets(self) -> (f32, f32, f32, f32, f32) {
+        match self {
+            Self::Acoustic => (0.02, -0.02, 0.02, 0.00, 0.02),
+            Self::Clean => (0.04, -0.04, 0.12, 0.02, 0.08),
+            Self::Crunch => (0.02, 0.12, 0.08, 0.02, 0.06),
+            Self::Rhythm => (0.08, 0.06, 0.06, 0.14, 0.06),
+            Self::Lead => (0.02, 0.04, 0.04, 0.02, 0.02),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,11 +233,11 @@ impl Default for AmpControl {
             tight_hz: 195.0,
             boost: true,
             boost_mode: BoostMode::Od808,
-            bass: 0.54,
-            mid: 0.56,
-            treble: 0.56,
-            depth: 0.58,
-            presence: 0.54,
+            bass: 0.50,
+            mid: 0.50,
+            treble: 0.50,
+            depth: 0.50,
+            presence: 0.50,
             oversample: true,
             dual_amp: false,
             dual_voice: DualAmpVoice::Grind5150,
@@ -1292,32 +1306,34 @@ impl MetalAmp {
             self.c_channel = ctrl.channel;
         }
 
-        if !self.cache_valid || (ctrl.bass - self.c_bass).abs() > eps {
-            let bass_db = ((ctrl.bass - 0.5) * 24.0) as f64;
+        let (b0, m0, t0, d0, p0) = ctrl.channel.tone_center_offsets();
+
+        if !self.cache_valid || ch_changed || (ctrl.bass - self.c_bass).abs() > eps {
+            let bass_db = (((ctrl.bass - 0.5) + b0) * 24.0) as f64;
             self.tone_bass
                 .set_params(SvfMode::LowShelf, 115.0, 0.72, bass_db);
             self.c_bass = ctrl.bass;
         }
-        if !self.cache_valid || (ctrl.mid - self.c_mid).abs() > eps {
-            let mid_db = ((ctrl.mid - 0.5) * 26.0) as f64;
+        if !self.cache_valid || ch_changed || (ctrl.mid - self.c_mid).abs() > eps {
+            let mid_db = (((ctrl.mid - 0.5) + m0) * 26.0) as f64;
             self.tone_mid
                 .set_params(SvfMode::Bell, 720.0, 0.80, mid_db);
             self.c_mid = ctrl.mid;
         }
-        if !self.cache_valid || (ctrl.treble - self.c_treble).abs() > eps {
-            let treble_db = ((ctrl.treble - 0.5) * 24.0) as f64;
+        if !self.cache_valid || ch_changed || (ctrl.treble - self.c_treble).abs() > eps {
+            let treble_db = (((ctrl.treble - 0.5) + t0) * 24.0) as f64;
             self.tone_treble
                 .set_params(SvfMode::HighShelf, 2400.0, 0.72, treble_db);
             self.c_treble = ctrl.treble;
         }
-        if !self.cache_valid || (ctrl.depth - self.c_depth).abs() > eps {
-            let depth_db = ((ctrl.depth - 0.5) * 20.0) as f64;
+        if !self.cache_valid || ch_changed || (ctrl.depth - self.c_depth).abs() > eps {
+            let depth_db = (((ctrl.depth - 0.5) + d0) * 20.0) as f64;
             self.power_depth
                 .set_params(SvfMode::LowShelf, 100.0, 0.85, depth_db);
             self.c_depth = ctrl.depth;
         }
-        if !self.cache_valid || (ctrl.presence - self.c_presence).abs() > eps {
-            let presence_db = ((ctrl.presence - 0.5) * 20.0) as f64;
+        if !self.cache_valid || ch_changed || (ctrl.presence - self.c_presence).abs() > eps {
+            let presence_db = (((ctrl.presence - 0.5) + p0) * 20.0) as f64;
             self.power_presence
                 .set_params(SvfMode::HighShelf, 3500.0, 0.75, presence_db);
             self.c_presence = ctrl.presence;

@@ -1588,11 +1588,11 @@ mod tests {
                     gain,
                     tight_hz: 80.0,
                     boost: false,
-                    bass: 0.52,
-                    mid: 0.48,
-                    treble: 0.52,
+                    bass: 0.50,
+                    mid: 0.50,
+                    treble: 0.50,
                     depth: 0.50,
-                    presence: 0.52,
+                    presence: 0.50,
                     oversample: true,
                     ..AmpControl::default()
                 };
@@ -1630,11 +1630,11 @@ mod tests {
                 gain,
                 tight_hz: 80.0,
                 boost: false,
-                bass: 0.52,
-                mid: 0.48,
-                treble: 0.52,
+                bass: 0.50,
+                mid: 0.50,
+                treble: 0.50,
                 depth: 0.50,
-                presence: 0.52,
+                presence: 0.50,
                 oversample: true,
                 ..AmpControl::default()
             };
@@ -1677,11 +1677,11 @@ mod tests {
             gain: 0.38,
             tight_hz: 95.0,
             boost: false,
-            bass: 0.54,
-            mid: 0.46,
-            treble: 0.62,
-            depth: 0.52,
-            presence: 0.58,
+            bass: 0.50,
+            mid: 0.50,
+            treble: 0.50,
+            depth: 0.50,
+            presence: 0.50,
             oversample: true,
             ..AmpControl::default()
         };
