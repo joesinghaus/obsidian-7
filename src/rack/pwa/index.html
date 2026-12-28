@@ -460,13 +460,13 @@
         <div class="pill-row" style="margin-bottom:8px;">
           <button class="pill" data-cab="obsidian_v30" onclick="send({cmd:'select_cab',cab:'obsidian_v30'})">4x12 V30</button>
           <button class="pill" data-cab="shadow_dark" onclick="send({cmd:'select_cab',cab:'shadow_dark'})">4x12 Dark</button>
-          <button class="pill" data-cab="greenback_4x12" onclick="send({cmd:'select_cab',cab:'greenback_4x12'})">4x12 Grnbk</button>
+          <button class="pill" data-cab="greenback_4x12" onclick="send({cmd:'select_cab',cab:'greenback_4x12'})">4x12 Greenback</button>
           <button class="pill" data-cab="glass_open" onclick="send({cmd:'select_cab',cab:'glass_open'})">2x12 Clean</button>
           <button class="pill" data-cab="acoustic_dread" onclick="send({cmd:'select_cab',cab:'acoustic_dread'})">Acoustic</button>
         </div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;background:var(--card2);border-radius:6px;border:1px solid #242a38;">
           <span style="font-size:12px;color:#d1d9e8;">Cab A: <strong id="ir-name">Obsidian 4x12 V30</strong></span>
-          <label class="pill" style="cursor:pointer;">Upload A .WAV<input type="file" accept=".wav,audio/wav" style="display:none" onchange="uploadIr(this)" /></label>
+          <label class="pill" style="cursor:pointer;">Load IR A...<input type="file" accept=".wav,audio/wav" style="display:none" onchange="uploadIr(this)" /></label>
         </div>
 
         <div id="dual-cab-box" style="margin-top:10px;padding-top:10px;border-top:1px solid #242a38;">
@@ -477,13 +477,13 @@
           <div class="pill-row" style="margin-bottom:8px;">
             <button class="pill" data-cabb="obsidian_v30" onclick="send({cmd:'select_cab_b',cab:'obsidian_v30'})">4x12 V30</button>
             <button class="pill" data-cabb="shadow_dark" onclick="send({cmd:'select_cab_b',cab:'shadow_dark'})">4x12 Dark</button>
-            <button class="pill" data-cabb="greenback_4x12" onclick="send({cmd:'select_cab_b',cab:'greenback_4x12'})">4x12 Grnbk</button>
+            <button class="pill" data-cabb="greenback_4x12" onclick="send({cmd:'select_cab_b',cab:'greenback_4x12'})">4x12 Greenback</button>
             <button class="pill" data-cabb="glass_open" onclick="send({cmd:'select_cab_b',cab:'glass_open'})">2x12 Clean</button>
             <button class="pill" data-cabb="acoustic_dread" onclick="send({cmd:'select_cab_b',cab:'acoustic_dread'})">Acoustic</button>
           </div>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;margin-bottom:10px;background:var(--card2);border-radius:6px;border:1px solid #242a38;">
             <span style="font-size:12px;color:#b8d7f4;">Cab B: <strong id="ir-b-name">Greenback 4x12 Vintage</strong></span>
-            <label class="pill" style="cursor:pointer;">Upload B .WAV<input type="file" accept=".wav,audio/wav" style="display:none" onchange="uploadIrB(this)" /></label>
+            <label class="pill" style="cursor:pointer;">Load IR B...<input type="file" accept=".wav,audio/wav" style="display:none" onchange="uploadIrB(this)" /></label>
           </div>
           <div class="slider-grid">
             <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">BLEND (A ↔ B)</span><span class="ctrl-val" id="v-cab_blend">50%</span></div><input type="range" id="s-cab_blend" min="0" max="1" step="0.01" oninput="setNum('cab_blend', this.value)" /></div>

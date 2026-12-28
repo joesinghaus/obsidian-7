@@ -1337,8 +1337,8 @@ impl ObsidianEguiApp {
                             (CabPresetParam::ObsidianV30, "V30"),
                             (CabPresetParam::ShadowDark, "Dark"),
                             (CabPresetParam::GlassOpen, "Clean"),
-                            (CabPresetParam::GreenbackVintage, "Grnbk"),
-                            (CabPresetParam::AcousticDread, "Acoust"),
+                            (CabPresetParam::GreenbackVintage, "Greenback"),
+                            (CabPresetParam::AcousticDread, "Acoustic"),
                         ] {
                             let selected =
                                 !has_custom && self.params.builtin_cab.value() == preset;
@@ -1355,7 +1355,7 @@ impl ObsidianEguiApp {
                         }
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if sized_pill(ui, "WAV A...", 58.0, false, Color32::from_rgb(130, 155, 210)) {
+                            if sized_pill(ui, "Load IR A...", 76.0, false, Color32::from_rgb(130, 155, 210)) {
                                 self.browse_and_load_wav_ir();
                             }
                         });
@@ -1388,8 +1388,8 @@ impl ObsidianEguiApp {
                             (CabPresetParam::ObsidianV30, "V30"),
                             (CabPresetParam::ShadowDark, "Dark"),
                             (CabPresetParam::GlassOpen, "Clean"),
-                            (CabPresetParam::GreenbackVintage, "Grnbk"),
-                            (CabPresetParam::AcousticDread, "Acoust"),
+                            (CabPresetParam::GreenbackVintage, "Greenback"),
+                            (CabPresetParam::AcousticDread, "Acoustic"),
                         ] {
                             let selected = dual_cab_on
                                 && !has_custom_b
@@ -1403,7 +1403,7 @@ impl ObsidianEguiApp {
                         }
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if sized_pill(ui, "WAV B...", 58.0, false, cab_b_accent) {
+                            if sized_pill(ui, "Load IR B...", 76.0, false, cab_b_accent) {
                                 self.browse_and_load_wav_ir_b(setter);
                             }
                         });
