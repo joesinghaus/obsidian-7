@@ -577,43 +577,46 @@ impl ObsidianEguiApp {
 
                 ui.add_space(8.0);
 
-                // === ROW 2: MAIN AMP FACEPLATE (184 + 8 + 226 + 8 + 422 = 848 px exact, 200 px tall) ===
+                // === ROW 2: MAIN AMP FACEPLATE (184 + 8 + 226 + 8 + 422 = 848 px exact, 200 px equal height) ===
                 let io_steel = Color32::from_rgb(176, 186, 204);
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    // --- PANEL A: GLOBAL DI INPUT + PER-CHANNEL DI GATE (184 x 200, inner 160 x 165) ---
+                    // --- PANEL A: GLOBAL DI INPUT + PER-CHANNEL DI GATE (184 x 200, inner 160 x 164) ---
                     section_panel(ui, "GLOBAL IN / DI GATE", 184.0, 200.0, accent, |ui| {
-                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.spacing_mut().item_spacing.y = 0.0;
 
                         // Recessed GLOBAL INPUT sub-frame (neutral brushed steel: rig-level I/O trim, not per-channel)
                         egui::Frame::NONE
                             .fill(Color32::from_rgb(13, 14, 18))
                             .stroke(Stroke::new(1.0, Color32::from_rgb(54, 60, 74)))
                             .corner_radius(CornerRadius::same(3))
-                            .inner_margin(egui::Margin::symmetric(8, 4))
+                            .inner_margin(egui::Margin::symmetric(8, 6))
                             .show(ui, |ui| {
                                 ui.set_min_width(142.0);
                                 ui.set_max_width(142.0);
                                 ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = 0.0;
-                                    draw_knob(
-                                        ui,
-                                        &self.params.input_db,
-                                        &setter,
-                                        "INPUT",
-                                        38.0,
-                                        io_steel,
-                                    );
+                                    ui.vertical(|ui| {
+                                        ui.add_space(3.0);
+                                        draw_knob(
+                                            ui,
+                                            &self.params.input_db,
+                                            &setter,
+                                            "INPUT",
+                                            35.0,
+                                            io_steel,
+                                        );
+                                    });
                                     ui.add_space(10.0);
                                     ui.vertical(|ui| {
-                                        ui.add_space(2.0);
+                                        ui.add_space(4.0);
                                         ui.label(
                                             egui::RichText::new("GLOBAL DI")
                                                 .font(FontId::proportional(8.5))
                                                 .strong()
                                                 .color(io_steel),
                                         );
-                                        ui.add_space(4.0);
+                                        ui.add_space(5.0);
                                         let in_hold =
                                             self.telemetry.input_peak_hold.load(Ordering::Relaxed);
                                         let (cal_db_txt, cal_status, cal_col) =
@@ -665,118 +668,153 @@ impl ObsidianEguiApp {
                                 });
                             });
 
-                        // Per-channel DI Noise Gate controls (channel accent color)
-                        ui.horizontal(|ui| {
+                        ui.add_space(16.0);
+
+                        // Per-channel DI Noise Gate controls + compact live green/red status LED next to GATE
+                        ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            ui.add_space(16.0);
+                            ui.add_space(6.0);
+                            ui.vertical(|ui| {
+                                ui.add_space(17.0);
+                                let gate_gain = self.telemetry.gate_gain.load(Ordering::Relaxed);
+                                let open = gate_gain > 0.5;
+                                let led_col = if open {
+                                    Color32::from_rgb(76, 220, 130)
+                                } else {
+                                    Color32::from_rgb(230, 70, 75)
+                                };
+                                let (r, resp) =
+                                    ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                                ui.painter().circle_filled(
+                                    r.center(),
+                                    5.5,
+                                    Color32::from_rgba_unmultiplied(
+                                        led_col.r(),
+                                        led_col.g(),
+                                        led_col.b(),
+                                        55,
+                                    ),
+                                );
+                                ui.painter().circle_filled(r.center(), 3.6, led_col);
+                                resp.on_hover_text(if open {
+                                    "DI Gate: OPEN"
+                                } else {
+                                    "DI Gate: CLAMPED"
+                                });
+                            });
+                            ui.add_space(4.0);
                             draw_knob(
                                 ui,
                                 &self.params.gate_thresh_db,
                                 &setter,
                                 "GATE",
-                                42.0,
+                                44.0,
                                 accent,
                             );
-                            ui.add_space(28.0);
+                            ui.add_space(24.0);
                             draw_knob(
                                 ui,
                                 &self.params.gate_release_ms,
                                 &setter,
                                 "RELEASE",
-                                42.0,
+                                44.0,
                                 accent,
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 5.0;
-                            ui.add_space(48.0);
-                            let gate_gain = self.telemetry.gate_gain.load(Ordering::Relaxed);
-                            let open = gate_gain > 0.5;
-                            let led_col = if open {
-                                Color32::from_rgb(76, 220, 130)
-                            } else {
-                                Color32::from_rgb(230, 70, 75)
-                            };
-                            let (r, _) = ui.allocate_exact_size(vec2(9.0, 9.0), Sense::hover());
-                            ui.painter().circle_filled(r.center(), 4.0, led_col);
-                            ui.label(
-                                egui::RichText::new(if open { "GATE OPEN" } else { "GATE CLAMP" })
-                                    .font(FontId::proportional(9.2))
-                                    .strong()
-                                    .color(led_col),
                             );
                         });
                     });
 
-                    // --- PANEL B: PREAMP & SWITCHABLE BOOST (226 x 200, inner 202 x 165) ---
+                    // --- PANEL B: PREAMP & SWITCHABLE BOOST (226 x 200, inner 202 x 164) ---
                     section_panel(ui, "PREAMP / BOOST", 226.0, 200.0, accent, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            let boost_on = self.params.boost.value();
-                            if pill_toggle(
-                                ui,
-                                "BOOST",
-                                boost_on,
-                                Color32::from_rgb(80, 225, 120),
-                            ) {
-                                self.set_param(&setter, &self.params.boost, !boost_on);
-                            }
-                            ui.add_space(4.0);
-                            let bm = self.params.boost_mode.value();
-                            for (mode, label) in [
-                                (BoostModeParam::Od808, "808"),
-                                (BoostModeParam::Grind33, "33"),
-                                (BoostModeParam::TcPre, "TC"),
-                                (BoostModeParam::RatFuzz, "RAT"),
-                            ] {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+
+                        // Top row: 3-row Boost stack on left + TIGHT & GAIN knobs on right
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                let boost_on = self.params.boost.value();
                                 if sized_pill(
                                     ui,
-                                    label,
-                                    33.0,
-                                    bm == mode,
-                                    Color32::from_rgb(110, 225, 150),
+                                    "BOOST",
+                                    70.0,
+                                    boost_on,
+                                    Color32::from_rgb(80, 225, 120),
                                 ) {
-                                    self.set_param(&setter, &self.params.boost_mode, mode);
+                                    self.set_param(&setter, &self.params.boost, !boost_on);
                                 }
-                            }
-                        });
+                                let bm = self.params.boost_mode.value();
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    for (mode, label) in [
+                                        (BoostModeParam::Od808, "808"),
+                                        (BoostModeParam::Grind33, "33"),
+                                    ] {
+                                        if sized_pill(
+                                            ui,
+                                            label,
+                                            33.0,
+                                            bm == mode,
+                                            Color32::from_rgb(110, 225, 150),
+                                        ) {
+                                            self.set_param(&setter, &self.params.boost_mode, mode);
+                                        }
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    for (mode, label) in [
+                                        (BoostModeParam::TcPre, "TC"),
+                                        (BoostModeParam::RatFuzz, "RAT"),
+                                    ] {
+                                        if sized_pill(
+                                            ui,
+                                            label,
+                                            33.0,
+                                            bm == mode,
+                                            Color32::from_rgb(110, 225, 150),
+                                        ) {
+                                            self.set_param(&setter, &self.params.boost_mode, mode);
+                                        }
+                                    }
+                                });
+                            });
 
-                        ui.add_space(2.0);
-
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            ui.add_space(28.0);
+                            ui.add_space(16.0);
                             ui.vertical(|ui| {
-                                ui.add_space(2.0);
+                                ui.add_space(4.0);
                                 draw_knob(
                                     ui,
                                     &self.params.tight_hz,
                                     &setter,
                                     "TIGHT",
-                                    40.0,
+                                    42.0,
                                     accent,
                                 );
                             });
-                            ui.add_space(36.0);
-                            draw_knob(ui, &self.params.gain, &setter, "GAIN", 44.0, accent);
+                            ui.add_space(14.0);
+                            ui.vertical(|ui| {
+                                ui.add_space(3.0);
+                                draw_knob(ui, &self.params.gain, &setter, "GAIN", 44.0, accent);
+                            });
                         });
 
-                        ui.add_space(1.0);
+                        ui.add_space(12.0);
 
-                        // Framed Pre-Amp Parallel Compressor module (flush with Dual-Amp in Panel C)
+                        // Framed Pre-Amp Parallel Compressor module (generous internal padding, flush with Preamp Blend)
                         let comp_col = Color32::from_rgb(56, 201, 224);
                         egui::Frame::NONE
                             .fill(Color32::from_rgb(13, 14, 18))
                             .stroke(Stroke::new(1.0, Color32::from_rgb(44, 46, 56)))
                             .corner_radius(CornerRadius::same(3))
-                            .inner_margin(egui::Margin::symmetric(8, 2))
+                            .inner_margin(egui::Margin::symmetric(8, 6))
                             .show(ui, |ui| {
                                 ui.set_min_width(184.0);
                                 ui.set_max_width(184.0);
+                                ui.set_min_height(62.0);
                                 ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = 0.0;
                                     ui.vertical(|ui| {
-                                        ui.add_space(3.0);
+                                        ui.add_space(6.0);
                                         let comp_on = self.params.comp_enabled.value();
                                         if sized_pill(
                                             ui,
@@ -791,7 +829,7 @@ impl ObsidianEguiApp {
                                                 !comp_on,
                                             );
                                         }
-                                        ui.add_space(4.0);
+                                        ui.add_space(5.0);
                                         let cgr =
                                             self.telemetry.comp_gr_db.load(Ordering::Relaxed);
                                         ui.label(
@@ -803,6 +841,7 @@ impl ObsidianEguiApp {
                                                     Color32::from_rgb(118, 124, 138)
                                                 }),
                                         );
+                                        ui.add_space(2.0);
                                         let (gr_rect, _) = ui.allocate_exact_size(
                                             vec2(68.0, 5.0),
                                             Sense::hover(),
@@ -826,50 +865,58 @@ impl ObsidianEguiApp {
                                         }
                                     });
                                     ui.add_space(16.0);
-                                    draw_knob(
-                                        ui,
-                                        &self.params.comp_amount,
-                                        &setter,
-                                        "COMP",
-                                        31.0,
-                                        comp_col,
-                                    );
-                                    ui.add_space(16.0);
-                                    draw_knob(
-                                        ui,
-                                        &self.params.comp_mix,
-                                        &setter,
-                                        "BLEND",
-                                        31.0,
-                                        comp_col,
-                                    );
+                                    ui.vertical(|ui| {
+                                        ui.add_space(3.0);
+                                        draw_knob(
+                                            ui,
+                                            &self.params.comp_amount,
+                                            &setter,
+                                            "COMP",
+                                            32.0,
+                                            comp_col,
+                                        );
+                                    });
+                                    ui.add_space(14.0);
+                                    ui.vertical(|ui| {
+                                        ui.add_space(3.0);
+                                        draw_knob(
+                                            ui,
+                                            &self.params.comp_mix,
+                                            &setter,
+                                            "BLEND",
+                                            32.0,
+                                            comp_col,
+                                        );
+                                    });
                                 });
                             });
                     });
 
-                    // --- PANEL C: TONE STACK, POWER AMP & PREAMP BLEND (422 x 200, inner 398 x 165) ---
+                    // --- PANEL C: TONE STACK, POWER AMP & PREAMP BLEND (422 x 200, inner 398 x 164) ---
                     section_panel(ui, "TONE STACK / POWER & BLEND", 422.0, 200.0, accent, |ui| {
-                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            ui.add_space(11.0);
-                            draw_knob(ui, &self.params.bass, &setter, "BASS", 50.0, accent);
-                            ui.add_space(24.0);
-                            draw_knob(ui, &self.params.mid, &setter, "MID", 50.0, accent);
-                            ui.add_space(24.0);
-                            draw_knob(ui, &self.params.treble, &setter, "TREBLE", 50.0, accent);
-                            ui.add_space(24.0);
-                            draw_knob(ui, &self.params.depth, &setter, "DEPTH", 50.0, accent);
-                            ui.add_space(24.0);
+                            ui.add_space(15.0);
+                            draw_knob(ui, &self.params.bass, &setter, "BASS", 46.0, accent);
+                            ui.add_space(27.0);
+                            draw_knob(ui, &self.params.mid, &setter, "MID", 46.0, accent);
+                            ui.add_space(27.0);
+                            draw_knob(ui, &self.params.treble, &setter, "TREBLE", 46.0, accent);
+                            ui.add_space(27.0);
+                            draw_knob(ui, &self.params.depth, &setter, "DEPTH", 46.0, accent);
+                            ui.add_space(27.0);
                             draw_knob(
                                 ui,
                                 &self.params.presence,
                                 &setter,
                                 "PRESENCE",
-                                50.0,
+                                46.0,
                                 accent,
                             );
                         });
+
+                        ui.add_space(14.0);
 
                         // Bottom sub-row: MASTER aligned under BASS + Preamp Blend aligned MID..PRESENCE
                         let dual_col = Color32::from_rgb(245, 158, 86);
@@ -879,25 +926,35 @@ impl ObsidianEguiApp {
                         );
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            ui.add_space(14.0);
-                            draw_knob(ui, &self.params.output_db, &setter, "MASTER", 42.0, io_steel);
-                            ui.add_space(29.0);
+                            ui.add_space(16.0);
+                            ui.vertical(|ui| {
+                                ui.add_space(3.0);
+                                draw_knob(
+                                    ui,
+                                    &self.params.output_db,
+                                    &setter,
+                                    "MASTER",
+                                    42.0,
+                                    io_steel,
+                                );
+                            });
+                            ui.add_space(28.0);
 
-                            // Subtle framed Preamp Blend module (296 px wide: aligns flush with MID..PRESENCE)
+                            // Subtle framed Preamp Blend module (296 px wide, aligned flush with COMP box in Panel B)
                             egui::Frame::NONE
                                 .fill(Color32::from_rgb(13, 14, 18))
                                 .stroke(Stroke::new(1.0, Color32::from_rgb(44, 46, 56)))
                                 .corner_radius(CornerRadius::same(3))
-                                .inner_margin(egui::Margin::symmetric(12, 3))
+                                .inner_margin(egui::Margin::symmetric(12, 6))
                                 .show(ui, |ui| {
                                     ui.set_min_width(272.0);
                                     ui.set_max_width(272.0);
-                                    ui.set_min_height(56.0);
+                                    ui.set_min_height(62.0);
                                     if blend_supported {
                                         ui.horizontal_top(|ui| {
                                             ui.spacing_mut().item_spacing.x = 0.0;
                                             ui.vertical(|ui| {
-                                                ui.add_space(5.0);
+                                                ui.add_space(6.0);
                                                 ui.horizontal(|ui| {
                                                     let dual_on =
                                                         self.params.dual_amp_enabled.value();
@@ -918,7 +975,7 @@ impl ObsidianEguiApp {
                                                         );
                                                     }
                                                 });
-                                                ui.add_space(5.0);
+                                                ui.add_space(6.0);
                                                 ui.horizontal(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 5.0;
                                                     let dv = self.params.dual_amp_voice.value();
@@ -945,18 +1002,21 @@ impl ObsidianEguiApp {
                                                 });
                                             });
                                             ui.add_space(26.0);
-                                            draw_knob(
-                                                ui,
-                                                &self.params.dual_amp_blend,
-                                                &setter,
-                                                "BLEND",
-                                                36.0,
-                                                dual_col,
-                                            );
+                                            ui.vertical(|ui| {
+                                                ui.add_space(3.0);
+                                                draw_knob(
+                                                    ui,
+                                                    &self.params.dual_amp_blend,
+                                                    &setter,
+                                                    "BLEND",
+                                                    34.0,
+                                                    dual_col,
+                                                );
+                                            });
                                         });
                                     } else {
                                         ui.vertical_centered(|ui| {
-                                            ui.add_space(13.0);
+                                            ui.add_space(16.0);
                                             ui.label(
                                                 egui::RichText::new("PREAMP BLEND")
                                                     .font(FontId::proportional(9.5))
