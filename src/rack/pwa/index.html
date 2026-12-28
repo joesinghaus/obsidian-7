@@ -358,7 +358,7 @@
     <section class="page" id="page-amp">
       <div class="card">
         <div class="card-hd">
-          <div class="card-title"><span class="card-pip"></span>Input &amp; Preamp</div>
+          <div class="card-title"><span class="card-pip"></span>Preamp &amp; Boost</div>
           <div class="pill-row">
             <button class="pill" id="btn-boost" onclick="toggleBool('boost')">BOOST</button>
             <button class="pill" data-bm="od808" onclick="patch({boost_mode:'od808'})">808</button>
@@ -370,19 +370,7 @@
         <div class="slider-grid">
           <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">GAIN</span><span class="ctrl-val" id="v-gain">5.8</span></div><input type="range" id="s-gain" min="0" max="1" step="0.01" oninput="setNum('gain', this.value)" /></div>
           <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">TIGHT HPF</span><span class="ctrl-val" id="v-tight_hz">195 Hz</span></div><input type="range" id="s-tight_hz" min="60" max="350" step="1" oninput="setNum('tight_hz', this.value)" /></div>
-          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">INPUT</span><span class="ctrl-val" id="v-input_db">0.0 dB</span></div><input type="range" id="s-input_db" min="-18" max="18" step="0.5" oninput="setNum('input_db', this.value)" /></div>
-          <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">DI GATE <span id="gate-led" style="color:#4cd982;">●</span></span><span class="ctrl-val" id="v-gate_thresh_db">-56 dB</span></div><input type="range" id="s-gate_thresh_db" min="-80" max="-20" step="0.5" oninput="setNum('gate_thresh_db', this.value)" /></div>
-        </div>
-        <div id="in-cal-box" onclick="resetInputPeak()" style="margin-top:10px;padding:8px 10px;border-radius:3px;background:#090a0d;border:1px solid #262832;cursor:pointer;">
-          <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-bottom:5px;">
-            <span style="color:var(--muted);font-weight:700;">DI LEVEL</span>
-            <span id="in-cal-badge" style="font-weight:800;font-family:ui-monospace,monospace;color:var(--muted);">-- dB • IDLE</span>
-          </div>
-          <div style="position:relative;height:9px;background:#090b10;border-radius:4px;overflow:hidden;border:1px solid #232938;">
-            <div style="position:absolute;left:75%;width:12.5%;top:0;bottom:0;background:rgba(76,220,130,0.22);border-left:1px solid rgba(110,240,165,0.65);border-right:1px solid rgba(110,240,165,0.65);z-index:1;"></div>
-            <div id="in-cal-fill" style="height:100%;width:0%;background:#4cd982;transition:width 0.04s linear;"></div>
-            <div id="in-cal-hold" style="position:absolute;top:0;bottom:0;left:0%;width:2px;background:#fff;opacity:0;z-index:2;"></div>
-          </div>
+          <div class="ctrl" style="grid-column:1 / -1;"><div class="ctrl-top"><span class="ctrl-lbl">DI GATE <span id="gate-led" style="color:#4cd982;">●</span></span><span class="ctrl-val" id="v-gate_thresh_db">-56 dB</span></div><input type="range" id="s-gate_thresh_db" min="-80" max="-20" step="0.5" oninput="setNum('gate_thresh_db', this.value)" /></div>
         </div>
       </div>
 
@@ -670,6 +658,28 @@
 
     <!-- TAB 4: 4-OUT FOH / IEM ROUTING & PRESETS -->
     <section class="page" id="page-io">
+      <div class="card" id="card-di-input">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:#9aa4b8"></span>Guitar DI Input (Global)</div>
+          <span style="font-size:10px;color:var(--muted);font-family:ui-monospace,monospace;">TARGET -12..-6 dBFS</span>
+        </div>
+        <div class="ctrl">
+          <div class="ctrl-top"><span class="ctrl-lbl">INPUT TRIM</span><span class="ctrl-val" id="v-input_db">0.0 dB</span></div>
+          <input type="range" id="s-input_db" min="-18" max="18" step="0.5" oninput="setNum('input_db', this.value)" />
+        </div>
+        <div id="in-cal-box" onclick="resetInputPeak()" style="margin-top:8px;padding:8px 10px;border-radius:3px;background:#090a0d;border:1px solid #262832;cursor:pointer;" title="Tap to reset peak hold">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-bottom:5px;">
+            <span style="color:var(--muted);font-weight:700;">DI SWEET SPOT</span>
+            <span id="in-cal-badge" style="font-weight:800;font-family:ui-monospace,monospace;color:var(--muted);">-- dB • IDLE</span>
+          </div>
+          <div style="position:relative;height:9px;background:#090b10;border-radius:4px;overflow:hidden;border:1px solid #232938;">
+            <div style="position:absolute;left:75%;width:12.5%;top:0;bottom:0;background:rgba(76,220,130,0.22);border-left:1px solid rgba(110,240,165,0.65);border-right:1px solid rgba(110,240,165,0.65);z-index:1;"></div>
+            <div id="in-cal-fill" style="height:100%;width:0%;background:#4cd982;transition:width 0.04s linear;"></div>
+            <div id="in-cal-hold" style="position:absolute;top:0;bottom:0;left:0%;width:2px;background:#fff;opacity:0;z-index:2;"></div>
+          </div>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-hd">
           <div class="card-title"><span class="card-pip" style="background:#f59148"></span>FOH Outs 1–2 (XLR 1 &amp; 2)</div>

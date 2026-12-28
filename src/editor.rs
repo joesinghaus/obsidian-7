@@ -578,99 +578,133 @@ impl ObsidianEguiApp {
                 ui.add_space(8.0);
 
                 // === ROW 2: MAIN AMP FACEPLATE (184 + 8 + 226 + 8 + 422 = 848 px exact, 200 px tall) ===
+                let io_steel = Color32::from_rgb(176, 186, 204);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    // --- PANEL A: INPUT & DI NOISE GATE (184 x 200, inner 160 x 165) ---
-                    section_panel(ui, "INPUT / DI GATE", 184.0, 200.0, accent, |ui| {
-                        ui.spacing_mut().item_spacing.y = 4.0;
+                    // --- PANEL A: GLOBAL DI INPUT + PER-CHANNEL DI GATE (184 x 200, inner 160 x 165) ---
+                    section_panel(ui, "GLOBAL IN / DI GATE", 184.0, 200.0, accent, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+
+                        // Recessed GLOBAL INPUT sub-frame (neutral brushed steel: rig-level I/O trim, not per-channel)
+                        egui::Frame::NONE
+                            .fill(Color32::from_rgb(13, 14, 18))
+                            .stroke(Stroke::new(1.0, Color32::from_rgb(54, 60, 74)))
+                            .corner_radius(CornerRadius::same(3))
+                            .inner_margin(egui::Margin::symmetric(8, 4))
+                            .show(ui, |ui| {
+                                ui.set_min_width(142.0);
+                                ui.set_max_width(142.0);
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    draw_knob(
+                                        ui,
+                                        &self.params.input_db,
+                                        &setter,
+                                        "INPUT",
+                                        38.0,
+                                        io_steel,
+                                    );
+                                    ui.add_space(10.0);
+                                    ui.vertical(|ui| {
+                                        ui.add_space(2.0);
+                                        ui.label(
+                                            egui::RichText::new("GLOBAL DI")
+                                                .font(FontId::proportional(8.5))
+                                                .strong()
+                                                .color(io_steel),
+                                        );
+                                        ui.add_space(4.0);
+                                        let in_hold =
+                                            self.telemetry.input_peak_hold.load(Ordering::Relaxed);
+                                        let (cal_db_txt, cal_status, cal_col) =
+                                            input_cal_status(in_hold);
+                                        let (badge_rect, badge_resp) = ui.allocate_exact_size(
+                                            vec2(84.0, 32.0),
+                                            Sense::click(),
+                                        );
+                                        let badge_bg = if badge_resp.hovered() {
+                                            Color32::from_rgb(28, 33, 44)
+                                        } else {
+                                            Color32::from_rgb(15, 18, 24)
+                                        };
+                                        ui.painter().rect(
+                                            badge_rect,
+                                            CornerRadius::same(4),
+                                            badge_bg,
+                                            Stroke::new(1.0, cal_col.linear_multiply(0.65)),
+                                            StrokeKind::Inside,
+                                        );
+                                        ui.painter().text(
+                                            pos2(badge_rect.center().x, badge_rect.top() + 10.0),
+                                            egui::Align2::CENTER_CENTER,
+                                            cal_db_txt,
+                                            FontId::proportional(9.5),
+                                            Color32::from_rgb(232, 238, 248),
+                                        );
+                                        ui.painter().text(
+                                            pos2(
+                                                badge_rect.center().x,
+                                                badge_rect.bottom() - 9.0,
+                                            ),
+                                            egui::Align2::CENTER_CENTER,
+                                            cal_status,
+                                            FontId::proportional(8.8),
+                                            cal_col,
+                                        );
+                                        if badge_resp
+                                            .on_hover_text(
+                                                "Global DI peak-hold (shared across all channels; target: -12 to -6 dBFS).\nClick to reset peak hold.",
+                                            )
+                                            .clicked()
+                                        {
+                                            self.telemetry
+                                                .input_peak_hold
+                                                .store(0.0, Ordering::Relaxed);
+                                        }
+                                    });
+                                });
+                            });
+
+                        // Per-channel DI Noise Gate controls (channel accent color)
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            ui.add_space(12.0);
-                            draw_knob(ui, &self.params.input_db, &setter, "INPUT", 50.0, accent);
-                            ui.add_space(24.0);
+                            ui.add_space(16.0);
                             draw_knob(
                                 ui,
                                 &self.params.gate_thresh_db,
                                 &setter,
                                 "GATE",
-                                50.0,
+                                42.0,
                                 accent,
                             );
-                        });
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            ui.add_space(15.0);
+                            ui.add_space(28.0);
                             draw_knob(
                                 ui,
                                 &self.params.gate_release_ms,
                                 &setter,
                                 "RELEASE",
-                                44.0,
+                                42.0,
                                 accent,
                             );
-                            ui.add_space(11.0);
-                            ui.vertical(|ui| {
-                                ui.add_space(6.0);
-                                let gate_gain = self.telemetry.gate_gain.load(Ordering::Relaxed);
-                                let open = gate_gain > 0.5;
-                                let led_col = if open {
-                                    Color32::from_rgb(76, 220, 130)
-                                } else {
-                                    Color32::from_rgb(230, 70, 75)
-                                };
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    let (r, _) =
-                                        ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                                    ui.painter().circle_filled(r.center(), 4.5, led_col);
-                                    ui.label(
-                                        egui::RichText::new(if open { "OPEN" } else { "CLAMP" })
-                                            .font(FontId::proportional(10.0))
-                                            .strong()
-                                            .color(led_col),
-                                    );
-                                });
-                                ui.add_space(5.0);
-                                let in_hold = self.telemetry.input_peak_hold.load(Ordering::Relaxed);
-                                let (cal_db_txt, cal_status, cal_col) = input_cal_status(in_hold);
-                                let (badge_rect, badge_resp) =
-                                    ui.allocate_exact_size(vec2(82.0, 32.0), Sense::click());
-                                let badge_bg = if badge_resp.hovered() {
-                                    Color32::from_rgb(28, 33, 44)
-                                } else {
-                                    Color32::from_rgb(15, 18, 24)
-                                };
-                                ui.painter().rect(
-                                    badge_rect,
-                                    CornerRadius::same(4),
-                                    badge_bg,
-                                    Stroke::new(1.0, cal_col.linear_multiply(0.65)),
-                                    StrokeKind::Inside,
-                                );
-                                ui.painter().text(
-                                    pos2(badge_rect.center().x, badge_rect.top() + 10.0),
-                                    egui::Align2::CENTER_CENTER,
-                                    cal_db_txt,
-                                    FontId::proportional(9.5),
-                                    Color32::from_rgb(232, 238, 248),
-                                );
-                                ui.painter().text(
-                                    pos2(badge_rect.center().x, badge_rect.bottom() - 9.0),
-                                    egui::Align2::CENTER_CENTER,
-                                    cal_status,
-                                    FontId::proportional(8.8),
-                                    cal_col,
-                                );
-                                if badge_resp
-                                    .on_hover_text(
-                                        "Peak-hold DI level (target: -12 to -6 dBFS on hard palm-mutes).\nClick to reset peak hold.",
-                                    )
-                                    .clicked()
-                                {
-                                    self.telemetry.input_peak_hold.store(0.0, Ordering::Relaxed);
-                                }
-                            });
+                        });
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            ui.add_space(48.0);
+                            let gate_gain = self.telemetry.gate_gain.load(Ordering::Relaxed);
+                            let open = gate_gain > 0.5;
+                            let led_col = if open {
+                                Color32::from_rgb(76, 220, 130)
+                            } else {
+                                Color32::from_rgb(230, 70, 75)
+                            };
+                            let (r, _) = ui.allocate_exact_size(vec2(9.0, 9.0), Sense::hover());
+                            ui.painter().circle_filled(r.center(), 4.0, led_col);
+                            ui.label(
+                                egui::RichText::new(if open { "GATE OPEN" } else { "GATE CLAMP" })
+                                    .font(FontId::proportional(9.2))
+                                    .strong()
+                                    .color(led_col),
+                            );
                         });
                     });
 
@@ -846,7 +880,7 @@ impl ObsidianEguiApp {
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             ui.add_space(14.0);
-                            draw_knob(ui, &self.params.output_db, &setter, "MASTER", 42.0, accent);
+                            draw_knob(ui, &self.params.output_db, &setter, "MASTER", 42.0, io_steel);
                             ui.add_space(29.0);
 
                             // Subtle framed Preamp Blend module (296 px wide: aligns flush with MID..PRESENCE)
