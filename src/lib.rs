@@ -69,12 +69,12 @@ impl ScopedFtzDaz {
     #[inline(always)]
     fn enter() -> Self {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[allow(deprecated)]
         {
             #[cfg(target_arch = "x86")]
             use std::arch::x86::{_mm_getcsr, _mm_setcsr};
             #[cfg(target_arch = "x86_64")]
             use std::arch::x86_64::{_mm_getcsr, _mm_setcsr};
-            #[allow(deprecated)]
             // SAFETY: Toggling MXCSR FTZ (bit 15) and DAZ (bit 6) only affects subnormal
             // arithmetic on the current thread and is restored on Drop.
             unsafe {
@@ -108,12 +108,12 @@ impl Drop for ScopedFtzDaz {
     #[inline(always)]
     fn drop(&mut self) {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[allow(deprecated)]
         {
             #[cfg(target_arch = "x86")]
             use std::arch::x86::_mm_setcsr;
             #[cfg(target_arch = "x86_64")]
             use std::arch::x86_64::_mm_setcsr;
-            #[allow(deprecated)]
             unsafe {
                 _mm_setcsr(self.prev_mxcsr);
             }

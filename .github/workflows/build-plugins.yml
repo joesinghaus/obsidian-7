@@ -163,7 +163,7 @@ jobs:
         with:
           key: linux-x64-bookworm
 
-      - name: Run Linux tests & Clippy (plugin + rack)
+      - name: Run Linux tests, Clippy & DSP stress test (plugin + rack)
         run: |
           cargo test --features rack
           cargo test --no-default-features
@@ -171,6 +171,7 @@ jobs:
           cargo clippy --no-default-features --features rack --bin obsidian-rack -- -D warnings
           cargo clippy --no-default-features --all-targets -- -D warnings
           cargo clippy -- -D warnings
+          cargo run --release --features rack --example stress_test
 
       - name: Bundle Linux x86_64 VST3 & CLAP
         run: cargo xtask bundle obsidian_7 --release
