@@ -5,10 +5,12 @@
 use crate::dsp::cab::{
     BuiltinCab, IrSwapPacket, align_ir_to_reference, load_wav_ir, synthesize_builtin_ir,
 };
+use crate::dsp::metronome::MetronomeMeter;
 use crate::midi_map::{
     CompiledMidiMap, MidiCcAction, MidiMap, channel_name, default_config_dir,
 };
 use crate::preset::{ChannelBank, ObsidianPreset};
+use crate::rack::recorder::AudioRecorderController;
 use crate::rack::setlist::{
     MAX_SCENES_PER_SONG, SceneSlot, SetlistState, SongEntry, TapTempoTracker, load_setlist_disk,
     save_setlist_disk,
@@ -19,7 +21,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering,
+};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
@@ -49,6 +53,11 @@ pub struct RackParams {
     pub tuner_enabled: bool,
     pub tuner_mute: bool,
 
+    // IEM-only Studio Click / Metronome (never routed to FOH Outs 1-2 or WAV recorder)
+    pub click_enabled: bool,
+    pub click_meter: String,
+    pub click_level_db: f32,
+
     // Built-in test riff generator / captured-DI hands-free re-amp looper
     pub demo_loop: bool,
     pub reamp_captured_di: bool,
@@ -69,6 +78,9 @@ impl Default for RackParams {
             iem_mute: false,
             tuner_enabled: false,
             tuner_mute: true,
+            click_enabled: false,
+            click_meter: "4/4".to_string(),
+            click_level_db: -10.0,
             demo_loop: false,
             reamp_captured_di: false,
         }
@@ -97,6 +109,10 @@ impl RackParams {
             .delay_ms(self.bpm, self.tone.delay_time_ms)
     }
 
+    pub fn click_meter_enum(&self) -> MetronomeMeter {
+        MetronomeMeter::from_str_id(&self.click_meter)
+    }
+
     /// Apply curated starter defaults (Amp/Cab + starter FX) for presets, scenes, or benchmarks.
     /// Returns the matching built-in cabinet preset.
     pub fn apply_channel_defaults(&mut self, channel: &str) -> BuiltinCab {
@@ -112,6 +128,14 @@ impl RackParams {
         self.swell_pedal = self.swell_pedal.clamp(0.0, 1.0);
         self.foh_trim_db = self.foh_trim_db.clamp(-24.0, 12.0);
         self.iem_trim_db = self.iem_trim_db.clamp(-24.0, 12.0);
+        self.click_level_db = if self.click_level_db.is_finite() {
+            self.click_level_db.clamp(-36.0, 0.0)
+        } else {
+            -10.0
+        };
+        self.click_meter = MetronomeMeter::from_str_id(&self.click_meter)
+            .as_str()
+            .to_string();
     }
 }
 
@@ -145,6 +169,9 @@ pub struct RackTelemetry {
     pub limiter_gr_db: AtomicF32,
     pub pre_cab_peak: AtomicF32,
     pub post_cab_peak: AtomicF32,
+    // IEM Click / Metronome live beat indicator
+    pub click_beat: AtomicU8,
+    pub click_beats_per_bar: AtomicU8,
 }
 
 impl Default for RackTelemetry {
@@ -175,6 +202,8 @@ impl Default for RackTelemetry {
             limiter_gr_db: AtomicF32::new(0.0),
             pre_cab_peak: AtomicF32::new(0.0),
             post_cab_peak: AtomicF32::new(0.0),
+            click_beat: AtomicU8::new(0),
+            click_beats_per_bar: AtomicU8::new(4),
         }
     }
 }
@@ -210,6 +239,12 @@ pub struct TelemetrySnapshot {
     pub post_cab_peak: f32,
     pub has_captured_di: bool,
     pub telemetry_log_enabled: bool,
+    pub click_beat: u8,
+    pub click_beats_per_bar: u8,
+    pub recorder_enabled: bool,
+    pub recorder_recording: bool,
+    pub recorder_active_secs: f32,
+    pub recorder_take_count: usize,
 }
 
 /// Live incoming MIDI message captured for the PWA MIDI Monitor.
@@ -282,6 +317,7 @@ pub struct RackShared {
     pub last_capture_report: RwLock<Option<serde_json::Value>>,
     pub telemetry_log: TelemetryLogController,
     pub telemetry_log_rx: Mutex<Option<rtrb::Consumer<TelemetryWindow>>>,
+    pub recorder: Arc<AudioRecorderController>,
     pub ws_tx: broadcast::Sender<String>,
 }
 
@@ -299,7 +335,11 @@ impl RackShared {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from);
-        Self::new_with_options(default_config_dir(), midi_env, log_env)
+        let rec_env = std::env::var("OBSIDIAN_RECORD_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        Self::new_with_all_options(default_config_dir(), midi_env, log_env, rec_env)
     }
 
     pub fn new_in_dir(
@@ -309,13 +349,26 @@ impl RackShared {
         rtrb::Consumer<IrSwapPacket>,
         rtrb::Producer<IrSwapPacket>,
     ) {
-        Self::new_with_options(config_dir, None, None)
+        Self::new_with_all_options(config_dir, None, None, None)
     }
 
     pub fn new_with_options(
         config_dir: PathBuf,
         midi_map_override: Option<PathBuf>,
         log_dir_override: Option<PathBuf>,
+    ) -> (
+        Arc<Self>,
+        rtrb::Consumer<IrSwapPacket>,
+        rtrb::Producer<IrSwapPacket>,
+    ) {
+        Self::new_with_all_options(config_dir, midi_map_override, log_dir_override, None)
+    }
+
+    pub fn new_with_all_options(
+        config_dir: PathBuf,
+        midi_map_override: Option<PathBuf>,
+        log_dir_override: Option<PathBuf>,
+        record_dir_override: Option<PathBuf>,
     ) -> (
         Arc<Self>,
         rtrb::Consumer<IrSwapPacket>,
@@ -330,6 +383,7 @@ impl RackShared {
         let last_state_path = config_dir.join("last_state.json");
         let midi_map_path = midi_map_override.unwrap_or_else(|| config_dir.join("midi_map.json"));
         let log_dir = log_dir_override.unwrap_or_else(|| config_dir.join("logs"));
+        let record_dir = record_dir_override.unwrap_or_else(|| config_dir.join("recordings"));
         let presets = load_presets_disk(&presets_path);
         let setlist = load_setlist_disk(&setlist_path);
         let midi_map = MidiMap::load_or_default(&midi_map_path);
@@ -342,6 +396,10 @@ impl RackShared {
         initial_params.demo_loop = false; // Never auto-blare demo loop on boot
         initial_params.reamp_captured_di = false;
         initial_params.tuner_enabled = false; // Never boot muted in tuner mode
+        initial_params.click_enabled = false; // Never auto-start click on boot
+
+        let recorder = Arc::new(AudioRecorderController::new(record_dir));
+        recorder.set_channel_tag(&initial_params.channel);
 
         let shared = Arc::new(Self {
             params: RwLock::new(initial_params),
@@ -371,6 +429,7 @@ impl RackShared {
             last_capture_report: RwLock::new(None),
             telemetry_log: TelemetryLogController::new(log_dir),
             telemetry_log_rx: Mutex::new(None),
+            recorder,
             ws_tx,
         });
         (shared, ir_rx, ir_recycle_tx)
@@ -644,6 +703,7 @@ impl RackShared {
     }
 
     pub fn telemetry_snapshot(&self) -> TelemetrySnapshot {
+        let rec = self.recorder.status();
         TelemetrySnapshot {
             in_peak: self.telemetry.in_peak.load(Ordering::Relaxed),
             in_peak_hold: self.telemetry.in_peak_hold.load(Ordering::Relaxed),
@@ -689,6 +749,12 @@ impl RackShared {
                 .map(|b| !b.is_empty())
                 .unwrap_or(false),
             telemetry_log_enabled: self.telemetry_log.is_enabled(),
+            click_beat: self.telemetry.click_beat.load(Ordering::Relaxed),
+            click_beats_per_bar: self.telemetry.click_beats_per_bar.load(Ordering::Relaxed),
+            recorder_enabled: rec.enabled,
+            recorder_recording: rec.recording_now,
+            recorder_active_secs: rec.active_take_secs,
+            recorder_take_count: rec.take_count,
         }
     }
 
@@ -717,14 +783,22 @@ impl RackShared {
         let custom_ir = loaded.custom_ir_path.clone();
         let cab_b = loaded.builtin_cab_b_enum();
         let custom_ir_b = loaded.custom_ir_b_path.clone();
+        let loaded_channel = loaded.tone.channel.clone();
         if let Ok(mut p) = self.params.write() {
             let mut preserved_bank = p.channel_bank.clone();
+            let click_enabled = p.click_enabled;
+            let click_meter = p.click_meter.clone();
+            let click_level_db = p.click_level_db;
             let mut next = loaded;
+            next.click_enabled = click_enabled;
+            next.click_meter = click_meter;
+            next.click_level_db = click_level_db;
             next.clamp_all();
             *preserved_bank.get_mut(&next.tone.channel) = next.tone.capture_channel_strip();
             next.channel_bank = preserved_bank;
             *p = next;
         }
+        self.recorder.set_channel_tag(&loaded_channel);
         let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
         if let Some(ref path_str) = custom_ir {
             if let Ok(ir) = load_wav_ir(std::path::Path::new(path_str), sr) {
@@ -840,6 +914,7 @@ impl RackShared {
             self.realign_cab_b();
         }
 
+        self.recorder.set_channel_tag(next);
         self.save_last_state();
         self.broadcast_state();
     }
@@ -851,6 +926,7 @@ impl RackShared {
         let label = preset.name.clone().unwrap_or_else(|| id.to_string());
         let cab = preset.builtin_cab_enum();
         let cab_b = preset.builtin_cab_b_enum();
+        let ch_tag = preset.channel.clone();
         if let Ok(mut p) = self.params.write() {
             p.tone = preset;
             p.clamp_all();
@@ -858,6 +934,7 @@ impl RackShared {
             let ch = p.tone.channel.clone();
             *p.channel_bank.get_mut(&ch) = strip;
         }
+        self.recorder.set_channel_tag(&ch_tag);
         self.load_builtin_cab(cab);
         self.load_builtin_cab_b(cab_b);
         self.save_last_state();
@@ -871,13 +948,18 @@ impl RackShared {
         let default_tone = ObsidianPreset::default();
         let cab = default_tone.builtin_cab_enum();
         let cab_b = default_tone.builtin_cab_b_enum();
+        let ch_tag = default_tone.channel.clone();
         if let Ok(mut p) = self.params.write() {
             p.tone = default_tone;
             p.channel_bank = ChannelBank::default();
             p.bpm = 120.0;
             p.swell_pedal = 1.0;
+            p.click_enabled = false;
+            p.click_meter = "4/4".to_string();
+            p.click_level_db = -10.0;
             p.clamp_all();
         }
+        self.recorder.set_channel_tag(&ch_tag);
         self.load_builtin_cab(cab);
         self.load_builtin_cab_b(cab_b);
         self.save_last_state();
@@ -930,7 +1012,7 @@ impl RackShared {
             let prev_align = p.cab_auto_align;
             let live_bpm = p.bpm;
 
-            // Preserve soundcheck FOH/IEM trims & routing across every song/scene change!
+            // Preserve soundcheck FOH/IEM trims, routing & IEM click across every song/scene change!
             target.foh_trim_db = p.foh_trim_db;
             target.foh_room_thump = p.foh_room_thump;
             target.foh_mute = p.foh_mute;
@@ -939,6 +1021,9 @@ impl RackShared {
             target.iem_mute = p.iem_mute;
             target.tuner_enabled = false;
             target.tuner_mute = p.tuner_mute;
+            target.click_enabled = p.click_enabled;
+            target.click_meter = p.click_meter.clone();
+            target.click_level_db = p.click_level_db;
             target.demo_loop = p.demo_loop;
             target.reamp_captured_di = p.reamp_captured_di;
 
@@ -998,6 +1083,7 @@ impl RackShared {
             self.realign_cab_b();
         }
 
+        self.recorder.set_channel_tag(&target.tone.channel);
         self.save_last_state();
         self.broadcast_state();
         Ok((song_name, scene_name))
@@ -1313,6 +1399,14 @@ impl RackShared {
                             p.tuner_enabled = on;
                         }
                         self.broadcast_state();
+                    }
+                    MidiCcAction::ClickToggle => {
+                        if on {
+                            if let Ok(mut p) = self.params.write() {
+                                p.click_enabled = !p.click_enabled;
+                            }
+                            self.broadcast_state();
+                        }
                     }
                     MidiCcAction::Wah => {
                         if let Ok(mut p) = self.params.write() {
@@ -2164,6 +2258,86 @@ mod tests {
                 restarted.get_midi_map().cc.get(&33),
                 Some(&MidiCcAction::Compressor)
             );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn midi_click_toggle_flips_click_enabled() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_midi_click_toggle_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (shared, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+
+        // Verify serde serialization name is "click_toggle"
+        let serialized = serde_json::to_string(&MidiCcAction::ClickToggle).unwrap();
+        assert_eq!(serialized, "\"click_toggle\"");
+        assert_eq!(
+            serde_json::from_str::<MidiCcAction>("\"click_toggle\"").unwrap(),
+            MidiCcAction::ClickToggle
+        );
+
+        // Bind CC 66 -> ClickToggle
+        let mut map = shared.get_midi_map();
+        map.cc.insert(66, MidiCcAction::ClickToggle);
+        shared.replace_midi_map(map).unwrap();
+
+        let mut ws_rx = shared.ws_tx.subscribe();
+        assert!(!shared.params.read().unwrap().click_enabled);
+
+        // Pedal press (127 >= 64) flips click_enabled ON and emits WS state update
+        shared.handle_midi_message(&[0xB0, 66, 127]);
+        assert!(shared.params.read().unwrap().click_enabled);
+        let mut saw_on_state = false;
+        while let Ok(msg) = ws_rx.try_recv() {
+            if msg.contains("\"type\":\"state\"") && msg.contains("\"click_enabled\":true") {
+                saw_on_state = true;
+            }
+        }
+        assert!(saw_on_state, "expected WS state broadcast with click_enabled=true");
+
+        // Pedal release (0 < 64) must NOT double-toggle
+        shared.handle_midi_message(&[0xB0, 66, 0]);
+        assert!(shared.params.read().unwrap().click_enabled);
+
+        // Second press (127) flips click_enabled back OFF and emits WS state update
+        shared.handle_midi_message(&[0xB0, 66, 127]);
+        assert!(!shared.params.read().unwrap().click_enabled);
+        let mut saw_off_state = false;
+        while let Ok(msg) = ws_rx.try_recv() {
+            if msg.contains("\"type\":\"state\"") && msg.contains("\"click_enabled\":false") {
+                saw_off_state = true;
+            }
+        }
+        assert!(saw_off_state, "expected WS state broadcast with click_enabled=false");
+
+        // Verify click settings survive scene recall and user preset load, and reset on reset_to_default
+        {
+            let mut p = shared.params.write().unwrap();
+            p.click_enabled = true;
+            p.click_meter = "7/8".to_string();
+            p.click_level_db = -4.5;
+        }
+        shared.recall_song_scene(0, 1, true).unwrap();
+        {
+            let p = shared.params.read().unwrap();
+            assert!(p.click_enabled);
+            assert_eq!(p.click_meter, "7/8");
+            assert!((p.click_level_db + 4.5).abs() < 1e-4);
+        }
+        shared.reset_to_default();
+        {
+            let p = shared.params.read().unwrap();
+            assert!(!p.click_enabled);
+            assert_eq!(p.click_meter, "4/4");
+            assert!((p.click_level_db + 10.0).abs() < 1e-4);
         }
 
         let _ = std::fs::remove_dir_all(&dir);

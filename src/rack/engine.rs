@@ -14,9 +14,11 @@ use crate::dsp::compressor::PreAmpCompressor;
 use crate::dsp::fx_chain::{StereoFxChain, StereoFxParams};
 use crate::dsp::gate::NoiseGate;
 use crate::dsp::mark_eq::MarkGraphicEq;
+use crate::dsp::metronome::Metronome;
 use crate::dsp::sneap_eq::PostCabPolish;
 use crate::dsp::tuner::ChromaticTuner;
 use crate::dsp::wah::InductorWah;
+use crate::rack::recorder::{RecorderFrame, spawn_recorder_drain};
 use crate::rack::state::{RackParams, RackShared};
 use crate::rack::telemetry_log::{
     TELEMETRY_RING_CAPACITY, TelemetryWindow, TelemetryWindowAccum, spawn_telemetry_log_drain,
@@ -75,6 +77,9 @@ pub struct RackDspProcessor {
     // Opt-in RT-safe 100 ms telemetry window accumulator + wait-free ring producer
     tlog_accum: TelemetryWindowAccum,
     tlog_tx: Option<rtrb::Producer<TelemetryWindow>>,
+    // IEM-only sample-accurate click / metronome + lock-free 24-bit WAV recorder producer
+    metronome: Metronome,
+    rec_tx: Option<rtrb::Producer<RecorderFrame>>,
 }
 
 #[derive(Debug, Clone)]
@@ -153,6 +158,8 @@ impl RackDspProcessor {
             iem_lim_env: 0.0,
             tlog_accum: TelemetryWindowAccum::new(sr),
             tlog_tx: None,
+            metronome: Metronome::new(sr),
+            rec_tx: None,
         }
     }
 
@@ -165,6 +172,13 @@ impl RackDspProcessor {
         if let Ok(mut slot) = shared.telemetry_log_rx.lock() {
             *slot = Some(rx);
         }
+    }
+
+    /// Attach a fresh wait-free 24-bit WAV recorder ring buffer between this audio-thread
+    /// processor and the background `obsidian-rec` disk writer (runs only during stream setup/reconnect).
+    pub fn attach_recorder(&mut self, shared: &RackShared) {
+        shared.recorder.set_sample_rate(self.sr.round() as u32);
+        self.rec_tx = Some(shared.recorder.attach_producer());
     }
 
     #[inline]
@@ -428,6 +442,11 @@ impl RackDspProcessor {
             1.0
         };
         let run_split_iem = out_channels >= 4;
+        let click_meter = p.click_meter_enum();
+        let rec_enabled = shared.recorder.is_enabled();
+        let mut rec_dropped: u64 = 0;
+        let mut last_click_beat: u8 = 0;
+        let mut last_click_bpb: u8 = click_meter.beats_per_bar();
         let mut nan_detected = false;
 
         for i in 0..frames {
@@ -473,7 +492,7 @@ impl RackDspProcessor {
                 (cab_a, cab_a, false)
             };
 
-            // Primary stereo bus (FOH on 4-ch, or Monitor out on 2-ch MacBook testing)
+            // Primary stereo bus (FOH on 4-ch, or clean click-free wet bus on 2-ch)
             let primary_room = if run_split_iem {
                 p.foh_room_thump
             } else {
@@ -506,6 +525,7 @@ impl RackDspProcessor {
             last_harm_st = foh_out.harm_shift_st;
             max_duck = max_duck.max(foh_out.delay_duck_db);
 
+            // Clean, click-free post-FX/limited stereo output (FOH 1-2 & WAV recorder feed)
             let (out_f_l, out_f_r, lim_gr_f, nf) = envelope_safety_limit_stereo(
                 foh_out.left * foh_gain * mute_g,
                 foh_out.right * foh_gain * mute_g,
@@ -516,9 +536,39 @@ impl RackDspProcessor {
             max_lim_gr = max_lim_gr.max(lim_gr_f);
             foh_pk = foh_pk.max(out_f_l.abs().max(out_f_r.abs()));
 
+            // Always-on zero-alloc recorder feed: clean click-free wet stereo + input DI dry
+            if rec_enabled
+                && let Some(tx) = self.rec_tx.as_mut()
+            {
+                let dry_s = self.raw_in_buf[i] * in_gain;
+                let dry = if dry_s.is_finite() { dry_s } else { 0.0 };
+                if tx
+                    .push(RecorderFrame {
+                        wet_l: out_f_l,
+                        wet_r: out_f_r,
+                        dry,
+                    })
+                    .is_err()
+                {
+                    rec_dropped += 1;
+                }
+            }
+
+            // Sample-accurate IEM click / metronome (never routed to FOH 1-2 or WAV recorder!)
+            let tick = self.metronome.process_sample(
+                p.click_enabled,
+                p.bpm,
+                click_meter,
+                p.click_level_db,
+            );
+            last_click_beat = tick.beat;
+            last_click_bpb = tick.beats_per_bar;
+            // Respect IEM mute, but stay audible during tuner_mute so player can tune on the click.
+            let click_iem = if p.iem_mute { 0.0 } else { tick.sample };
+
             let base = i * out_channels;
             if run_split_iem {
-                // Dedicated IEM bus (Outs 3-4) with its own Room Thump / Mix Cut & trim!
+                // Dedicated IEM bus (Outs 3-4) with its own Room Thump / Mix Cut, trim, and IEM click!
                 let (pol_i_l, _) = self.iem_polish.process(
                     cab_l,
                     p.chug_tamer,
@@ -539,8 +589,8 @@ impl RackDspProcessor {
                 self.prev_pi = [pi_l, pi_r];
                 let iem_out = self.iem_fx.process(pi_l, pi_r, &fx_params);
                 let (out_i_l, out_i_r, lim_gr_i, ni) = envelope_safety_limit_stereo(
-                    iem_out.left * iem_gain * mute_g,
-                    iem_out.right * iem_gain * mute_g,
+                    iem_out.left * iem_gain * mute_g + click_iem,
+                    iem_out.right * iem_gain * mute_g + click_iem,
                     &mut self.iem_lim_env,
                     lim_rel,
                 );
@@ -556,15 +606,16 @@ impl RackDspProcessor {
                     out[base + c] = 0.0;
                 }
             } else {
-                // 2-channel stereo fallback (MacBook / stereo interface testing)
+                // 2-channel stereo fallback (MacBook / stereo interface testing):
+                // mix click into local monitor output post-FX/pre-limiter (excluded from recorder!).
                 let mon_gain = if p.iem_mute {
                     0.0
                 } else {
                     out_gain * db_to_gain(p.iem_trim_db)
                 };
                 let (ml, mr, lim_gr_m, nm) = envelope_safety_limit_stereo(
-                    foh_out.left * mon_gain * mute_g,
-                    foh_out.right * mon_gain * mute_g,
+                    foh_out.left * mon_gain * mute_g + click_iem,
+                    foh_out.right * mon_gain * mute_g + click_iem,
                     &mut self.iem_lim_env,
                     lim_rel,
                 );
@@ -576,6 +627,10 @@ impl RackDspProcessor {
                     out[base + 1] = mr;
                 }
             }
+        }
+
+        if rec_dropped > 0 {
+            shared.recorder.note_dropped(rec_dropped);
         }
 
         if nan_detected {
@@ -670,6 +725,8 @@ impl RackDspProcessor {
             t.tuner_midi.store(-1, Ordering::Relaxed);
             t.tuner_cents.store(0.0, Ordering::Relaxed);
         }
+        t.click_beat.store(last_click_beat, Ordering::Relaxed);
+        t.click_beats_per_bar.store(last_click_bpb, Ordering::Relaxed);
         t.cpu_pct
             .store(t.cpu_pct.load(Ordering::Relaxed) * 0.985 + cpu * 0.015, Ordering::Relaxed);
 
@@ -710,11 +767,12 @@ impl RackDspProcessor {
     }
 }
 
-/// Active audio + MIDI runtime supervisor (keeps watchdog & telemetry drain alive for server).
+/// Active audio + MIDI runtime supervisor (keeps watchdog, telemetry drain & recorder alive).
 pub struct RackHardwareHandles {
     stop: Arc<AtomicBool>,
     watchdog: Option<std::thread::JoinHandle<()>>,
     tlog_drain: Option<std::thread::JoinHandle<()>>,
+    rec_drain: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for RackHardwareHandles {
@@ -724,6 +782,9 @@ impl Drop for RackHardwareHandles {
             let _ = handle.join();
         }
         if let Some(handle) = self.tlog_drain.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.rec_drain.take() {
             let _ = handle.join();
         }
     }
@@ -954,6 +1015,7 @@ pub fn start_hardware(
     let stop = Arc::new(AtomicBool::new(false));
     let stop_bg = stop.clone();
     let tlog_drain = spawn_telemetry_log_drain(shared.clone(), stop.clone());
+    let rec_drain = Some(spawn_recorder_drain(shared.recorder.clone(), stop.clone()));
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
 
     let watchdog = std::thread::spawn(move || {
@@ -1127,6 +1189,7 @@ pub fn start_hardware(
         stop,
         watchdog: Some(watchdog),
         tlog_drain,
+        rec_drain,
     }
 }
 
@@ -1286,6 +1349,7 @@ fn open_audio_session(
     let mut dsp = RackDspProcessor::new(sr, &init_ir);
     dsp.set_ir_b_realtime(&init_ir_b);
     dsp.attach_telemetry_log(&shared);
+    dsp.attach_recorder(&shared);
     let shared_out = shared.clone();
     let mut mono_in = vec![0.0_f32; 2048];
     let broken_out = broken.clone();
@@ -1384,6 +1448,7 @@ fn spawn_headless_dsp_thread(
         let mut dsp = RackDspProcessor::new(sr, &init_ir);
         dsp.set_ir_b_realtime(&init_ir_b);
         dsp.attach_telemetry_log(&shared);
+        dsp.attach_recorder(&shared);
         let silence = vec![0.0_f32; block];
         let mut out = vec![0.0_f32; block * 4];
         let period = Duration::from_micros(((block as f64 / sr as f64) * 1e6) as u64);
@@ -1925,5 +1990,135 @@ mod tests {
             max_jump < 0.16,
             "channel+IR switch produced audible discontinuity: |Δx| = {max_jump:.3}"
         );
+    }
+
+    #[test]
+    fn metronome_routes_to_iem_only_on_4ch_and_stays_out_of_foh_and_recorder() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_metro_4ch_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (shared, _rx, _rec) = RackShared::new_in_dir(dir.clone());
+        shared.recorder.set_enabled(true).unwrap();
+
+        let sr = 48_000.0_f32;
+        let ir = shared.build_initial_ir(sr as f64);
+        let mut dsp = RackDspProcessor::new(sr, &ir);
+        dsp.attach_recorder(&shared);
+        // Tap the exact ring buffer pushed by `process_block` to verify bit-exact zero click leak.
+        let (rec_tx, mut rec_rx) = rtrb::RingBuffer::<RecorderFrame>::new(8192);
+        dsp.rec_tx = Some(rec_tx);
+
+        let params = RackParams {
+            bpm: 120.0,
+            click_enabled: true,
+            click_meter: "4/4".to_string(),
+            click_level_db: -6.0,
+            ..Default::default()
+        };
+
+        let silence = vec![0.0_f32; 512];
+        let mut out = vec![0.0_f32; 512 * 4];
+        dsp.process_block(&silence, &mut out, 4, &params, &shared);
+
+        let mut iem_peak = 0.0_f32;
+        for frame in out.as_chunks::<4>().0 {
+            // FOH Outs 1-2 MUST NEVER receive click (bit-exact 0.0 on silent input)
+            assert_eq!(frame[0].to_bits(), 0.0_f32.to_bits(), "FOH L leaked click");
+            assert_eq!(frame[1].to_bits(), 0.0_f32.to_bits(), "FOH R leaked click");
+            iem_peak = iem_peak.max(frame[2].abs()).max(frame[3].abs());
+        }
+        assert!(
+            iem_peak > 0.2,
+            "IEM Outs 3-4 should carry audible click on Beat 1, got peak {iem_peak}"
+        );
+        assert_eq!(shared.telemetry.click_beat.load(Ordering::Relaxed), 1);
+        assert_eq!(shared.telemetry.click_beats_per_bar.load(Ordering::Relaxed), 4);
+
+        // Recorded wet_l / wet_r and dry MUST be bit-exact 0.0 (zero click bleed into recordings!)
+        let mut popped = 0usize;
+        while let Ok(frame) = rec_rx.pop() {
+            assert_eq!(frame.wet_l.to_bits(), 0.0_f32.to_bits(), "recorder wet_l leaked click");
+            assert_eq!(frame.wet_r.to_bits(), 0.0_f32.to_bits(), "recorder wet_r leaked click");
+            assert_eq!(frame.dry.to_bits(), 0.0_f32.to_bits(), "recorder dry leaked click");
+            popped += 1;
+        }
+        assert_eq!(popped, 512, "expected every frame pushed to recorder when enabled");
+
+        // Muting IEMs silences click in IEM Outs 3-4 too
+        let mut muted_params = params.clone();
+        muted_params.iem_mute = true;
+        dsp.process_block(&silence, &mut out, 4, &muted_params, &shared);
+        assert!(
+            out.iter().all(|s| s.to_bits() == 0.0_f32.to_bits()),
+            "iem_mute must silence IEM click as well"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn metronome_audible_on_2ch_monitor_but_excluded_from_recorder() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_metro_2ch_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (shared, _rx, _rec) = RackShared::new_in_dir(dir.clone());
+        shared.recorder.set_enabled(true).unwrap();
+
+        let sr = 48_000.0_f32;
+        let ir = shared.build_initial_ir(sr as f64);
+        let mut dsp = RackDspProcessor::new(sr, &ir);
+        let (rec_tx, mut rec_rx) = rtrb::RingBuffer::<RecorderFrame>::new(8192);
+        dsp.rec_tx = Some(rec_tx);
+
+        let params = RackParams {
+            bpm: 120.0,
+            click_enabled: true,
+            click_meter: "7/8".to_string(),
+            click_level_db: -6.0,
+            ..Default::default()
+        };
+
+        let silence = vec![0.0_f32; 512];
+        let mut out = vec![0.0_f32; 512 * 2];
+        dsp.process_block(&silence, &mut out, 2, &params, &shared);
+
+        let mon_peak = out.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(
+            mon_peak > 0.2,
+            "2-ch stereo monitor out should play audible click, got peak {mon_peak}"
+        );
+        assert_eq!(shared.telemetry.click_beat.load(Ordering::Relaxed), 1);
+        assert_eq!(shared.telemetry.click_beats_per_bar.load(Ordering::Relaxed), 7);
+
+        let mut popped = 0usize;
+        while let Ok(frame) = rec_rx.pop() {
+            assert_eq!(
+                frame.wet_l.to_bits(),
+                0.0_f32.to_bits(),
+                "2-ch recorder wet_l must exclude monitor click"
+            );
+            assert_eq!(
+                frame.wet_r.to_bits(),
+                0.0_f32.to_bits(),
+                "2-ch recorder wet_r must exclude monitor click"
+            );
+            assert_eq!(frame.dry.to_bits(), 0.0_f32.to_bits());
+            popped += 1;
+        }
+        assert_eq!(popped, 512);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -35,9 +35,61 @@ pub enum MidiCcAction {
     NextSong,
     TapTempo,
     Tuner,
+    /// Toggle the IEM-only studio click / metronome ON or OFF on pedal press.
+    ClickToggle,
 }
 
 impl MidiCcAction {
+    /// Human-readable short label for UI badges and MIDI Learn lists.
+    #[inline(always)]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Wah => "Auto-Wah",
+            Self::VolumeSwell => "Volume Swell",
+            Self::Boost => "Boost",
+            Self::MarkEq => "Mark V EQ",
+            Self::Doubler => "Doubler",
+            Self::Chorus => "Chorus",
+            Self::Delay => "Delay",
+            Self::Reverb => "Reverb",
+            Self::RoomThump => "Room Thump",
+            Self::Harmonizer => "Harmonizer",
+            Self::Phaser => "Phaser",
+            Self::Tremolo => "Tremolo",
+            Self::Compressor => "Compressor",
+            Self::PrevSong => "Prev Song",
+            Self::NextSong => "Next Song",
+            Self::TapTempo => "Tap Tempo",
+            Self::Tuner => "Stage Tuner",
+            Self::ClickToggle => "IEM Click",
+        }
+    }
+
+    /// Concise human-readable description for MIDI controller mapping docs & tooltips.
+    #[inline(always)]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Wah => "Continuous inductor Auto-Wah sweep (expression pedal)",
+            Self::VolumeSwell => "Continuous pre-FX volume swell (expression pedal)",
+            Self::Boost => "Toggle pre-amp overdrive / boost pedal",
+            Self::MarkEq => "Toggle Mark V 5-band graphic EQ",
+            Self::Doubler => "Toggle Haas stereo doubler",
+            Self::Chorus => "Toggle stereo chorus",
+            Self::Delay => "Toggle stereo ducking delay",
+            Self::Reverb => "Toggle stereo hall/shimmer reverb",
+            Self::RoomThump => "Toggle IEM 4x12 Room Thump resonance",
+            Self::Harmonizer => "Toggle intelligent diatonic harmonizer",
+            Self::Phaser => "Toggle 4-stage analog phaser",
+            Self::Tremolo => "Toggle optical bias tremolo",
+            Self::Compressor => "Toggle pre-amp studio compressor",
+            Self::PrevSong => "Step to previous song in setlist",
+            Self::NextSong => "Step to next song in setlist",
+            Self::TapTempo => "Tap live tempo for delay & click track",
+            Self::Tuner => "Toggle stage chromatic tuner & mute",
+            Self::ClickToggle => "Toggle IEM-only click / metronome ON or OFF",
+        }
+    }
+
     /// Plugin `pending_midi_fx` / `midi_fx_override` slot index (`0..11`) for stompbox toggles.
     #[inline(always)]
     pub const fn fx_slot_index(self) -> Option<usize> {
@@ -58,7 +110,8 @@ impl MidiCcAction {
             | Self::PrevSong
             | Self::NextSong
             | Self::TapTempo
-            | Self::Tuner => None,
+            | Self::Tuner
+            | Self::ClickToggle => None,
         }
     }
 }

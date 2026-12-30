@@ -8,6 +8,8 @@
 //!   obsidian-rack --port 8080 --audio-device "M4" --buffer-size 64 --audio-core 3
 //!   obsidian-rack --port 8080 --midi-map ./my_fcb1010.json
 //!   obsidian-rack --port 8080 --telemetry-log      # buffered JSONL session telemetry log
+//!   obsidian-rack --port 8080 --record             # always-on silence-gated 24-bit WAV recorder
+//!   obsidian-rack --port 8080 --record --record-dir /mnt/usb/obsidian-recordings
 //!   obsidian-rack --port 8080 --bind 0.0.0.0       # expose to Android over LAN Wi-Fi
 //!   obsidian-rack --port 8080 --no-input          # output-only (Mac/PWA testing)
 
@@ -15,6 +17,7 @@ use obsidian_7::midi_map::default_config_dir;
 use obsidian_7::rack::engine::{
     AudioOptions, pin_process_memory, sd_notify, start_hardware,
 };
+use obsidian_7::rack::recorder::RecorderConfigUpdate;
 use obsidian_7::rack::server::build_router;
 use obsidian_7::rack::state::RackShared;
 use std::net::{SocketAddr, UdpSocket};
@@ -39,6 +42,17 @@ async fn main() {
     let mut telemetry_log_on = std::env::var("OBSIDIAN_TELEMETRY_LOG")
         .ok()
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    let mut record_on = std::env::var("OBSIDIAN_RECORD")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    let mut record_dir_path: Option<PathBuf> = std::env::var("OBSIDIAN_RECORD_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from);
+    let mut record_dry_di = std::env::var("OBSIDIAN_RECORD_DRY")
+        .ok()
+        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
+        .unwrap_or(true);
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -80,6 +94,22 @@ async fn main() {
                 log_dir_path = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
+            "--record" => {
+                record_on = true;
+                i += 1;
+            }
+            "--record-dir" if i + 1 < args.len() => {
+                record_dir_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--record-dry" => {
+                record_dry_di = true;
+                i += 1;
+            }
+            "--no-record-dry" => {
+                record_dry_di = false;
+                i += 1;
+            }
             "--headless-audio" => {
                 audio_opts.headless = true;
                 i += 1;
@@ -101,9 +131,23 @@ async fn main() {
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
     });
-    let (shared, ir_rx, ir_recycle_tx) =
-        RackShared::new_with_options(default_config_dir(), midi_override, log_dir_path);
+    let (shared, ir_rx, ir_recycle_tx) = RackShared::new_with_all_options(
+        default_config_dir(),
+        midi_override,
+        log_dir_path,
+        record_dir_path,
+    );
     let _hw = start_hardware(shared.clone(), ir_rx, ir_recycle_tx, audio_opts);
+
+    if (record_on || !record_dry_di)
+        && let Err(err) = shared.recorder.set_config(RecorderConfigUpdate {
+            enabled: record_on.then_some(true),
+            record_dry_di: Some(record_dry_di),
+            ..Default::default()
+        })
+    {
+        eprintln!("Warning: could not configure audio recorder: {err}");
+    }
 
     if telemetry_log_on {
         let snap = shared.telemetry_snapshot();
@@ -178,6 +222,20 @@ async fn main() {
     } else {
         println!("  Telemetry:  OFF (pass --telemetry-log or toggle in PWA Tone Lab)");
     }
+    let rec_st = shared.recorder.status();
+    if rec_st.enabled {
+        let mode = if rec_st.record_dry_di {
+            "Wet+DI 24-bit"
+        } else {
+            "Wet 24-bit"
+        };
+        println!("  Recorder:   ON  ({mode}) -> {}", rec_st.dir);
+    } else {
+        println!(
+            "  Recorder:   OFF -> {} (pass --record or toggle in PWA)",
+            rec_st.dir
+        );
+    }
     println!("  (Open on Android Chrome -> Menu -> 'Add to Home screen')");
     println!("============================================================");
 
@@ -186,6 +244,7 @@ async fn main() {
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
+            shared.recorder.shutdown();
             shared.telemetry_log.shutdown();
             shared.save_last_state();
             println!("\nSaved state & shut down Obsidian-7 Rack.");

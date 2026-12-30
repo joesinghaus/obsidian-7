@@ -22,14 +22,17 @@ import {
   toggleHudMode,
 } from './hud.js';
 import {
+  applyRecorderConfig,
   armMidiLearn,
   clearMidiMonitor,
+  closeRecorderPlayer,
   downloadFcbSysex,
   exportMidiMapJson,
   flashFcb1010,
   flashMidiLed,
   importMidiMapJson,
   refreshFcb1010Info,
+  refreshRecorder,
   renderCaptureControls,
   renderMidiMap,
   renderMidiMonitor,
@@ -44,6 +47,8 @@ import {
   switchMidiTab,
   toggleCapBeep,
   toggleReampDi,
+  toggleRecorderDryDi,
+  toggleRecorderEnabled,
   toggleTelemetryLog,
   triggerShowMode,
   uploadIr,
@@ -80,9 +85,11 @@ if ('serviceWorker' in navigator) {
 Object.assign(window, {
   addSceneInEditor,
   addSceneToActiveSong,
+  applyRecorderConfig,
   armMidiLearn,
   captureActiveScene,
   clearMidiMonitor,
+  closeRecorderPlayer,
   closeSongEditor,
   cycleWakeLockMode,
   downloadFcbSysex,
@@ -97,6 +104,7 @@ Object.assign(window, {
   openSongEditor,
   patch,
   refreshFcb1010Info,
+  refreshRecorder,
   resetDefaultTone,
   resetInputPeak,
   resetMidiMap,
@@ -119,6 +127,8 @@ Object.assign(window, {
   toggleCapBeep,
   toggleHudMode,
   toggleReampDi,
+  toggleRecorderDryDi,
+  toggleRecorderEnabled,
   toggleTelemetryLog,
   toggleSongMode,
   triggerShowMode,
@@ -180,3 +190,5 @@ fetch('/api/midi_monitor')
     }
   })
   .catch(() => {});
+
+refreshRecorder(true);

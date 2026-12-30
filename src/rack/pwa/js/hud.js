@@ -353,6 +353,30 @@ export function renderHudTelemetry(t) {
     alB.textContent = alerts.join(' • ');
   }
 
+  const recB = document.getElementById('hud-rec-badge');
+  if (recB) {
+    if (t.recorder_recording) {
+      const secs = Math.max(0, Math.floor(t.recorder_active_secs || 0));
+      const m = Math.floor(secs / 60);
+      const s = pad2(secs % 60);
+      const txt = `● REC ${m}:${s}`;
+      if (recB.textContent !== txt || !recB.classList.contains('live')) {
+        recB.textContent = txt;
+        recB.className = 'hud-stat-chip rec-hud-chip live';
+        recB.style.display = 'inline-flex';
+      }
+    } else if (t.recorder_enabled) {
+      if (recB.textContent !== '● VOX' || !recB.classList.contains('armed')) {
+        recB.textContent = '● VOX';
+        recB.className = 'hud-stat-chip rec-hud-chip armed';
+        recB.style.display = 'inline-flex';
+      }
+    } else if (recB.style.display !== 'none') {
+      recB.style.display = 'none';
+      recB.className = 'hud-stat-chip rec-hud-chip';
+    }
+  }
+
   if (store.params.tuner_enabled) {
     const midi = t.tuner_midi ?? -1;
     const hz = t.tuner_freq_hz || 0;

@@ -48,6 +48,22 @@ body.hud-mode .accent-bar { position: fixed; top: 0; left: 0; right: 0; z-index:
 .hud-stat-chip.ok { color: var(--ok); border-color: rgba(60,212,126,0.35); }
 .hud-stat-chip.warn { color: #fbbf24; border-color: rgba(245,158,11,0.45); background: #261b0a; }
 .hud-stat-chip.err { color: #fca5a5; border-color: rgba(239,68,68,0.55); background: #331015; }
+.hud-stat-chip.rec-hud-chip {
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.hud-stat-chip.rec-hud-chip.armed {
+  color: #fbbf24;
+  border-color: rgba(245,158,11,0.4);
+  background: rgba(245,158,11,0.1);
+}
+.hud-stat-chip.rec-hud-chip.live {
+  color: #ffffff;
+  border-color: #ff6b78;
+  background: #b91c28;
+  animation: rec-pulse 1s ease-in-out infinite;
+}
 
 .hud-main {
   flex: 1; min-height: 0;
@@ -311,9 +327,9 @@ body.hud-mode .accent-bar { position: fixed; top: 0; left: 0; right: 0; z-index:
   .hud-top { padding: 5px 8px; gap: 6px; }
   .hud-brand { gap: 5px; }
   .hud-brand .tube-bank { display: none !important; }
-  .hud-brand-name { font-size: 12px; letter-spacing: 0.1em; white-space: nowrap; }
+  .hud-brand-name { font-size: 11px; letter-spacing: 0.08em; white-space: nowrap; }
   .hud-top-right { gap: 4px; }
-  .hud-stat-chip { font-size: 9px; padding: 3px 5px; white-space: nowrap; }
+  .hud-stat-chip { font-size: 8.5px; padding: 2px 4px; white-space: nowrap; }
   #hud-health-chip { display: none; }
 
   .hud-main {

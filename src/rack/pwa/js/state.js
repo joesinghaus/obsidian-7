@@ -12,6 +12,8 @@ export const store = {
   midiMap: null,
   midiLearn: null,
   midiEvents: [],
+  recorderStatus: null,
+  recorderTakes: [],
 };
 
 export const KEY_LABELS = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];

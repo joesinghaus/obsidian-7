@@ -9,15 +9,17 @@ use crate::rack::diagnostics::{
 use crate::rack::fcb1010::{
     FcbLayout, build_obsidian_layout, list_midi_output_ports, send_sysex_to_midi_port,
 };
+use crate::rack::recorder::RecorderConfigUpdate;
 use crate::rack::setlist::SetlistState;
 use crate::rack::state::{MidiLearnTarget, RackParams, RackShared, ServerEvent};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Multipart, Query, State};
-use axum::http::{StatusCode, header};
+use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use serde::Deserialize;
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -227,6 +229,12 @@ pub fn build_router(shared: Arc<RackShared>) -> Router {
         .route("/api/radio/enable", post(api_radio_enable))
         .route("/api/capture", post(api_capture_audio))
         .route("/api/telemetry_log", get(api_get_telemetry_log).post(api_toggle_telemetry_log))
+        .route("/api/recorder", get(api_get_recorder).post(api_set_recorder))
+        .route("/api/recordings", get(api_list_recordings))
+        .route(
+            "/api/recordings/{name}",
+            get(api_stream_recording).delete(api_delete_recording),
+        )
         .route("/ws", get(ws_upgrade))
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024)) // Up to 8 MB .wav IR upload
         .with_state(shared)
@@ -415,7 +423,7 @@ async fn api_import_preset(
                         .to_string()
                 });
 
-            // Merge tone/FX fields into current RackParams while keeping rack-local FOH/IEM routing
+            // Merge tone/FX fields into current RackParams while keeping rack-local FOH/IEM routing & click
             let mut merged = shared.params.read().map(|p| p.clone()).unwrap_or_default();
             let foh_trim = merged.foh_trim_db;
             let foh_thump = merged.foh_room_thump;
@@ -423,6 +431,9 @@ async fn api_import_preset(
             let iem_trim = merged.iem_trim_db;
             let iem_thump = merged.iem_room_thump;
             let iem_mute = merged.iem_mute;
+            let click_enabled = merged.click_enabled;
+            let click_meter = merged.click_meter.clone();
+            let click_level_db = merged.click_level_db;
             let demo_loop = merged.demo_loop;
             let mut preserved_bank = merged.channel_bank.clone();
 
@@ -437,6 +448,15 @@ async fn api_import_preset(
                     parsed.iem_room_thump = iem_thump;
                     parsed.iem_mute = iem_mute;
                     parsed.demo_loop = demo_loop;
+                }
+                if obj.and_then(|o| o.get("click_enabled")).is_none() {
+                    parsed.click_enabled = click_enabled;
+                }
+                if obj.and_then(|o| o.get("click_meter")).is_none() {
+                    parsed.click_meter = click_meter;
+                }
+                if obj.and_then(|o| o.get("click_level_db")).is_none() {
+                    parsed.click_level_db = click_level_db;
                 }
                 parsed.clamp_all();
                 if obj.and_then(|o| o.get("channel_bank")).is_none() {
@@ -475,6 +495,7 @@ async fn api_import_preset(
             if let Ok(mut guard) = shared.params.write() {
                 *guard = merged.clone();
             }
+            shared.recorder.set_channel_tag(&merged.channel);
             if custom_ok {
                 if let Some(p) = merged.custom_ir_path.as_deref()
                     && let Ok(bytes) = std::fs::read(p)
@@ -808,6 +829,7 @@ async fn api_diagnostics(State(shared): State<Arc<RackShared>>) -> impl IntoResp
         },
         "params": params,
         "telemetry_log": shared.telemetry_log.status(),
+        "recorder": shared.recorder.status(),
         "last_capture": last_capture,
         "endpoints": {
             "diagnostics": "GET /api/diagnostics",
@@ -816,6 +838,7 @@ async fn api_diagnostics(State(shared): State<Arc<RackShared>>) -> impl IntoResp
             "offline_render": "POST /api/render ({source, label, patch, channel_with_defaults, factory_preset} -> instant offline re-amp + spectral diff)",
             "reamp_toggle": "POST /api/reamp ({enabled?: bool} -> loop last captured DI live through amp)",
             "telemetry_log": "GET/POST /api/telemetry_log ({enabled?: bool} -> buffered JSONL session telemetry log)",
+            "recorder": "GET/POST /api/recorder, GET /api/recordings, GET/DELETE /api/recordings/{name}",
             "midi_map": "GET/POST /api/midi_map, GET /api/midi_map/export, POST /api/midi_map/import, POST /api/midi_map/reset",
         }
     }))
@@ -963,6 +986,272 @@ async fn api_fcb1010_flash(
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "ok": false, "error": format!("Flash task failed: {e}") })),
         ),
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RecordingDownloadQuery {
+    download: Option<String>,
+}
+
+/// Query always-on 24-bit audio recorder status (`GET /api/recorder`).
+async fn api_get_recorder(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
+    Json(shared.recorder.status())
+}
+
+/// Update recorder configuration or enable/disable live (`POST /api/recorder`).
+async fn api_set_recorder(
+    State(shared): State<Arc<RackShared>>,
+    Json(update): Json<RecorderConfigUpdate>,
+) -> Response {
+    let toggled = update.enabled;
+    match shared.recorder.set_config(update) {
+        Ok(status) => {
+            if let Some(en) = toggled {
+                shared.broadcast_notice(
+                    if en { "ok" } else { "info" },
+                    if en {
+                        format!("Audio Recorder ON -> {}", status.dir)
+                    } else {
+                        "Audio Recorder OFF".to_string()
+                    },
+                );
+            }
+            (StatusCode::OK, Json(status)).into_response()
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+/// List all recorded takes alongside live recorder status (`GET /api/recordings`).
+async fn api_list_recordings(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
+    let shared_bg = shared.clone();
+    let (status, takes) = tokio::task::spawn_blocking(move || {
+        let status = shared_bg.recorder.status();
+        let takes = shared_bg.recorder.list_takes();
+        (status, takes)
+    })
+    .await
+    .unwrap_or_else(|_| (shared.recorder.status(), Vec::new()));
+
+    Json(serde_json::json!({
+        "status": status,
+        "takes": takes,
+    }))
+}
+
+/// Parse a single RFC 9110 `Range: bytes=...` header value against `file_len`.
+fn parse_byte_range(range_header: &str, file_len: u64) -> Option<(u64, u64)> {
+    if file_len == 0 {
+        return None;
+    }
+    let spec = range_header.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None;
+    }
+    let (start_s, end_s) = spec.split_once('-')?;
+    let start_s = start_s.trim();
+    let end_s = end_s.trim();
+
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = file_len.saturating_sub(suffix);
+        return Some((start, file_len - 1));
+    }
+
+    let start: u64 = start_s.parse().ok()?;
+    if start >= file_len {
+        return None;
+    }
+    let end = if end_s.is_empty() {
+        file_len - 1
+    } else {
+        let parsed_end: u64 = end_s.parse().ok()?;
+        if parsed_end < start {
+            return None;
+        }
+        parsed_end.min(file_len - 1)
+    };
+    Some((start, end))
+}
+
+struct StreamReadResult {
+    status: StatusCode,
+    range_bounds: Option<(u64, u64)>,
+    file_len: u64,
+    body: Vec<u8>,
+}
+
+/// Stream or download a recorded 24-bit WAV take with full HTTP `Range` (`206 Partial Content`)
+/// support for smooth browser `<audio>` seeking (`GET /api/recordings/{name}?download=1`).
+async fn api_stream_recording(
+    State(shared): State<Arc<RackShared>>,
+    AxumPath(name): AxumPath<String>,
+    Query(q): Query<RecordingDownloadQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(path) = shared.recorder.resolve_take_path(&name) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("Recording '{name}' not found") })),
+        )
+            .into_response();
+    };
+
+    let want_download = q
+        .download
+        .as_deref()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    let range_hdr = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
+    let read_res = tokio::task::spawn_blocking(move || -> Result<StreamReadResult, String> {
+        let mut file = std::fs::File::open(&path)
+            .map_err(|e| format!("Failed opening recording '{}': {e}", path.display()))?;
+        let file_len = file
+            .metadata()
+            .map_err(|e| format!("Failed reading recording metadata: {e}"))?
+            .len();
+
+        if let Some(ref rh) = range_hdr {
+            let Some((start, end)) = parse_byte_range(rh, file_len) else {
+                return Ok(StreamReadResult {
+                    status: StatusCode::RANGE_NOT_SATISFIABLE,
+                    range_bounds: None,
+                    file_len,
+                    body: Vec::new(),
+                });
+            };
+            let chunk_len = (end - start + 1) as usize;
+            file.seek(SeekFrom::Start(start))
+                .map_err(|e| format!("Seek failed: {e}"))?;
+            let mut buf = Vec::with_capacity(chunk_len);
+            file.take(chunk_len as u64)
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("Read failed: {e}"))?;
+            let actual_end = if buf.is_empty() {
+                start
+            } else {
+                start + (buf.len() as u64) - 1
+            };
+            Ok(StreamReadResult {
+                status: StatusCode::PARTIAL_CONTENT,
+                range_bounds: Some((start, actual_end)),
+                file_len,
+                body: buf,
+            })
+        } else {
+            let mut buf = Vec::with_capacity(file_len as usize);
+            file.read_to_end(&mut buf)
+                .map_err(|e| format!("Read failed: {e}"))?;
+            Ok(StreamReadResult {
+                status: StatusCode::OK,
+                range_bounds: None,
+                file_len,
+                body: buf,
+            })
+        }
+    })
+    .await;
+
+    let StreamReadResult {
+        status,
+        range_bounds,
+        file_len,
+        body,
+    } = match read_res {
+        Ok(Ok(v)) => v,
+        Ok(Err(err)) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": format!("Stream task failed: {err}") })),
+            )
+                .into_response();
+        }
+    };
+
+    if status == StatusCode::RANGE_NOT_SATISFIABLE {
+        let mut resp_headers = HeaderMap::new();
+        resp_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        if let Ok(val) = HeaderValue::from_str(&format!("bytes */{file_len}")) {
+            resp_headers.insert(header::CONTENT_RANGE, val);
+        }
+        return (StatusCode::RANGE_NOT_SATISFIABLE, resp_headers).into_response();
+    }
+
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/wav"));
+    resp_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(val) = HeaderValue::from_str(&body.len().to_string()) {
+        resp_headers.insert(header::CONTENT_LENGTH, val);
+    }
+    if let Some((start, end)) = range_bounds
+        && let Ok(val) = HeaderValue::from_str(&format!("bytes {start}-{end}/{file_len}"))
+    {
+        resp_headers.insert(header::CONTENT_RANGE, val);
+    }
+    if want_download
+        && let Ok(val) = HeaderValue::from_str(&format!("attachment; filename=\"{name}\""))
+    {
+        resp_headers.insert(header::CONTENT_DISPOSITION, val);
+    }
+
+    (status, resp_headers, body).into_response()
+}
+
+/// Delete a recorded take (and its paired `_di.wav` if present) and return updated status & takes.
+async fn api_delete_recording(
+    State(shared): State<Arc<RackShared>>,
+    AxumPath(name): AxumPath<String>,
+) -> Response {
+    let shared_bg = shared.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        shared_bg.recorder.delete_take(&name)?;
+        let status = shared_bg.recorder.status();
+        let takes = shared_bg.recorder.list_takes();
+        Ok::<_, String>((status, takes))
+    })
+    .await;
+
+    match res {
+        Ok(Ok((status, takes))) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "status": status,
+                "takes": takes,
+            })),
+        )
+            .into_response(),
+        Ok(Err(err)) => {
+            let code = if err.contains("Invalid or missing") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (code, Json(serde_json::json!({ "error": err }))).into_response()
+        }
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Delete task failed: {err}") })),
+        )
+            .into_response(),
     }
 }
 
@@ -1448,6 +1737,7 @@ fn apply_params_patch(
     } else if realign_b {
         shared.realign_cab_b();
     }
+    shared.recorder.set_channel_tag(&updated.channel);
     shared.save_last_state();
     shared.broadcast_state();
     Ok(updated)
@@ -1716,5 +2006,203 @@ mod tests {
                 "sw.js ASSETS missing {asset}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn recorder_api_status_list_stream_and_delete() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_recorder_api_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rec_dir = dir.join("recordings");
+        let (shared, _rx, _rec) =
+            RackShared::new_with_all_options(dir.clone(), None, None, Some(rec_dir.clone()));
+
+        // Validate Axum 0.8 route definitions compile & register cleanly.
+        let _router = build_router(shared.clone());
+
+        // 1. GET /api/recorder -> disabled initially
+        let resp = api_get_recorder(State(shared.clone())).await.into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let st: crate::rack::recorder::RecorderStatus = serde_json::from_slice(&body).unwrap();
+        assert!(!st.enabled);
+        assert!(st.record_dry_di);
+        assert_eq!(st.take_count, 0);
+
+        // 2. POST /api/recorder -> enable & update config
+        let resp = api_set_recorder(
+            State(shared.clone()),
+            Json(RecorderConfigUpdate {
+                enabled: Some(true),
+                record_dry_di: Some(true),
+                max_gb: Some(12.0),
+                silence_thresh_db: Some(-50.0),
+                silence_stop_secs: Some(4.0),
+                dir: None,
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let st: crate::rack::recorder::RecorderStatus = serde_json::from_slice(&body).unwrap();
+        assert!(st.enabled);
+        assert!((st.max_gb - 12.0).abs() < 1e-4);
+        assert!((st.silence_thresh_db + 50.0).abs() < 1e-4);
+        assert!((st.silence_stop_secs - 4.0).abs() < 1e-4);
+
+        // Invalid POST /api/recorder (empty dir) returns 400 with error JSON
+        let bad_resp = api_set_recorder(
+            State(shared.clone()),
+            Json(RecorderConfigUpdate {
+                dir: Some("   ".to_string()),
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+        let bad_body = axum::body::to_bytes(bad_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let bad_json: serde_json::Value = serde_json::from_slice(&bad_body).unwrap();
+        assert!(bad_json["error"].as_str().is_some());
+
+        // Seed a synthetic valid 24-bit WAV take + paired _di.wav directly in rec_dir
+        let wet_name = "rec_2026-01-02_03-04-05_rhythm.wav";
+        let di_name = "rec_2026-01-02_03-04-05_rhythm_di.wav";
+        let mut wav_bytes = Vec::with_capacity(44 + 600);
+        wav_bytes.extend_from_slice(b"RIFF");
+        wav_bytes.extend_from_slice(&(36u32 + 600).to_le_bytes());
+        wav_bytes.extend_from_slice(b"WAVEfmt ");
+        wav_bytes.extend_from_slice(&16u32.to_le_bytes());
+        wav_bytes.extend_from_slice(&1u16.to_le_bytes());
+        wav_bytes.extend_from_slice(&2u16.to_le_bytes());
+        wav_bytes.extend_from_slice(&48_000u32.to_le_bytes());
+        wav_bytes.extend_from_slice(&(48_000u32 * 6).to_le_bytes());
+        wav_bytes.extend_from_slice(&6u16.to_le_bytes());
+        wav_bytes.extend_from_slice(&24u16.to_le_bytes());
+        wav_bytes.extend_from_slice(b"data");
+        wav_bytes.extend_from_slice(&600u32.to_le_bytes());
+        for i in 0..600u32 {
+            wav_bytes.push((i % 251) as u8);
+        }
+        std::fs::write(rec_dir.join(wet_name), &wav_bytes).unwrap();
+        std::fs::write(rec_dir.join(di_name), &wav_bytes[..144]).unwrap();
+
+        // 3. GET /api/recordings -> lists paired take + status
+        let list_resp = api_list_recordings(State(shared.clone()))
+            .await
+            .into_response();
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let list_body = axum::body::to_bytes(list_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let list_json: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
+        let takes = list_json["takes"].as_array().unwrap();
+        assert_eq!(takes.len(), 1);
+        assert_eq!(takes[0]["filename"], wet_name);
+        assert_eq!(takes[0]["di_filename"], di_name);
+        assert_eq!(takes[0]["channel"], "rhythm");
+
+        // 4a. GET /api/recordings/{name} with HTTP Range -> 206 Partial Content
+        let mut range_headers = HeaderMap::new();
+        range_headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-43"));
+        let part_resp = api_stream_recording(
+            State(shared.clone()),
+            AxumPath(wet_name.to_string()),
+            Query(RecordingDownloadQuery::default()),
+            range_headers,
+        )
+        .await;
+        assert_eq!(part_resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            part_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "audio/wav"
+        );
+        assert_eq!(
+            part_resp.headers().get(header::ACCEPT_RANGES).unwrap(),
+            "bytes"
+        );
+        assert_eq!(
+            part_resp.headers().get(header::CONTENT_RANGE).unwrap(),
+            &format!("bytes 0-43/{}", wav_bytes.len())
+        );
+        assert!(part_resp.headers().get(header::CONTENT_DISPOSITION).is_none());
+        let part_bytes = axum::body::to_bytes(part_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(part_bytes.as_ref(), &wav_bytes[0..44]);
+
+        // 4b. GET /api/recordings/{name}?download=1 -> 200 OK + Content-Disposition attachment
+        let dl_resp = api_stream_recording(
+            State(shared.clone()),
+            AxumPath(wet_name.to_string()),
+            Query(RecordingDownloadQuery {
+                download: Some("1".to_string()),
+            }),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(dl_resp.status(), StatusCode::OK);
+        assert_eq!(
+            dl_resp.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+            &format!("attachment; filename=\"{wet_name}\"")
+        );
+        let dl_bytes = axum::body::to_bytes(dl_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(dl_bytes.as_ref(), wav_bytes.as_slice());
+
+        // 4c. Out-of-bounds Range -> 416 Range Not Satisfiable
+        let mut bad_range = HeaderMap::new();
+        bad_range.insert(header::RANGE, HeaderValue::from_static("bytes=99999-100000"));
+        let r416 = api_stream_recording(
+            State(shared.clone()),
+            AxumPath(wet_name.to_string()),
+            Query(RecordingDownloadQuery::default()),
+            bad_range,
+        )
+        .await;
+        assert_eq!(r416.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+
+        // 4d. Missing / path-traversal filename -> 404 Not Found
+        let r404 = api_stream_recording(
+            State(shared.clone()),
+            AxumPath("../secret.wav".to_string()),
+            Query(RecordingDownloadQuery::default()),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(r404.status(), StatusCode::NOT_FOUND);
+
+        // 5. DELETE /api/recordings/{name} -> deletes wet + paired DI and returns updated list
+        let del_resp = api_delete_recording(
+            State(shared.clone()),
+            AxumPath(wet_name.to_string()),
+        )
+        .await;
+        assert_eq!(del_resp.status(), StatusCode::OK);
+        let del_body = axum::body::to_bytes(del_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let del_json: serde_json::Value = serde_json::from_slice(&del_body).unwrap();
+        assert_eq!(del_json["takes"].as_array().unwrap().len(), 0);
+        assert_eq!(del_json["status"]["take_count"].as_u64().unwrap(), 0);
+        assert!(!rec_dir.join(wet_name).exists());
+        assert!(!rec_dir.join(di_name).exists());
+
+        // Deleting again returns 404
+        let del_404 = api_delete_recording(
+            State(shared.clone()),
+            AxumPath(wet_name.to_string()),
+        )
+        .await;
+        assert_eq!(del_404.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

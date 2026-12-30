@@ -1,6 +1,6 @@
 // I/O & Rig: MIDI Map, Show Mode, Custom Cab IR A/B uploads, and Tone Lab 4-Tap Capture.
 
-import { showToast, store } from './state.js';
+import { ACCENTS, pad2, showToast, store } from './state.js';
 
 const MIDI_ACTION_LABELS = {
   wah: 'Wah',
@@ -20,6 +20,7 @@ const MIDI_ACTION_LABELS = {
   next_song: 'Next Song',
   tap_tempo: 'Tap Tempo',
   tuner: 'Tuner',
+  click_toggle: 'IEM Click',
 };
 
 const MIDI_LEARN_GROUPS = [
@@ -33,7 +34,7 @@ const MIDI_LEARN_GROUPS = [
   {
     title: 'Rig & Expression (CC)',
     actions: [
-      'prev_song', 'next_song', 'tap_tempo', 'tuner',
+      'prev_song', 'next_song', 'tap_tempo', 'tuner', 'click_toggle',
       'room_thump', 'wah', 'volume_swell',
     ],
   },
@@ -46,6 +47,7 @@ const FCB_SHORT_LABELS = {
   'Next Song': 'Song ▶',
   'Stage Tuner': 'Tuner',
   'Tap Tempo': 'Tap',
+  'IEM Click': 'Click',
   'Mark V EQ': 'Mark EQ',
   Compressor: 'Comp',
   Harmonizer: 'Harm',
@@ -766,4 +768,452 @@ export function renderToneLabReport(rep) {
 
   document.getElementById('tl-hints').textContent = (rep.hints || []).join(' • ');
   document.getElementById('tl-path').textContent = rep.files ? `Latest: ${rep.files.latest_dir}` : '';
+}
+
+// ── Always-On 24-bit Audio Recorder & Takes ──
+let recorderTransientError = null;
+let activePlayingFile = null;
+let lastTelemetryEnabled = false;
+let lastTelemetryTakeCount = null;
+let lastTelemetryRecording = false;
+let recorderRefreshTimer = null;
+let recorderFetchInFlight = false;
+let lastTopBadgeSig = '';
+let lastCardPillSig = '';
+
+function formatRecDuration(secs) {
+  const total = Math.max(0, Math.floor(Number(secs) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${pad2(m)}:${pad2(s)}`;
+  return `${m}:${pad2(s)}`;
+}
+
+function formatRecBytes(bytes) {
+  const b = Math.max(0, Number(bytes) || 0);
+  if (b >= 1e9) return `${(b / 1e9).toFixed(2)} GB`;
+  if (b >= 1e6) return `${(b / 1e6).toFixed(b >= 1e8 ? 0 : 1)} MB`;
+  if (b >= 1e3) return `${(b / 1e3).toFixed(1)} KB`;
+  return `${Math.round(b)} B`;
+}
+
+function formatTakeTimestamp(take) {
+  const unix = Number(take.modified_unix || 0);
+  if (unix > 0) {
+    const d = new Date(unix * 1000);
+    if (!Number.isNaN(d.getTime())) {
+      const y = d.getFullYear();
+      const mo = pad2(d.getMonth() + 1);
+      const day = pad2(d.getDate());
+      const hh = pad2(d.getHours());
+      const mm = pad2(d.getMinutes());
+      const ss = pad2(d.getSeconds());
+      return `${y}-${mo}-${day} ${hh}:${mm}:${ss}`;
+    }
+  }
+  const m = String(take.filename || '').match(/^rec_(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})/);
+  if (m) return `${m[1]} ${m[2]}:${m[3]}:${m[4]}`;
+  return String(take.filename || 'take');
+}
+
+function renderRecorderLiveStatus(enabled, recordingNow, activeSecs) {
+  const dur = formatRecDuration(activeSecs);
+
+  // Topbar compact REC / Armed badge
+  const topB = document.getElementById('badge-rec');
+  if (topB) {
+    const topSig = recordingNow ? `live:${dur}` : (enabled ? 'armed' : 'off');
+    if (topSig !== lastTopBadgeSig) {
+      lastTopBadgeSig = topSig;
+      if (recordingNow) {
+        topB.className = 'rec-top-badge live';
+        topB.innerHTML = '<span class="rec-dot"></span>REC';
+        topB.title = `Recording take (${dur}) — tap to open Recorder`;
+        topB.style.display = 'inline-flex';
+      } else if (enabled) {
+        topB.className = 'rec-top-badge armed';
+        topB.innerHTML = '<span class="rec-dot"></span>';
+        topB.title = 'Always-On Recorder Armed (VOX) — tap to open Recorder';
+        topB.style.display = 'inline-flex';
+      } else {
+        topB.style.display = 'none';
+      }
+    }
+  }
+
+  // Recorder card header pill & toggle button
+  const pill = document.getElementById('rec-status-pill');
+  const toggleBtn = document.getElementById('btn-rec-toggle');
+  const cardSig = recordingNow ? `live:${dur}` : (enabled ? 'armed' : 'off');
+  if (cardSig !== lastCardPillSig) {
+    lastCardPillSig = cardSig;
+    if (pill) {
+      if (recordingNow) {
+        pill.textContent = `● REC ${dur}`;
+        pill.className = 'rec-status-pill live';
+      } else if (enabled) {
+        pill.textContent = 'ARMED (VOX)';
+        pill.className = 'rec-status-pill armed';
+      } else {
+        pill.textContent = 'OFF';
+        pill.className = 'rec-status-pill';
+      }
+    }
+    if (toggleBtn) {
+      toggleBtn.className = 'pill ' + (enabled ? 'ok-on' : '');
+      toggleBtn.textContent = 'AUTO-RECORD';
+    }
+  }
+}
+
+function renderRecorderError(status) {
+  const errEl = document.getElementById('rec-error-box');
+  if (!errEl) return;
+  const msgs = [];
+  if (recorderTransientError) msgs.push(recorderTransientError);
+  else if (status && status.last_error) msgs.push(status.last_error);
+  if (status && status.dropped_frames > 0) {
+    msgs.push(`Dropped frames: ${status.dropped_frames} (storage write too slow)`);
+  }
+  if (msgs.length) {
+    errEl.textContent = msgs.join(' • ');
+    errEl.style.display = 'block';
+  } else {
+    errEl.style.display = 'none';
+    errEl.textContent = '';
+  }
+}
+
+function renderRecorderTakes() {
+  const listEl = document.getElementById('rec-takes-list');
+  if (!listEl) return;
+  const takes = store.recorderTakes || [];
+  listEl.innerHTML = '';
+
+  if (!takes.length) {
+    const empty = document.createElement('div');
+    empty.className = 'rec-empty';
+    empty.textContent = 'No recorded takes yet. Enable AUTO-RECORD and play — silence-gated 24-bit WAV takes appear here automatically.';
+    listEl.appendChild(empty);
+    return;
+  }
+
+  takes.forEach((take) => {
+    const row = document.createElement('div');
+    const isPlayingWet = activePlayingFile === take.filename;
+    const isPlayingDi = !!(take.di_filename && activePlayingFile === take.di_filename);
+    row.className = 'rec-take-row' + ((isPlayingWet || isPlayingDi) ? ' playing' : '');
+
+    const meta = document.createElement('div');
+    meta.className = 'rec-take-meta';
+
+    const left = document.createElement('div');
+    left.className = 'rec-take-left';
+
+    const ts = document.createElement('span');
+    ts.className = 'rec-take-ts';
+    const tsLabel = formatTakeTimestamp(take);
+    ts.textContent = tsLabel;
+
+    const ch = String(take.channel || 'rhythm').toLowerCase();
+    const chBadge = document.createElement('span');
+    chBadge.className = 'rec-ch-badge';
+    chBadge.textContent = ch.toUpperCase();
+    const chCol = ACCENTS[ch] || '#9aa4b8';
+    chBadge.style.borderColor = chCol;
+    chBadge.style.color = chCol;
+
+    left.append(ts, chBadge);
+
+    const stats = document.createElement('span');
+    stats.className = 'rec-take-stats';
+    stats.textContent = `${formatRecDuration(take.duration_secs)} · ${formatRecBytes(take.size_bytes)}`;
+
+    meta.append(left, stats);
+
+    const acts = document.createElement('div');
+    acts.className = 'rec-take-acts';
+
+    const playWetBtn = document.createElement('button');
+    playWetBtn.type = 'button';
+    playWetBtn.className = 'rec-act-btn' + (isPlayingWet ? ' active' : '');
+    playWetBtn.textContent = isPlayingWet ? '■ WET' : '▶ WET';
+    playWetBtn.title = `Play Wet 24-bit stereo (${take.filename})`;
+    playWetBtn.onclick = () => {
+      if (isPlayingWet) closeRecorderPlayer();
+      else playRecorderTake(take.filename, 'wet', `${tsLabel} · ${ch.toUpperCase()} (WET)`);
+    };
+    acts.appendChild(playWetBtn);
+
+    if (take.di_filename) {
+      const playDiBtn = document.createElement('button');
+      playDiBtn.type = 'button';
+      playDiBtn.className = 'rec-act-btn' + (isPlayingDi ? ' active-di' : '');
+      playDiBtn.textContent = isPlayingDi ? '■ DI' : '▶ DI';
+      playDiBtn.title = `Play Dry DI 24-bit mono (${take.di_filename})`;
+      playDiBtn.onclick = () => {
+        if (isPlayingDi) closeRecorderPlayer();
+        else playRecorderTake(take.di_filename, 'di', `${tsLabel} · ${ch.toUpperCase()} (DRY DI)`);
+      };
+      acts.appendChild(playDiBtn);
+    }
+
+    const dlWet = document.createElement('a');
+    dlWet.className = 'rec-act-btn';
+    dlWet.href = `/api/recordings/${encodeURIComponent(take.filename)}?download=1`;
+    dlWet.setAttribute('download', take.filename);
+    dlWet.textContent = '↓ WET';
+    dlWet.title = `Download Wet WAV (${formatRecBytes(take.size_bytes)})`;
+    acts.appendChild(dlWet);
+
+    if (take.di_filename) {
+      const dlDi = document.createElement('a');
+      dlDi.className = 'rec-act-btn';
+      dlDi.href = `/api/recordings/${encodeURIComponent(take.di_filename)}?download=1`;
+      dlDi.setAttribute('download', take.di_filename);
+      dlDi.textContent = '↓ DI';
+      dlDi.title = `Download Dry DI WAV (${formatRecBytes(take.di_size_bytes || 0)})`;
+      acts.appendChild(dlDi);
+    }
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'rec-act-btn del';
+    delBtn.textContent = '✕';
+    delBtn.title = 'Delete take (wet + DI)';
+    delBtn.onclick = () => deleteRecorderTake(take.filename, tsLabel);
+    acts.appendChild(delBtn);
+
+    row.append(meta, acts);
+    listEl.appendChild(row);
+  });
+}
+
+export function renderRecorderCard(forceInputs = false) {
+  const st = store.recorderStatus;
+  if (!st) return;
+
+  renderRecorderLiveStatus(!!st.enabled, !!st.recording_now, st.active_take_secs || 0);
+
+  const diBtn = document.getElementById('btn-rec-di');
+  if (diBtn) {
+    diBtn.className = 'pill ' + (st.record_dry_di ? 'fx-on' : '');
+    diBtn.textContent = st.record_dry_di ? '24-BIT DRY DI: ON' : '24-BIT DRY DI: OFF';
+  }
+
+  const dirIn = document.getElementById('rec-dir-input');
+  if (dirIn && (forceInputs || document.activeElement !== dirIn)) {
+    dirIn.value = st.dir || '';
+  }
+
+  const gbIn = document.getElementById('rec-maxgb-input');
+  if (gbIn && (forceInputs || document.activeElement !== gbIn)) {
+    const gb = Number(st.max_gb || 5.0);
+    gbIn.value = Number.isInteger(gb) ? String(gb) : gb.toFixed(1);
+  }
+
+  renderRecorderError(st);
+
+  const usedBytes = Number(st.used_bytes || 0);
+  const maxGb = Math.max(0.1, Number(st.max_gb || 5.0));
+  const maxBytes = maxGb * 1e9;
+  const pct = Math.max(0, Math.min(100, (usedBytes / maxBytes) * 100));
+  const takeCount = Number(st.take_count ?? (store.recorderTakes || []).length);
+
+  const usageTxt = document.getElementById('rec-usage-txt');
+  if (usageTxt) {
+    usageTxt.textContent = `${formatRecBytes(usedBytes)} / ${maxGb.toFixed(1)} GB · ${takeCount} ${takeCount === 1 ? 'take' : 'takes'}`;
+  }
+  const usageFill = document.getElementById('rec-usage-fill');
+  if (usageFill) {
+    usageFill.style.width = `${pct.toFixed(1)}%`;
+    usageFill.className = 'rec-usage-fill' + (pct >= 95 ? ' full' : (pct >= 80 ? ' warn' : ''));
+  }
+
+  renderRecorderTakes();
+}
+
+export function playRecorderTake(filename, kind, label) {
+  const player = document.getElementById('rec-player');
+  const audio = document.getElementById('rec-audio');
+  const titleEl = document.getElementById('rec-player-title');
+  if (!player || !audio) return;
+
+  activePlayingFile = filename;
+  if (titleEl) titleEl.textContent = `Playing: ${label || filename}`;
+  player.style.display = 'block';
+  const url = `/api/recordings/${encodeURIComponent(filename)}`;
+  if (audio.getAttribute('src') !== url) {
+    audio.src = url;
+  }
+  audio.play().catch(() => {});
+  renderRecorderTakes();
+}
+
+export function closeRecorderPlayer() {
+  const player = document.getElementById('rec-player');
+  const audio = document.getElementById('rec-audio');
+  if (audio) {
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+  }
+  if (player) player.style.display = 'none';
+  activePlayingFile = null;
+  renderRecorderTakes();
+}
+
+export async function refreshRecorder(forceInputs = false) {
+  if (recorderFetchInFlight) return;
+  recorderFetchInFlight = true;
+  try {
+    const res = await fetch('/api/recordings');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (data && data.status) {
+      store.recorderStatus = data.status;
+      store.recorderTakes = Array.isArray(data.takes) ? data.takes : [];
+      if (!data.status.last_error) recorderTransientError = null;
+      lastTelemetryTakeCount = data.status.take_count;
+      renderRecorderCard(forceInputs);
+    }
+  } catch (e) {
+    // Non-fatal on transient offline state
+  } finally {
+    recorderFetchInFlight = false;
+  }
+}
+
+async function postRecorderUpdate(payload, { forceInputs = false, toastMsg = null } = {}) {
+  try {
+    const res = await fetch('/api/recorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      recorderTransientError = data.error || `Recorder update failed (HTTP ${res.status})`;
+      renderRecorderError(store.recorderStatus);
+      showToast(recorderTransientError);
+      return false;
+    }
+    recorderTransientError = null;
+    store.recorderStatus = data;
+    renderRecorderCard(forceInputs);
+    if (toastMsg) showToast(toastMsg);
+    return true;
+  } catch (e) {
+    recorderTransientError = 'Recorder request failed (network error)';
+    renderRecorderError(store.recorderStatus);
+    showToast(recorderTransientError);
+    return false;
+  }
+}
+
+export async function toggleRecorderEnabled() {
+  const cur = store.recorderStatus ? !!store.recorderStatus.enabled : lastTelemetryEnabled;
+  const ok = await postRecorderUpdate({ enabled: !cur });
+  if (ok) refreshRecorder(false);
+}
+
+export async function toggleRecorderDryDi() {
+  const cur = store.recorderStatus ? !!store.recorderStatus.record_dry_di : true;
+  await postRecorderUpdate(
+    { record_dry_di: !cur },
+    { toastMsg: !cur ? '24-bit Dry DI recording ON' : '24-bit Dry DI recording OFF' }
+  );
+}
+
+export async function applyRecorderConfig() {
+  const dirIn = document.getElementById('rec-dir-input');
+  const gbIn = document.getElementById('rec-maxgb-input');
+  const dir = dirIn ? dirIn.value.trim() : '';
+  const maxGb = gbIn ? parseFloat(gbIn.value) : NaN;
+  if (!dir) {
+    recorderTransientError = 'Recording folder path cannot be empty';
+    renderRecorderError(store.recorderStatus);
+    showToast(recorderTransientError);
+    return;
+  }
+  if (!Number.isFinite(maxGb) || maxGb < 0.1) {
+    recorderTransientError = 'Max GB must be at least 0.1';
+    renderRecorderError(store.recorderStatus);
+    showToast(recorderTransientError);
+    return;
+  }
+  const ok = await postRecorderUpdate(
+    { dir, max_gb: maxGb },
+    { forceInputs: true, toastMsg: 'Recorder folder & quota saved' }
+  );
+  if (ok) refreshRecorder(true);
+}
+
+export async function deleteRecorderTake(filename, label) {
+  if (!confirm(`Delete recorded take "${label || filename}" (and paired Dry DI)?`)) return;
+  try {
+    const res = await fetch(`/api/recordings/${encodeURIComponent(filename)}`, {
+      method: 'DELETE',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = data.error || `Delete failed (HTTP ${res.status})`;
+      recorderTransientError = err;
+      renderRecorderError(store.recorderStatus);
+      showToast(err);
+      return;
+    }
+    const base = filename.endsWith('.wav') ? filename.slice(0, -4) : filename;
+    if (activePlayingFile === filename || activePlayingFile === `${base}_di.wav`) {
+      closeRecorderPlayer();
+    }
+    recorderTransientError = null;
+    if (data.status) store.recorderStatus = data.status;
+    if (Array.isArray(data.takes)) store.recorderTakes = data.takes;
+    if (store.recorderStatus) lastTelemetryTakeCount = store.recorderStatus.take_count;
+    renderRecorderCard(false);
+    showToast('Deleted recorded take');
+  } catch (e) {
+    showToast('Failed to delete take');
+  }
+}
+
+function scheduleRecorderRefresh() {
+  if (recorderRefreshTimer) clearTimeout(recorderRefreshTimer);
+  recorderRefreshTimer = setTimeout(() => {
+    recorderRefreshTimer = null;
+    refreshRecorder(false);
+  }, 220);
+}
+
+export function syncRecorderTelemetry(t) {
+  if (typeof t.recorder_enabled !== 'boolean') return;
+  const enabled = t.recorder_enabled;
+  const recordingNow = !!t.recorder_recording;
+  const activeSecs = t.recorder_active_secs || 0;
+  const takeCount = typeof t.recorder_take_count === 'number' ? t.recorder_take_count : null;
+
+  if (store.recorderStatus) {
+    store.recorderStatus.enabled = enabled;
+    store.recorderStatus.recording_now = recordingNow;
+    store.recorderStatus.active_take_secs = activeSecs;
+    if (takeCount !== null) store.recorderStatus.take_count = takeCount;
+  }
+
+  renderRecorderLiveStatus(enabled, recordingNow, activeSecs);
+
+  const takeCountChanged =
+    takeCount !== null &&
+    lastTelemetryTakeCount !== null &&
+    takeCount !== lastTelemetryTakeCount;
+  const justFinishedTake = lastTelemetryRecording && !recordingNow;
+
+  if (takeCount !== null) lastTelemetryTakeCount = takeCount;
+  lastTelemetryEnabled = enabled;
+  lastTelemetryRecording = recordingNow;
+
+  if (takeCountChanged || justFinishedTake) {
+    scheduleRecorderRefresh();
+  }
 }

@@ -8,6 +8,7 @@ pub mod fx_chain;
 pub mod gate;
 pub mod harmonizer;
 pub mod mark_eq;
+pub mod metronome;
 pub mod oversampler;
 pub mod phaser;
 pub mod reverb;

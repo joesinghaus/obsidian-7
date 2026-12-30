@@ -1,6 +1,7 @@
 // Amp, Mark V 5-band GEQ, Dual-Cab, Stereo FX, Presets, and live Telemetry rendering.
 
 import { renderHudState, renderHudTelemetry } from './hud.js';
+import { refreshRecorder, syncRecorderTelemetry } from './io.js';
 import { renderStage } from './setlist.js';
 import {
   ACCENTS,
@@ -16,6 +17,36 @@ import {
 } from './state.js';
 
 let lastCpuUiMs = 0;
+let lastClickBeatsCount = 0;
+let lastClickActiveBeat = 0;
+
+function meterBeatCount(meter) {
+  return ({ '3/4': 3, '4/4': 4, '5/4': 5, '6/8': 6, '7/8': 7 })[meter] || 4;
+}
+
+function renderClickLeds(beatsPerBar, activeBeat, enabled) {
+  const wrap = document.getElementById('click-leds');
+  if (!wrap) return;
+  const count = Math.max(1, Math.min(12, Number(beatsPerBar) || 4));
+  if (count !== lastClickBeatsCount) {
+    lastClickBeatsCount = count;
+    wrap.innerHTML = '';
+    for (let i = 1; i <= count; i++) {
+      const dot = document.createElement('span');
+      dot.className = 'click-led' + (i === 1 ? ' accent-slot' : '');
+      wrap.appendChild(dot);
+    }
+  }
+  wrap.classList.toggle('armed', !!enabled);
+  const beat = enabled ? (Number(activeBeat) || 0) : 0;
+  const dots = wrap.children;
+  for (let i = 0; i < dots.length; i++) {
+    const num = i + 1;
+    const isLit = beat === num;
+    dots[i].classList.toggle('lit-downbeat', isLit && num === 1);
+    dots[i].classList.toggle('lit-beat', isLit && num > 1);
+  }
+}
 
 export function setNum(k, v) {
   patch({ [k]: parseFloat(v) });
@@ -38,6 +69,7 @@ export function switchTab(name) {
   document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
   document.getElementById('page-' + name).classList.add('active');
   document.querySelector(`.tab-btn[data-tab="${name}"]`).classList.add('active');
+  if (name === 'io') refreshRecorder(false);
 }
 
 export function resetInputPeak() {
@@ -231,6 +263,22 @@ export function renderState() {
   setSlider('delay_duck', p.delay_duck, Math.round(p.delay_duck * 100) + '%');
 
   renderStage(curBpm, effMs);
+
+  // IEM-Only Click / Metronome controls (STAGE tab)
+  const clickOn = !!p.click_enabled;
+  const clickMeter = p.click_meter || '4/4';
+  const clickLvl = p.click_level_db ?? -10.0;
+  const btnClick = document.getElementById('btn-click-toggle');
+  if (btnClick) {
+    btnClick.textContent = clickOn ? 'IEM CLICK ON' : 'IEM CLICK';
+    btnClick.className = 'pill ' + (clickOn ? 'warn-on' : '');
+  }
+  document.querySelectorAll('[data-cm]').forEach((b) => {
+    b.className = 'pill ' + (b.dataset.cm === clickMeter ? 'warn-on' : '');
+  });
+  setSlider('click_level_db', clickLvl, clickLvl.toFixed(1) + ' dB');
+  renderClickLeds(meterBeatCount(clickMeter), clickOn ? lastClickActiveBeat : 0, clickOn);
+
   setFxBtn('btn-reverb', p.reverb_enabled, 'fx-on');
   setSlider('reverb_decay', p.reverb_decay, Math.round(p.reverb_decay * 100) + '%');
   setSlider('reverb_tone_hz', p.reverb_tone_hz, Math.round(p.reverb_tone_hz) + ' Hz');
@@ -450,6 +498,15 @@ export function renderTelemetry(t) {
       tNeedle.style.left = pct + '%';
     }
   }
+  // IEM Click / Metronome live beat LEDs
+  const clickBeats = t.click_beats_per_bar || meterBeatCount(store.params.click_meter || '4/4');
+  const clickBeat = t.click_beat || 0;
+  lastClickActiveBeat = clickBeat;
+  renderClickLeds(clickBeats, clickBeat, !!store.params.click_enabled);
+
+  // Always-On 24-bit Recorder live status & auto-refresh on new takes
+  syncRecorderTelemetry(t);
+
   renderHudTelemetry(t);
 }
 

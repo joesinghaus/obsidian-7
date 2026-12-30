@@ -37,6 +37,7 @@
         </div>
         <span class="hud-stat-chip warn" id="hud-ro-badge" style="display:none;">RO GIG</span>
         <span class="hud-stat-chip err" id="hud-alert-badge" style="display:none;">ALERT</span>
+        <span class="hud-stat-chip rec-hud-chip" id="hud-rec-badge" style="display:none;"></span>
       </div>
       <div class="hud-top-right">
         <span class="hud-stat-chip" id="hud-dsp-chip">DSP --%</span>
@@ -196,6 +197,7 @@
           </div>
           <span id="badge-ro" style="display:none;padding:2px 5px;border-radius:2px;background:#3a2b12;color:#fbbf24;border:1px solid #f59e0b;font-size:9px;font-weight:800;letter-spacing:0.06em;">RO GIG</span>
           <span id="badge-health" style="display:none;padding:2px 5px;border-radius:2px;background:#451218;color:#fca5a5;border:1px solid #ef4444;font-size:9px;font-weight:800;letter-spacing:0.06em;">ALERT</span>
+          <button type="button" class="rec-top-badge" id="badge-rec" style="display:none;" onclick="switchTab('io')" title="Always-On 24-bit Recorder"></button>
         </div>
         <div class="mini-stats">
           <div class="meter-wrap"><span>IN</span><div class="meter-bar"><div class="meter-fill" id="m-in"></div></div></div>
@@ -288,6 +290,31 @@
               <div class="bpm-ms" id="st-dly-ms">380 ms</div>
             </div>
             <button class="bpm-nudge" onclick="nudgeBpm(1)">+</button>
+          </div>
+        </div>
+        <div class="click-strip" id="click-strip">
+          <div class="click-top">
+            <div class="click-left">
+              <button class="pill" id="btn-click-toggle" onclick="toggleBool('click_enabled')">IEM CLICK</button>
+              <span class="click-iem-badge" title="Routed exclusively to Band IEM Outs 3–4; never sent to FOH or Recorder">IEM ONLY (3–4)</span>
+            </div>
+            <div class="click-leds" id="click-leds" aria-label="Metronome beat indicator"></div>
+          </div>
+          <div class="click-bottom">
+            <div class="pill-row click-meters" role="group" aria-label="Metronome time signature">
+              <button class="pill" data-cm="4/4" onclick="patch({click_meter:'4/4'})">4/4</button>
+              <button class="pill" data-cm="3/4" onclick="patch({click_meter:'3/4'})">3/4</button>
+              <button class="pill" data-cm="5/4" onclick="patch({click_meter:'5/4'})">5/4</button>
+              <button class="pill" data-cm="6/8" onclick="patch({click_meter:'6/8'})">6/8</button>
+              <button class="pill" data-cm="7/8" onclick="patch({click_meter:'7/8'})">7/8</button>
+            </div>
+            <div class="ctrl click-lvl-ctrl">
+              <div class="ctrl-top">
+                <span class="ctrl-lbl">CLICK LEVEL</span>
+                <span class="ctrl-val" id="v-click_level_db">-10.0 dB</span>
+              </div>
+              <input type="range" id="s-click_level_db" min="-36" max="0" step="0.5" value="-10" oninput="setNum('click_level_db', this.value)" />
+            </div>
           </div>
         </div>
       </div>
@@ -822,6 +849,57 @@
           <div>Audio: <strong id="hw-audio" style="color:var(--text);">--</strong></div>
           <div>MIDI: <strong id="hw-midi" style="color:var(--text);">--</strong></div>
           <div>Health: <strong id="hw-health" style="color:var(--ok);">Checking...</strong></div>
+        </div>
+      </div>
+
+      <div class="card" id="recorder-card">
+        <div class="card-hd">
+          <div class="card-title">
+            <span class="card-pip" id="rec-pip" style="background:#ef4444"></span>Always-On 24-bit Recorder
+          </div>
+          <div class="pill-row" style="align-items:center;">
+            <span class="rec-status-pill" id="rec-status-pill">OFF</span>
+            <button class="pill" id="btn-rec-toggle" onclick="toggleRecorderEnabled()">AUTO-RECORD</button>
+          </div>
+        </div>
+
+        <div class="rec-controls">
+          <div class="rec-ctrl-row">
+            <button class="pill fx-on" id="btn-rec-di" onclick="toggleRecorderDryDi()" title="Also record synced 24-bit mono Dry DI WAV alongside wet stereo">24-BIT DRY DI</button>
+            <div class="rec-maxgb-wrap">
+              <label class="rec-mini-lbl" for="rec-maxgb-input">MAX GB</label>
+              <input class="text-in rec-num-in" id="rec-maxgb-input" type="number" min="0.1" max="500" step="0.5" value="5" onkeydown="if(event.key==='Enter')applyRecorderConfig()" />
+            </div>
+            <button class="pill ok-on" id="btn-rec-apply" onclick="applyRecorderConfig()">APPLY</button>
+          </div>
+          <div class="rec-dir-row">
+            <label class="rec-mini-lbl" for="rec-dir-input">FOLDER</label>
+            <input class="text-in rec-dir-in" id="rec-dir-input" type="text" placeholder="/mnt/usb/obsidian-recordings" spellcheck="false" autocomplete="off" onkeydown="if(event.key==='Enter')applyRecorderConfig()" />
+          </div>
+        </div>
+
+        <div class="rec-error" id="rec-error-box" style="display:none;" role="alert"></div>
+
+        <div class="rec-storage">
+          <div class="rec-storage-top">
+            <span id="rec-usage-txt">0 B / 5.0 GB &middot; 0 takes</span>
+            <button class="midi-ghost-btn" id="btn-rec-refresh" onclick="refreshRecorder()">&#8635; Refresh</button>
+          </div>
+          <div class="rec-usage-bar">
+            <div class="rec-usage-fill" id="rec-usage-fill"></div>
+          </div>
+        </div>
+
+        <div class="rec-player" id="rec-player" style="display:none;">
+          <div class="rec-player-hd">
+            <span id="rec-player-title">Playing take</span>
+            <button class="mini-ic" type="button" onclick="closeRecorderPlayer()" title="Close player">&#10005;</button>
+          </div>
+          <audio id="rec-audio" controls preload="metadata"></audio>
+        </div>
+
+        <div class="rec-takes-list" id="rec-takes-list">
+          <div class="rec-empty">Loading recordings...</div>
         </div>
       </div>
 
