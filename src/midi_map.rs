@@ -9,7 +9,65 @@
 use crate::dsp::amp::AmpChannel;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Build a unique sibling temp path in the same directory as `path` (safe across concurrent writers).
+pub(crate) fn sibling_tmp_path(path: &Path) -> PathBuf {
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let base = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp_name = format!(".{base}.{pid}.{seq}.tmp");
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    }
+}
+
+/// Power-loss-safe atomic file write: unique sibling temp file + `sync_all()` + atomic `rename()`.
+pub(crate) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating dir '{}': {e}", parent.display()))?;
+    }
+    let tmp = sibling_tmp_path(path);
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Failed writing temp file '{}': {e}", tmp.display()));
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Failed atomic rename to '{}': {e}", path.display()));
+    }
+    Ok(())
+}
+
+/// Preserve an unparseable JSON file as `<file>.corrupt.bak` before falling back to defaults.
+pub(crate) fn backup_corrupt_json(path: &Path, label: &str, err: &dyn std::fmt::Display) {
+    let mut bak_os = path.as_os_str().to_os_string();
+    bak_os.push(".corrupt.bak");
+    let bak = PathBuf::from(bak_os);
+    eprintln!(
+        "Warning: corrupt {label} JSON at '{}': {err} — backing up to '{}' and falling back to defaults",
+        path.display(),
+        bak.display()
+    );
+    let _ = std::fs::copy(path, &bak);
+}
 
 /// Actions assignable to MIDI Control Change (`0..=127`) messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -164,6 +222,7 @@ impl Default for MidiMap {
         cc.insert(28, MidiCcAction::Harmonizer);
         cc.insert(29, MidiCcAction::Phaser);
         cc.insert(30, MidiCcAction::Tremolo);
+        cc.insert(33, MidiCcAction::Compressor);
         // Stage / Rack controls
         cc.insert(31, MidiCcAction::PrevSong);
         cc.insert(32, MidiCcAction::NextSong);
@@ -280,32 +339,27 @@ impl MidiMap {
     }
 
     /// Load and sanitize `midi_map.json` from `path`, falling back cleanly to [`MidiMap::default()`]
-    /// if the file does not exist or cannot be parsed.
+    /// if the file does not exist or cannot be parsed (preserving a `.corrupt.bak` copy on parse error).
     pub fn load_or_default(path: &Path) -> Self {
-        if let Ok(txt) = std::fs::read_to_string(path)
-            && let Ok(mut parsed) = serde_json::from_str::<Self>(&txt)
-        {
-            parsed.sanitize();
-            return parsed;
+        if let Ok(txt) = std::fs::read_to_string(path) {
+            match serde_json::from_str::<Self>(&txt) {
+                Ok(mut parsed) => {
+                    parsed.sanitize();
+                    return parsed;
+                }
+                Err(err) => {
+                    backup_corrupt_json(path, "MIDI map", &err);
+                }
+            }
         }
         Self::default()
     }
 
-    /// Atomically persist `midi_map.json` to disk (power-loss safe write + rename).
+    /// Atomically persist `midi_map.json` to disk (power-loss safe unique temp + fsync + rename).
     pub fn save_atomic(&self, path: &Path) -> Result<(), String> {
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("Failed serializing MIDI map: {e}"))?;
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed creating MIDI map directory: {e}"))?;
-        }
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, json.as_bytes())
-            .map_err(|e| format!("Failed writing temp MIDI map file: {e}"))?;
-        std::fs::rename(&tmp, path)
-            .map_err(|e| format!("Failed atomic rename for MIDI map: {e}"))
+        atomic_write_bytes(path, json.as_bytes())
     }
 }
 
@@ -376,14 +430,22 @@ impl CompiledMidiMap {
     /// Apply optional polarity inversion to a normalized `0.0..=1.0` Wah expression value.
     #[inline(always)]
     pub fn map_wah_norm(&self, value_norm: f32) -> f32 {
-        let v = value_norm.clamp(0.0, 1.0);
+        let v = if value_norm.is_finite() {
+            value_norm.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         if self.invert_wah { 1.0 - v } else { v }
     }
 
     /// Apply optional polarity inversion to a normalized `0.0..=1.0` Volume Swell expression value.
     #[inline(always)]
     pub fn map_swell_norm(&self, value_norm: f32) -> f32 {
-        let v = value_norm.clamp(0.0, 1.0);
+        let v = if value_norm.is_finite() {
+            value_norm.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         if self.invert_swell { 1.0 - v } else { v }
     }
 }
@@ -506,6 +568,7 @@ mod tests {
         assert_eq!(compiled.cc_action(30), Some(MidiCcAction::Tremolo));
         assert_eq!(compiled.cc_action(31), Some(MidiCcAction::PrevSong));
         assert_eq!(compiled.cc_action(32), Some(MidiCcAction::NextSong));
+        assert_eq!(compiled.cc_action(33), Some(MidiCcAction::Compressor));
         assert_eq!(compiled.cc_action(64), Some(MidiCcAction::TapTempo));
         assert_eq!(compiled.cc_action(65), Some(MidiCcAction::Tuner));
         assert_eq!(compiled.cc_action(99), None);
@@ -664,9 +727,14 @@ mod tests {
         let loaded = MidiMap::load_or_default(&path);
         assert_eq!(loaded, custom);
 
-        // Corrupt JSON falls back cleanly to default
+        // Corrupt JSON falls back cleanly to default and preserves a .corrupt.bak copy
         std::fs::write(&path, b"{ not valid json").unwrap();
         assert_eq!(MidiMap::load_or_default(&path), MidiMap::default());
+        let mut bak_os = path.as_os_str().to_os_string();
+        bak_os.push(".corrupt.bak");
+        let bak_path = PathBuf::from(bak_os);
+        assert!(bak_path.is_file(), "expected .corrupt.bak backup on corrupt MIDI map");
+        assert_eq!(std::fs::read(&bak_path).unwrap(), b"{ not valid json");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
