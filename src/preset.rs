@@ -469,6 +469,8 @@ pub struct ObsidianPreset {
     pub harm_scale: String,
     pub harm_interval: String,
     pub harm_mix: f32,
+    pub harm_spread: f32,
+    pub harm_twin_rig: bool,
     pub phaser_enabled: bool,
     pub phaser_rate_hz: f32,
     pub phaser_depth: f32,
@@ -554,6 +556,8 @@ impl Default for ObsidianPreset {
             harm_scale: "nat_min".to_string(),
             harm_interval: "third_up".to_string(),
             harm_mix: 0.45,
+            harm_spread: 0.50,
+            harm_twin_rig: false,
             phaser_enabled: false,
             phaser_rate_hz: 0.45,
             phaser_depth: 0.65,
@@ -626,6 +630,7 @@ impl ObsidianPreset {
         self.harm_scale = canonical_harm_scale(&self.harm_scale).to_string();
         self.harm_interval = canonical_harm_interval(&self.harm_interval).to_string();
         self.harm_mix = clamp_finite(self.harm_mix, 0.0, 1.0, def.harm_mix);
+        self.harm_spread = clamp_finite(self.harm_spread, 0.0, 1.0, def.harm_spread);
         self.phaser_rate_hz = clamp_finite(self.phaser_rate_hz, 0.10, 5.0, def.phaser_rate_hz);
         self.phaser_depth = clamp_finite(self.phaser_depth, 0.0, 1.0, def.phaser_depth);
         self.phaser_feedback = clamp_finite(self.phaser_feedback, 0.0, 0.85, def.phaser_feedback);
@@ -803,6 +808,8 @@ impl ObsidianPreset {
             harm_scale,
             harm_interval,
             harm_mix: params.harm_mix.value(),
+            harm_spread: params.harm_spread.value(),
+            harm_twin_rig: params.harm_twin_rig.value(),
             phaser_enabled: params.phaser_enabled.value(),
             phaser_rate_hz: params.phaser_rate_hz.value(),
             phaser_depth: params.phaser_depth.value(),
@@ -1215,6 +1222,8 @@ impl ObsidianPreset {
         set_p(setter, &params.harm_scale, p.harm_scale_param());
         set_p(setter, &params.harm_interval, p.harm_interval_param());
         set_p(setter, &params.harm_mix, p.harm_mix);
+        set_p(setter, &params.harm_spread, p.harm_spread);
+        set_p(setter, &params.harm_twin_rig, p.harm_twin_rig);
         set_p(setter, &params.phaser_enabled, p.phaser_enabled);
         set_p(setter, &params.phaser_rate_hz, p.phaser_rate_hz);
         set_p(setter, &params.phaser_depth, p.phaser_depth);

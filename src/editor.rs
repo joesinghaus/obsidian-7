@@ -2221,6 +2221,11 @@ impl ObsidianEguiApp {
                             self.set_param(setter, &self.params.harm_enabled, !h_on);
                         }
 
+                        let cur_twin = self.params.harm_twin_rig.value();
+                        if sized_pill(ui, "TWIN RIG", 62.0, cur_twin, harm_col) {
+                            self.set_param(setter, &self.params.harm_twin_rig, !cur_twin);
+                        }
+
                         let key_lbl = KEY_NAMES[(cur_key.rem_euclid(12)) as usize];
                         let scale_lbl = match cur_scale {
                             HarmScaleParam::NaturalMinor => "Nat Min",
@@ -2305,12 +2310,12 @@ impl ObsidianEguiApp {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
                                 for (sc, lbl, w) in [
-                                    (HarmScaleParam::NaturalMinor, "Nat Min", 54.0),
-                                    (HarmScaleParam::HarmonicMinor, "Harm Min", 62.0),
-                                    (HarmScaleParam::Phrygian, "Phrygian", 58.0),
-                                    (HarmScaleParam::PhrygianDom, "Phryg Dom", 66.0),
-                                    (HarmScaleParam::Dorian, "Dorian", 46.0),
-                                    (HarmScaleParam::Major, "Major", 40.0),
+                                    (HarmScaleParam::NaturalMinor, "Nat Min", 52.0),
+                                    (HarmScaleParam::HarmonicMinor, "Harm Min", 60.0),
+                                    (HarmScaleParam::Phrygian, "Phrygian", 56.0),
+                                    (HarmScaleParam::PhrygianDom, "Phryg Dom", 64.0),
+                                    (HarmScaleParam::Dorian, "Dorian", 44.0),
+                                    (HarmScaleParam::Major, "Major", 38.0),
                                 ] {
                                     if sized_pill(ui, lbl, w, cur_scale == sc, harm_col) {
                                         self.set_param(setter, &self.params.harm_scale, sc);
@@ -2338,17 +2343,28 @@ impl ObsidianEguiApp {
                                     (HarmIntervalParam::SixthUp, "+6th"),
                                     (HarmIntervalParam::OctUp, "+Oct"),
                                 ] {
-                                    if sized_pill(ui, lbl, 46.0, cur_int == iv, harm_col) {
+                                    if sized_pill(ui, lbl, 44.0, cur_int == iv, harm_col) {
                                         self.set_param(setter, &self.params.harm_interval, iv);
                                     }
                                 }
                             });
                         });
 
-                        ui.add_space(20.0);
+                        ui.add_space(8.0);
                         ui.vertical(|ui| {
-                            ui.add_space(6.0);
-                            draw_knob(ui, &self.params.harm_mix, setter, "MIX", 56.0, harm_col);
+                            ui.add_space(12.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                draw_knob(ui, &self.params.harm_mix, setter, "MIX", 44.0, harm_col);
+                                draw_knob(
+                                    ui,
+                                    &self.params.harm_spread,
+                                    setter,
+                                    "SPREAD",
+                                    44.0,
+                                    harm_col,
+                                );
+                            });
                         });
                     });
                 },

@@ -32,7 +32,7 @@ use crate::dsp::compressor::PreAmpCompressor;
 use crate::dsp::delay::DelaySubdivision;
 use crate::dsp::fx_chain::{StereoFxChain, StereoFxParams};
 use crate::dsp::gate::NoiseGate;
-use crate::dsp::harmonizer::{HarmInterval, HarmScale};
+use crate::dsp::harmonizer::{HarmInterval, HarmScale, TwinHarmonyRig};
 use crate::dsp::mark_eq::MarkGraphicEq;
 use crate::dsp::sneap_eq::PostCabPolish;
 use crate::dsp::tuner::ChromaticTuner;
@@ -268,6 +268,7 @@ pub struct Obsidian7 {
     cabs: [CabConvolver; 2],
     cabs_b: [CabConvolver; 2],
     post_eqs: [PostCabPolish; 2],
+    twin_harm: TwinHarmonyRig,
 
     // Unified Stereo Post-FX Rack (identical to `obsidian-rack`)
     fx: StereoFxChain,
@@ -344,6 +345,7 @@ impl Default for Obsidian7 {
             cabs: [CabConvolver::new(), CabConvolver::new()],
             cabs_b: [CabConvolver::new(), CabConvolver::new()],
             post_eqs: [PostCabPolish::new(sr), PostCabPolish::new(sr)],
+            twin_harm: TwinHarmonyRig::new(sr, 256, &[]),
             fx: StereoFxChain::new(sr),
             tuner: ChromaticTuner::new(sr),
             tuner_mute_smooth: 1.0,
@@ -476,6 +478,7 @@ impl Obsidian7 {
             self.cabs_b[ch].reset();
             self.post_eqs[ch].reset();
         }
+        self.twin_harm.reset();
         self.fx.reset();
         self.tuner.reset();
         self.switch_fade_pos = self.switch_fade_len;
@@ -566,6 +569,7 @@ impl Obsidian7 {
             self.block_buf[ch].resize(max_len, 0.0);
             self.block_buf_b[ch].resize(max_len, 0.0);
         }
+        self.twin_harm.prepare(self.sample_rate, max_len, &initial_ir);
         self.fx.set_sample_rate(self.sample_rate);
         self.tuner.set_sample_rate(self.sample_rate);
     }
@@ -591,6 +595,7 @@ impl Obsidian7 {
             if let Some(ir_a) = slot_a {
                 self.cabs[0].set_ir_realtime(&ir_a);
                 self.cabs[1].set_ir_realtime(&ir_a);
+                self.twin_harm.set_ir_realtime(&ir_a);
                 trigger_fade = true;
                 let _ = self.ir_recycle_tx.push(IrSwapPacket {
                     slot: 0,
@@ -673,6 +678,9 @@ impl Obsidian7 {
         let harm_key = self.params.harm_key.value();
         let harm_scale: HarmScale = self.params.harm_scale.value().into();
         let harm_interval: HarmInterval = self.params.harm_interval.value().into();
+        let harm_twin_rig = self.params.harm_twin_rig.value();
+        let twin_harm_target = harm_on && harm_twin_rig;
+        let twin_harm_running = self.twin_harm.prepare_block(twin_harm_target);
 
         let boost_mode = self.params.boost_mode.value().into();
         let dual_amp = self.params.dual_amp_enabled.value();
@@ -771,7 +779,7 @@ impl Obsidian7 {
                     let (gated, g_gain) = self.gates[ch].process(dry, gate_thresh, gate_rel);
                     if ch == 0 {
                         last_gate_gain = g_gain;
-                        if harm_on {
+                        if harm_on && !twin_harm_target {
                             // Feed clean DI into Harmonizer's pitch detector before amp distortion!
                             self.fx.analyze_di(gated);
                         }
@@ -787,6 +795,19 @@ impl Obsidian7 {
                         self.comps[ch].process(wahed, comp_on, comp_amount, comp_mix);
                     if ch == 0 {
                         max_comp_gr = max_comp_gr.max(c_gr);
+                        if twin_harm_running {
+                            self.twin_harm.process_pre_cab_sample(
+                                i,
+                                gated,
+                                comped,
+                                &ctrl,
+                                mark_eq_on,
+                                geq_gains,
+                                harm_key,
+                                harm_scale,
+                                harm_interval,
+                            );
+                        }
                     }
 
                     let amped = self.amps[ch].process(comped, &ctrl);
@@ -805,6 +826,9 @@ impl Obsidian7 {
                         self.cabs[ch].process_block_in_place(&mut self.block_buf[ch][..chunk]);
                     }
                 }
+            }
+            if twin_harm_running {
+                self.twin_harm.process_cab_block(chunk, cab_enabled);
             }
 
             // Step C: Dual-Cab Blend/Spread -> Chug/Room-Thump -> Live Doubler -> Stereo FX
@@ -826,6 +850,7 @@ impl Obsidian7 {
                 let rev_mix = self.params.reverb_mix.smoothed.next();
                 let rev_shimmer = self.params.reverb_shimmer.smoothed.next();
                 let harm_mix = self.params.harm_mix.smoothed.next();
+                let harm_spread = self.params.harm_spread.smoothed.next();
                 let phaser_rate = self.params.phaser_rate_hz.smoothed.next();
                 let phaser_depth = self.params.phaser_depth.smoothed.next();
                 let phaser_fb = self.params.phaser_feedback.smoothed.next();
@@ -899,11 +924,12 @@ impl Obsidian7 {
                 }
 
                 let fx_params = StereoFxParams {
-                    harm_enabled: harm_on,
+                    harm_enabled: harm_on && !harm_twin_rig,
                     harm_key,
                     harm_scale,
                     harm_interval,
                     harm_mix,
+                    harm_spread,
                     phaser_enabled: phaser_on,
                     phaser_rate_hz: phaser_rate,
                     phaser_depth,
@@ -930,10 +956,27 @@ impl Obsidian7 {
                     reverb_mix: rev_mix,
                     reverb_shimmer: rev_shimmer,
                 };
-                let (raw_in_l, raw_in_r) = if num_channels >= 2 {
+                let (base_l, base_r) = if num_channels >= 2 {
                     (ch_out[0], ch_out[1])
                 } else {
                     (ch_out[0], ch_out[0])
+                };
+                let (raw_in_l, raw_in_r) = if twin_harm_running {
+                    let ((dry_g, wet_g), (hl, hr), _) = self.twin_harm.process_post_cab_sample(
+                        i,
+                        chug_amt,
+                        cab_enabled,
+                        room_thump,
+                        room_thump,
+                        false,
+                        swell_gain,
+                        twin_harm_target,
+                        harm_mix,
+                        if num_channels >= 2 { harm_spread } else { 0.0 },
+                    );
+                    (base_l * dry_g + hl * wet_g, base_r * dry_g + hr * wet_g)
+                } else {
+                    (base_l, base_r)
                 };
                 let switch_env = if self.switch_fade_pos < self.switch_fade_len {
                     self.switch_fade_pos += 1;
@@ -948,8 +991,13 @@ impl Obsidian7 {
                     self.switch_hold_pre_fx[1] * (1.0 - switch_env) + raw_in_r * switch_env;
                 self.prev_pre_fx = [in_l, in_r];
                 let fx_out = self.fx.process(in_l, in_r, &fx_params);
-                last_harm_midi = fx_out.harm_detected_midi;
-                last_harm_st = fx_out.harm_shift_st;
+                if twin_harm_target {
+                    last_harm_midi = self.twin_harm.last_midi;
+                    last_harm_st = self.twin_harm.last_st;
+                } else {
+                    last_harm_midi = fx_out.harm_detected_midi;
+                    last_harm_st = fx_out.harm_shift_st;
+                }
                 max_delay_duck = max_delay_duck.max(fx_out.delay_duck_db);
                 ch_out[0] = fx_out.left;
                 if num_channels >= 2 {
@@ -2046,7 +2094,7 @@ mod tests {
         for n in 0..8000 {
             let s = 0.35 * (2.0 * PI * 440.0 * n as f32 / sr).sin();
             h.analyze_di(s);
-            let ((yl, yr), m, st) = h.process(s, s, true, 9, HarmScale::NaturalMinor, HarmInterval::ThirdUp, 0.5);
+            let ((yl, yr), m, st) = h.process(s, s, true, 9, HarmScale::NaturalMinor, HarmInterval::ThirdUp, 0.5, 0.5);
             assert!(yl.is_finite() && yr.is_finite());
             last_midi = m;
             last_st = st;

@@ -21,6 +21,7 @@ pub struct StereoFxParams {
     pub harm_scale: HarmScale,
     pub harm_interval: HarmInterval,
     pub harm_mix: f32,
+    pub harm_spread: f32,
 
     pub phaser_enabled: bool,
     pub phaser_rate_hz: f32,
@@ -123,6 +124,7 @@ impl StereoFxChain {
             p.harm_scale,
             p.harm_interval,
             p.harm_mix,
+            p.harm_spread,
         );
         let (pl, pr) = self.phaser.process(
             hl,

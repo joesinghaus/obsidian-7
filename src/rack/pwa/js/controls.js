@@ -228,7 +228,11 @@ export function renderState() {
   document.querySelectorAll('[data-hi]').forEach((b) => {
     b.className = 'pill ' + (b.dataset.hi === (p.harm_interval || 'third_up') ? 'warn-on' : '');
   });
+  document.querySelectorAll('[data-htwin]').forEach((b) => {
+    b.className = 'pill ' + ((b.dataset.htwin === '1') === !!p.harm_twin_rig ? 'warn-on' : '');
+  });
   setSlider('harm_mix', p.harm_mix ?? 0.45, Math.round((p.harm_mix ?? 0.45) * 100) + '%');
+  setSlider('harm_spread', p.harm_spread ?? 0.50, Math.round((p.harm_spread ?? 0.50) * 100) + '%');
 
   setFxBtn('btn-phaser', p.phaser_enabled, 'warn-on');
   setSlider('phaser_rate_hz', p.phaser_rate_hz ?? 0.45, (p.phaser_rate_hz ?? 0.45).toFixed(2) + ' Hz');

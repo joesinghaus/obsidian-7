@@ -66,6 +66,7 @@ fn main() {
             harm_scale: HarmScale::NaturalMinor,
             harm_interval: HarmInterval::ThirdUp,
             harm_mix: 0.45,
+            harm_spread: 0.50,
             phaser_enabled: all_fx,
             phaser_rate_hz: 0.45,
             phaser_depth: 0.65,

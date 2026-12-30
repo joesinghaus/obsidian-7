@@ -640,6 +640,12 @@ pub struct ObsidianParams {
     #[id = "harm_mix"]
     pub harm_mix: FloatParam,
 
+    #[id = "harm_spread"]
+    pub harm_spread: FloatParam,
+
+    #[id = "harm_twin"]
+    pub harm_twin_rig: BoolParam,
+
     // --- 4-Stage Analog Stereo Phaser (MXR Phase 90 lineage) ---
     #[id = "phaser_on"]
     pub phaser_enabled: BoolParam,
@@ -1081,12 +1087,23 @@ impl Default for ObsidianParams {
 
             harm_mix: FloatParam::new(
                 "Harmony Mix",
-                0.45,
+                def.harm_mix,
                 FloatRange::Linear { min: 0.0, max: 1.0 },
             )
             .with_smoother(SmoothingStyle::Linear(15.0))
             .with_value_to_string(formatters::v2s_f32_percentage(0))
             .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            harm_spread: FloatParam::new(
+                "Harmony Spread",
+                def.harm_spread,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(20.0))
+            .with_value_to_string(formatters::v2s_f32_percentage(0))
+            .with_string_to_value(formatters::s2v_f32_percentage()),
+
+            harm_twin_rig: BoolParam::new("Harmony Twin Rig", def.harm_twin_rig),
 
             phaser_enabled: BoolParam::new("Analog Phaser", false),
 

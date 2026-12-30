@@ -13,6 +13,7 @@ use crate::dsp::cab::{
 use crate::dsp::compressor::PreAmpCompressor;
 use crate::dsp::fx_chain::{StereoFxChain, StereoFxParams};
 use crate::dsp::gate::NoiseGate;
+use crate::dsp::harmonizer::TwinHarmonyRig;
 use crate::dsp::mark_eq::MarkGraphicEq;
 use crate::dsp::metronome::Metronome;
 use crate::dsp::sneap_eq::PostCabPolish;
@@ -43,6 +44,7 @@ pub struct RackDspProcessor {
     mark_eq: MarkGraphicEq,
     cab: CabConvolver,
     cab_b: CabConvolver,
+    twin_harm: TwinHarmonyRig,
     // Independent FOH (Mix Cut) and IEM (Room Thump) post-cab stereo chains
     foh_polish: PostCabPolish,
     foh_polish_r: PostCabPolish,
@@ -119,6 +121,7 @@ impl RackDspProcessor {
         let mut cab_b = CabConvolver::new();
         let default_ir_b = synthesize_builtin_ir(BuiltinCab::GreenbackVintage, sr as f64);
         cab_b.prepare(1024, &default_ir_b);
+        let twin_harm = TwinHarmonyRig::new(sr, MAX_DSP_SUBBLOCK, initial_ir);
 
         let demo_buf = build_demo_riff(sr);
 
@@ -131,6 +134,7 @@ impl RackDspProcessor {
             mark_eq: MarkGraphicEq::new(sr as f64),
             cab,
             cab_b,
+            twin_harm,
             foh_polish: PostCabPolish::new(sr),
             foh_polish_r: PostCabPolish::new(sr),
             iem_polish: PostCabPolish::new(sr),
@@ -195,6 +199,7 @@ impl RackDspProcessor {
 
     pub fn set_ir_realtime(&mut self, ir: &[f32]) {
         self.cab.set_ir_realtime(ir);
+        self.twin_harm.set_ir_realtime(ir);
         // Trigger smooth 6 ms click-free hold-and-crossfade across cab IR hot-swap
         self.trigger_switch_fade();
     }
@@ -221,6 +226,7 @@ impl RackDspProcessor {
         self.mark_eq.reset();
         self.cab.reset();
         self.cab_b.reset();
+        self.twin_harm.reset();
         self.foh_polish.reset();
         self.foh_polish_r.reset();
         self.iem_polish.reset();
@@ -357,12 +363,15 @@ impl RackDspProcessor {
         let mut any_wah = false;
         let mut last_harm_midi = -1_i32;
         let mut last_harm_st = 0.0_f32;
+        let twin_harm_target = p.harm_enabled && p.harm_twin_rig;
+        let twin_harm_running = self.twin_harm.prepare_block(twin_harm_target);
         let fx_params = StereoFxParams {
-            harm_enabled: p.harm_enabled,
+            harm_enabled: p.harm_enabled && !p.harm_twin_rig,
             harm_key: p.harm_key,
             harm_scale: p.harm_scale,
             harm_interval: p.harm_interval,
             harm_mix: p.harm_mix,
+            harm_spread: p.harm_spread,
             phaser_enabled: p.phaser_enabled,
             phaser_rate_hz: p.phaser_rate_hz,
             phaser_depth: p.phaser_depth,
@@ -435,7 +444,7 @@ impl RackDspProcessor {
 
             let (gated, gg) = self.gate.process(dry, p.gate_thresh_db, p.gate_release_ms);
             last_gate = gg;
-            if p.harm_enabled {
+            if p.harm_enabled && !twin_harm_target {
                 self.foh_fx.analyze_di(gated);
                 if out_channels >= 4 {
                     self.iem_fx.analyze_di(gated);
@@ -456,6 +465,20 @@ impl RackDspProcessor {
                 .process(wahed, p.comp_enabled, p.comp_amount, p.comp_mix);
             max_comp_gr = max_comp_gr.max(c_gr);
 
+            if twin_harm_running {
+                self.twin_harm.process_pre_cab_sample(
+                    i,
+                    gated,
+                    comped,
+                    &ctrl,
+                    p.mark_eq_enabled,
+                    geq,
+                    p.harm_key,
+                    p.harm_scale,
+                    p.harm_interval,
+                );
+            }
+
             let amped = self.amp.process(comped, &ctrl);
             let pre_cab = self.mark_eq.process(amped, p.mark_eq_enabled, geq);
             self.block_buf[i] = pre_cab;
@@ -475,6 +498,9 @@ impl RackDspProcessor {
             } else {
                 self.cab.process_block_in_place(&mut self.block_buf[..frames]);
             }
+        }
+        if twin_harm_running {
+            self.twin_harm.process_cab_block(frames, p.cab_enabled);
         }
 
         // Stage C: Independent FOH (1-2) and IEM (3-4) post-cab + stereo FX buses
@@ -560,15 +586,37 @@ impl RackDspProcessor {
             let post_mono = 0.5 * (pol_f_l + pol_f_r);
             self.post_cab_buf[i] = post_mono;
             post_cab_pk = post_cab_pk.max(pol_f_l.abs().max(pol_f_r.abs()));
-            let raw_pf_l = pol_f_l * swell;
-            let raw_pf_r = pol_f_r * swell;
+            let (twin_gains, (twin_foh_l, twin_foh_r), (twin_iem_l, twin_iem_r)) =
+                if twin_harm_running {
+                    self.twin_harm.process_post_cab_sample(
+                        i,
+                        p.chug_tamer,
+                        p.cab_enabled,
+                        primary_room,
+                        p.iem_room_thump,
+                        run_split_iem,
+                        swell,
+                        twin_harm_target,
+                        p.harm_mix,
+                        p.harm_spread,
+                    )
+                } else {
+                    ((1.0, 0.0), (0.0, 0.0), (0.0, 0.0))
+                };
+            let raw_pf_l = pol_f_l * swell * twin_gains.0 + twin_foh_l * twin_gains.1;
+            let raw_pf_r = pol_f_r * swell * twin_gains.0 + twin_foh_r * twin_gains.1;
             let pf_l = self.switch_hold_pf[0] * (1.0 - switch_env) + raw_pf_l * switch_env;
             let pf_r = self.switch_hold_pf[1] * (1.0 - switch_env) + raw_pf_r * switch_env;
             self.prev_pf = [pf_l, pf_r];
 
             let foh_out = self.foh_fx.process(pf_l, pf_r, &fx_params);
-            last_harm_midi = foh_out.harm_detected_midi;
-            last_harm_st = foh_out.harm_shift_st;
+            if twin_harm_target {
+                last_harm_midi = self.twin_harm.last_midi;
+                last_harm_st = self.twin_harm.last_st;
+            } else {
+                last_harm_midi = foh_out.harm_detected_midi;
+                last_harm_st = foh_out.harm_shift_st;
+            }
             max_duck = max_duck.max(foh_out.delay_duck_db);
 
             // Clean, click-free post-FX/limited stereo output (FOH 1-2 on 4-ch, clean wet bus on 2-ch)
@@ -630,8 +678,8 @@ impl RackDspProcessor {
                 } else {
                     pol_i_l
                 };
-                let raw_pi_l = pol_i_l * swell;
-                let raw_pi_r = pol_i_r * swell;
+                let raw_pi_l = pol_i_l * swell * twin_gains.0 + twin_iem_l * twin_gains.1;
+                let raw_pi_r = pol_i_r * swell * twin_gains.0 + twin_iem_r * twin_gains.1;
                 let pi_l = self.switch_hold_pi[0] * (1.0 - switch_env) + raw_pi_l * switch_env;
                 let pi_r = self.switch_hold_pi[1] * (1.0 - switch_env) + raw_pi_r * switch_env;
                 self.prev_pi = [pi_l, pi_r];
