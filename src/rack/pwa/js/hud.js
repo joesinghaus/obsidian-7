@@ -379,8 +379,8 @@ export function renderHudTelemetry(t) {
         recB.style.display = 'inline-flex';
       }
     } else if (t.recorder_enabled) {
-      if (recB.textContent !== '● VOX' || !recB.classList.contains('armed')) {
-        recB.textContent = '● VOX';
+      if (recB.textContent !== '● ARMED' || !recB.classList.contains('armed')) {
+        recB.textContent = '● ARMED';
         recB.className = 'hud-stat-chip rec-hud-chip armed';
         recB.style.display = 'inline-flex';
       }

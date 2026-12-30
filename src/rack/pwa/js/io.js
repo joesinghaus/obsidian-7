@@ -834,7 +834,7 @@ function renderRecorderLiveStatus(enabled, recordingNow, activeSecs) {
       } else if (enabled) {
         topB.className = 'rec-top-badge armed';
         topB.innerHTML = '<span class="rec-dot"></span>';
-        topB.title = 'Always-On Recorder Armed (VOX) — tap to open Recorder';
+        topB.title = 'Always-On Recorder Armed — tap to open Recorder';
         topB.style.display = 'inline-flex';
       } else {
         topB.style.display = 'none';
@@ -853,7 +853,7 @@ function renderRecorderLiveStatus(enabled, recordingNow, activeSecs) {
         pill.textContent = `● REC ${dur}`;
         pill.className = 'rec-status-pill live';
       } else if (enabled) {
-        pill.textContent = 'ARMED (VOX)';
+        pill.textContent = 'ARMED (AUTO)';
         pill.className = 'rec-status-pill armed';
       } else {
         pill.textContent = 'OFF';
