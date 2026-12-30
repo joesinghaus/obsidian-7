@@ -30,7 +30,7 @@ function renderClickLeds(beatsPerBar, activeBeat, enabled) {
   const count = Math.max(1, Math.min(12, Number(beatsPerBar) || 4));
   if (count !== lastClickBeatsCount) {
     lastClickBeatsCount = count;
-    wrap.innerHTML = '';
+    wrap.replaceChildren();
     for (let i = 1; i <= count; i++) {
       const dot = document.createElement('span');
       dot.className = 'click-led' + (i === 1 ? ' accent-slot' : '');
@@ -52,10 +52,6 @@ export function setNum(k, v) {
   patch({ [k]: parseFloat(v) });
 }
 
-export function setInt(k, v) {
-  patch({ [k]: parseInt(v, 10) });
-}
-
 export function toggleBool(k) {
   patch({ [k]: !store.params[k] });
 }
@@ -69,6 +65,7 @@ export function switchTab(name) {
   document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
   document.getElementById('page-' + name).classList.add('active');
   document.querySelector(`.tab-btn[data-tab="${name}"]`).classList.add('active');
+  window.scrollTo(0, 0);
   if (name === 'io') refreshRecorder(false);
 }
 
@@ -101,6 +98,9 @@ export function initGeqFaders() {
       patch({ [key]: db, mark_eq_enabled: true });
     };
     let dragging = false;
+    const stopDrag = () => {
+      dragging = false;
+    };
     track.addEventListener('pointerdown', (e) => {
       dragging = true;
       track.setPointerCapture(e.pointerId);
@@ -109,9 +109,9 @@ export function initGeqFaders() {
     track.addEventListener('pointermove', (e) => {
       if (dragging) updateFromY(e.clientY);
     });
-    track.addEventListener('pointerup', () => {
-      dragging = false;
-    });
+    track.addEventListener('pointerup', stopDrag);
+    track.addEventListener('pointercancel', stopDrag);
+    track.addEventListener('lostpointercapture', stopDrag);
     track.addEventListener('dblclick', () => patch({ [key]: 0.0 }));
   });
 }
@@ -325,7 +325,7 @@ export function renderState() {
 
   // Presets list
   const list = document.getElementById('preset-list');
-  list.innerHTML = '';
+  list.replaceChildren();
   store.presets.forEach((name) => {
     const row = document.createElement('div');
     row.className = 'preset-item';

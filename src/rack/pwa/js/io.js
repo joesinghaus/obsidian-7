@@ -1,6 +1,6 @@
 // I/O & Rig: MIDI Map, Show Mode, Custom Cab IR A/B uploads, and Tone Lab 4-Tap Capture.
 
-import { ACCENTS, pad2, showToast, store } from './state.js';
+import { ACCENTS, pad2, showToast, store, updateSliderFill } from './state.js';
 
 const MIDI_ACTION_LABELS = {
   wah: 'Wah',
@@ -109,20 +109,49 @@ export function renderMidiMonitor() {
   }
 
   if (!feed) return;
+  feed.replaceChildren();
   if (!evs.length) {
-    feed.innerHTML = 'Waiting for MIDI input... stomp a pedal or move Exp A/B.';
+    feed.textContent = 'Waiting for MIDI input... stomp a pedal or move Exp A/B.';
     return;
   }
-  const rows = evs.slice().reverse().map((e) => {
+  const frag = document.createDocumentFragment();
+  evs.slice().reverse().forEach((e) => {
+    const row = document.createElement('div');
+    const chSpan = document.createElement('span');
+    chSpan.style.color = '#64748b';
+    chSpan.textContent = `Ch ${e.channel}`;
+
+    const code = document.createElement('code');
+    code.style.color = '#7dd3fc';
     const kind = String(e.kind || '').toUpperCase();
     const valPart = e.value !== null && e.value !== undefined ? ` = ${e.value}` : '';
-    const act = e.mapped_action
-      ? ` &rarr; <strong style="color:${e.learned ? '#fbbf24' : '#e2e8f0'};">${MIDI_ACTION_LABELS[e.mapped_action] || e.mapped_action}</strong>`
-      : ' <span style="color:#64748b;">(unmapped)</span>';
-    const badge = e.learned ? ' <span style="color:#fbbf24;font-weight:700;">[LEARNED]</span>' : '';
-    return `<div><span style="color:#64748b;">Ch ${e.channel}</span> <code style="color:#7dd3fc;">${kind} ${e.number}${valPart}</code>${act}${badge}</div>`;
+    code.textContent = `${kind} ${e.number}${valPart}`;
+
+    row.append(chSpan, document.createTextNode(' '), code);
+
+    if (e.mapped_action) {
+      const actEl = document.createElement('strong');
+      actEl.style.color = e.learned ? '#fbbf24' : '#e2e8f0';
+      actEl.textContent = MIDI_ACTION_LABELS[e.mapped_action] || String(e.mapped_action);
+      row.append(document.createTextNode(' → '), actEl);
+    } else {
+      const unm = document.createElement('span');
+      unm.style.color = '#64748b';
+      unm.textContent = '(unmapped)';
+      row.append(document.createTextNode(' '), unm);
+    }
+
+    if (e.learned) {
+      const badge = document.createElement('span');
+      badge.style.color = '#fbbf24';
+      badge.style.fontWeight = '700';
+      badge.textContent = '[LEARNED]';
+      row.append(document.createTextNode(' '), badge);
+    }
+
+    frag.appendChild(row);
   });
-  feed.innerHTML = rows.join('');
+  feed.appendChild(frag);
 }
 
 export async function clearMidiMonitor() {
@@ -186,38 +215,61 @@ export function renderMidiMap() {
     pcByChannel[String(ch).toLowerCase()] = Number(pc);
   }
 
-  const chRows = MIDI_CHANNEL_ORDER.map((ch) => {
+  const buildRow = (label, valTxt, codeClass, armed, onLearn) => {
+    const row = document.createElement('div');
+    row.className = 'midi-learn-row' + (armed ? ' armed' : '');
+    const info = document.createElement('span');
+    info.className = 'midi-learn-info';
+    const lblEl = document.createElement('span');
+    lblEl.className = 'midi-learn-lbl';
+    lblEl.textContent = label;
+    const codeEl = document.createElement('span');
+    codeEl.className = 'midi-learn-code' + (codeClass ? ' ' + codeClass : '');
+    codeEl.textContent = valTxt;
+    info.append(lblEl, codeEl);
+
+    const btn = document.createElement('button');
+    btn.className = 'midi-learn-btn' + (armed ? ' armed' : '');
+    btn.textContent = armed ? 'STOMP…' : 'LEARN';
+    btn.onclick = onLearn;
+
+    row.append(info, btn);
+    return row;
+  };
+
+  const buildSection = (title, rowNodes) => {
+    const sec = document.createElement('div');
+    sec.className = 'midi-learn-sec';
+    const hd = document.createElement('div');
+    hd.className = 'midi-learn-hd';
+    hd.textContent = title;
+    const grid = document.createElement('div');
+    grid.className = 'midi-learn-grid';
+    grid.append(...rowNodes);
+    sec.append(hd, grid);
+    return sec;
+  };
+
+  const chRowNodes = MIDI_CHANNEL_ORDER.map((ch) => {
     const pc = pcByChannel[ch];
     const armed = !!(learn && learn.kind === 'pc' && learn.channel === ch);
     const valTxt = pc !== undefined ? `PC ${pc}` : '--';
     const label = ch.charAt(0).toUpperCase() + ch.slice(1);
-    return (
-      `<div class="midi-learn-row${armed ? ' armed' : ''}">` +
-      `<span class="midi-learn-info"><span class="midi-learn-lbl">${label}</span><span class="midi-learn-code${pc !== undefined ? ' mapped' : ''}">${valTxt}</span></span>` +
-      `<button class="midi-learn-btn${armed ? ' armed' : ''}" onclick="armMidiLearn('pc','${ch}')">${armed ? 'STOMP…' : 'LEARN'}</button>` +
-      `</div>`
-    );
-  }).join('');
+    return buildRow(label, valTxt, pc !== undefined ? 'mapped' : '', armed, () => armMidiLearn('pc', ch));
+  });
 
-  const ccSections = MIDI_LEARN_GROUPS.map((grp) => {
-    const rows = grp.actions.map((act) => {
+  const ccSecNodes = MIDI_LEARN_GROUPS.map((grp) => {
+    const rowNodes = grp.actions.map((act) => {
       const ccs = (ccByAction[act] || []).sort((a, b) => a - b);
       const armed = !!(learn && learn.kind === 'cc' && learn.action === act);
       const valTxt = ccs.length ? `CC ${ccs.join('/')}` : '--';
       const lbl = MIDI_ACTION_LABELS[act] || act;
-      return (
-        `<div class="midi-learn-row${armed ? ' armed' : ''}">` +
-        `<span class="midi-learn-info"><span class="midi-learn-lbl">${lbl}</span><span class="midi-learn-code${ccs.length ? ' mapped-cc' : ''}">${valTxt}</span></span>` +
-        `<button class="midi-learn-btn${armed ? ' armed' : ''}" onclick="armMidiLearn('cc','${act}')">${armed ? 'STOMP…' : 'LEARN'}</button>` +
-        `</div>`
-      );
-    }).join('');
-    return `<div class="midi-learn-sec"><div class="midi-learn-hd">${grp.title}</div><div class="midi-learn-grid">${rows}</div></div>`;
-  }).join('');
+      return buildRow(lbl, valTxt, ccs.length ? 'mapped-cc' : '', armed, () => armMidiLearn('cc', act));
+    });
+    return buildSection(grp.title, rowNodes);
+  });
 
-  bodyEl.innerHTML =
-    `<div class="midi-learn-sec"><div class="midi-learn-hd">Channels (PC)</div><div class="midi-learn-grid">${chRows}</div></div>` +
-    ccSections;
+  bodyEl.replaceChildren(buildSection('Channels (PC)', chRowNodes), ...ccSecNodes);
 }
 
 export async function refreshFcb1010Info() {
@@ -230,12 +282,19 @@ export async function refreshFcb1010Info() {
     if (sel) {
       const prev = sel.value;
       const ports = data.ports || [];
+      sel.replaceChildren();
       if (!ports.length) {
-        sel.innerHTML = '<option value="">No MIDI OUT ports detected</option>';
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'No MIDI OUT ports detected';
+        sel.appendChild(opt);
       } else {
-        sel.innerHTML = ports
-          .map((p) => `<option value="${p.replace(/"/g, '&quot;')}">${p}</option>`)
-          .join('');
+        ports.forEach((p) => {
+          const opt = document.createElement('option');
+          opt.value = p;
+          opt.textContent = p;
+          sel.appendChild(opt);
+        });
         if (prev && ports.includes(prev)) sel.value = prev;
       }
     }
@@ -261,32 +320,57 @@ function renderFcbPreview() {
   const topRow = bankPedals.slice(5, 10);
   const botRow = bankPedals.slice(0, 5);
 
-  const renderTile = (p) => {
+  const buildTile = (p) => {
     const midiRaw = String(p.midi || '');
     const shortCode = midiRaw.replace(/\s*\(.*\)$/, '');
     const kindClass = midiRaw.startsWith('PC')
       ? 'pc'
       : (midiRaw.includes('127/0') ? 'tog' : 'trig');
-    const name = FCB_SHORT_LABELS[p.label] || p.label;
-    return (
-      `<div class="fcb-pedal" title="Pedal ${p.pedal}: ${p.label} — ${midiRaw}">` +
-      `<div class="fcb-pedal-top"><span class="fcb-num">${p.pedal}</span><span class="fcb-dot ${kindClass}"></span></div>` +
-      `<div class="fcb-name">${name}</div>` +
-      `<div class="fcb-code">${shortCode}</div>` +
-      `</div>`
-    );
+    const name = FCB_SHORT_LABELS[p.label] || String(p.label || '');
+
+    const tile = document.createElement('div');
+    tile.className = 'fcb-pedal';
+    tile.title = `Pedal ${p.pedal}: ${p.label} — ${midiRaw}`;
+
+    const top = document.createElement('div');
+    top.className = 'fcb-pedal-top';
+    const numEl = document.createElement('span');
+    numEl.className = 'fcb-num';
+    numEl.textContent = String(p.pedal);
+    const dotEl = document.createElement('span');
+    dotEl.className = `fcb-dot ${kindClass}`;
+    top.append(numEl, dotEl);
+
+    const nameEl = document.createElement('div');
+    nameEl.className = 'fcb-name';
+    nameEl.textContent = name;
+
+    const codeEl = document.createElement('div');
+    codeEl.className = 'fcb-code';
+    codeEl.textContent = shortCode;
+
+    tile.append(top, nameEl, codeEl);
+    return tile;
+  };
+
+  const buildRow = (pedals) => {
+    const row = document.createElement('div');
+    row.className = 'fcb-row';
+    pedals.forEach((p) => row.appendChild(buildTile(p)));
+    return row;
   };
 
   const expA = String(lay.exp_a || '').replace(/,\s*0-127\)/, ')');
   const expB = String(lay.exp_b || '').replace(/,\s*0-127\)/, ')');
+  const exprBar = document.createElement('div');
+  exprBar.className = 'fcb-expr-bar';
+  const expASpan = document.createElement('span');
+  expASpan.textContent = `Ch ${lay.midi_channel} • Exp A: ${expA}`;
+  const expBSpan = document.createElement('span');
+  expBSpan.textContent = `Exp B: ${expB}`;
+  exprBar.append(expASpan, expBSpan);
 
-  el.innerHTML =
-    `<div class="fcb-row">${topRow.map(renderTile).join('')}</div>` +
-    `<div class="fcb-row">${botRow.map(renderTile).join('')}</div>` +
-    `<div class="fcb-expr-bar">` +
-    `<span>Ch ${lay.midi_channel} &bull; Exp A: ${expA}</span>` +
-    `<span>Exp B: ${expB}</span>` +
-    `</div>`;
+  el.replaceChildren(buildRow(topRow), buildRow(botRow), exprBar);
 }
 
 export function downloadFcbSysex() {
@@ -516,7 +600,8 @@ export function renderCaptureControls() {
   const busy = capPhase !== 'idle';
   const slider = document.getElementById('s-cap-secs');
   if (slider) {
-    if (document.activeElement !== slider) slider.value = capSecs;
+    if (slider.dataset.dragging !== '1') slider.value = capSecs;
+    updateSliderFill(slider);
     slider.disabled = busy;
   }
   const valEl = document.getElementById('v-cap-secs');
@@ -736,12 +821,31 @@ export function renderToneLabReport(rep) {
   const f1 = (v) => Number(v || 0).toFixed(1);
   const fs1 = (v) => { const n = Number(v || 0); return (n >= 0 ? '+' : '') + n.toFixed(1); };
 
-  document.getElementById('tl-stages').innerHTML =
-    `<strong>${f1(rep.duration_s)}s @ ${rep.sample_rate}Hz</strong> • ` +
-    `DI <strong>${f1(s.raw_di.peak_dbfs)}</strong> • Pre <strong>${f1(s.pre_cab.peak_dbfs)}</strong> • ` +
-    `Post <strong>${f1(s.post_cab.peak_dbfs)}</strong> • Out <strong>${f1(s.final_out.peak_dbfs)} dBFS</strong> • ` +
-    `Lim <strong>-${f1(rep.peak_limiter_gr_db)} dB</strong> • ` +
-    `Glitches <strong style="color:${s.final_out.active_zero_glitches ? '#ef4444' : '#4cd982'}">${s.final_out.active_zero_glitches}</strong>`;
+  const stagesEl = document.getElementById('tl-stages');
+  if (stagesEl) {
+    const mkStrong = (txt, color) => {
+      const el = document.createElement('strong');
+      el.textContent = txt;
+      if (color) el.style.color = color;
+      return el;
+    };
+    const glitches = Number(s.final_out.active_zero_glitches || 0);
+    stagesEl.replaceChildren(
+      mkStrong(`${f1(rep.duration_s)}s @ ${Number(rep.sample_rate || 0)}Hz`),
+      document.createTextNode(' • DI '),
+      mkStrong(f1(s.raw_di.peak_dbfs)),
+      document.createTextNode(' • Pre '),
+      mkStrong(f1(s.pre_cab.peak_dbfs)),
+      document.createTextNode(' • Post '),
+      mkStrong(f1(s.post_cab.peak_dbfs)),
+      document.createTextNode(' • Out '),
+      mkStrong(`${f1(s.final_out.peak_dbfs)} dBFS`),
+      document.createTextNode(' • Lim '),
+      mkStrong(`-${f1(rep.peak_limiter_gr_db)} dB`),
+      document.createTextNode(' • Glitches '),
+      mkStrong(String(glitches), glitches ? '#ef4444' : '#4cd982')
+    );
+  }
 
   const lblEl = document.getElementById('tl-spec-lbl');
   if (lblEl) lblEl.textContent = `SPECTRUM: ${TL_TAP_LABELS[tapKey] || tapKey}`;
@@ -758,13 +862,22 @@ export function renderToneLabReport(rep) {
     sp.upper_mid_1200_2800_db, sp.pres_2800_6000_db, sp.fizz_6000_12000_db, sp.air_12000_20000_db,
   ];
   const bandsEl = document.getElementById('tl-bands');
-  bandsEl.innerHTML = vals.map((db, idx) => {
-    const pct = Math.max(6, Math.min(100, ((db + 42) / 42) * 100));
-    const col = idx === 6 && sp.fizz_ratio_db > -13 ? '#f59e0b'
-      : idx === 1 && sp.mud_ratio_db > 9 ? '#fb7185'
-      : idx >= 6 ? '#60a5fa' : '#4cd982';
-    return `<div title="${f1(db)} dB" style="height:${pct}%;background:${col};border-radius:3px 3px 0 0;opacity:0.9;"></div>`;
-  }).join('');
+  if (bandsEl) {
+    bandsEl.replaceChildren();
+    vals.forEach((db, idx) => {
+      const pct = Math.max(6, Math.min(100, ((db + 42) / 42) * 100));
+      const col = idx === 6 && sp.fizz_ratio_db > -13 ? '#f59e0b'
+        : idx === 1 && sp.mud_ratio_db > 9 ? '#fb7185'
+        : idx >= 6 ? '#60a5fa' : '#4cd982';
+      const bar = document.createElement('div');
+      bar.title = `${f1(db)} dB`;
+      bar.style.height = `${pct}%`;
+      bar.style.background = col;
+      bar.style.borderRadius = '3px 3px 0 0';
+      bar.style.opacity = '0.9';
+      bandsEl.appendChild(bar);
+    });
+  }
 
   document.getElementById('tl-hints').textContent = (rep.hints || []).join(' • ');
   document.getElementById('tl-path').textContent = rep.files ? `Latest: ${rep.files.latest_dir}` : '';
@@ -778,6 +891,10 @@ let lastTelemetryTakeCount = null;
 let lastTelemetryRecording = false;
 let recorderRefreshTimer = null;
 let recorderFetchInFlight = false;
+let recorderFetchSeq = 0;
+let recorderLatestAppliedSeq = 0;
+let recorderPendingRefresh = false;
+let recorderPendingForceInputs = false;
 let lastTopBadgeSig = '';
 let lastCardPillSig = '';
 
@@ -828,12 +945,16 @@ function renderRecorderLiveStatus(enabled, recordingNow, activeSecs) {
       lastTopBadgeSig = topSig;
       if (recordingNow) {
         topB.className = 'rec-top-badge live';
-        topB.innerHTML = '<span class="rec-dot"></span>REC';
+        const dot = document.createElement('span');
+        dot.className = 'rec-dot';
+        topB.replaceChildren(dot, document.createTextNode('REC'));
         topB.title = `Recording take (${dur}) — tap to open Recorder`;
         topB.style.display = 'inline-flex';
       } else if (enabled) {
         topB.className = 'rec-top-badge armed';
-        topB.innerHTML = '<span class="rec-dot"></span>';
+        const dot = document.createElement('span');
+        dot.className = 'rec-dot';
+        topB.replaceChildren(dot);
         topB.title = 'Always-On Recorder Armed — tap to open Recorder';
         topB.style.display = 'inline-flex';
       } else {
@@ -889,7 +1010,7 @@ function renderRecorderTakes() {
   const listEl = document.getElementById('rec-takes-list');
   if (!listEl) return;
   const takes = store.recorderTakes || [];
-  listEl.innerHTML = '';
+  listEl.replaceChildren();
 
   if (!takes.length) {
     const empty = document.createElement('div');
@@ -1065,13 +1186,19 @@ export function closeRecorderPlayer() {
 }
 
 export async function refreshRecorder(forceInputs = false) {
-  if (recorderFetchInFlight) return;
+  if (recorderFetchInFlight) {
+    recorderPendingRefresh = true;
+    if (forceInputs) recorderPendingForceInputs = true;
+    return;
+  }
   recorderFetchInFlight = true;
+  const seq = ++recorderFetchSeq;
   try {
     const res = await fetch('/api/recordings');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    if (data && data.status) {
+    if (seq >= recorderLatestAppliedSeq && data && data.status) {
+      recorderLatestAppliedSeq = seq;
       store.recorderStatus = data.status;
       store.recorderTakes = Array.isArray(data.takes) ? data.takes : [];
       if (!data.status.last_error) recorderTransientError = null;
@@ -1082,6 +1209,12 @@ export async function refreshRecorder(forceInputs = false) {
     // Non-fatal on transient offline state
   } finally {
     recorderFetchInFlight = false;
+    if (recorderPendingRefresh) {
+      const nextForce = recorderPendingForceInputs;
+      recorderPendingRefresh = false;
+      recorderPendingForceInputs = false;
+      refreshRecorder(nextForce);
+    }
   }
 }
 
@@ -1100,6 +1233,7 @@ async function postRecorderUpdate(payload, { forceInputs = false, toastMsg = nul
       return false;
     }
     recorderTransientError = null;
+    recorderLatestAppliedSeq = ++recorderFetchSeq;
     store.recorderStatus = data;
     renderRecorderCard(forceInputs);
     if (toastMsg) showToast(toastMsg);
@@ -1169,6 +1303,7 @@ export async function deleteRecorderTake(filename, label) {
       closeRecorderPlayer();
     }
     recorderTransientError = null;
+    recorderLatestAppliedSeq = ++recorderFetchSeq;
     if (data.status) store.recorderStatus = data.status;
     if (Array.isArray(data.takes)) store.recorderTakes = data.takes;
     if (store.recorderStatus) lastTelemetryTakeCount = store.recorderStatus.take_count;
