@@ -150,6 +150,19 @@ export function renderHudState() {
   hud.classList.toggle('tuner-open', tOn);
   const htBtn = document.getElementById('hud-btn-tuner');
   if (htBtn) htBtn.className = 'pill ' + (tOn ? 'ok-on' : '');
+  const hcBtn = document.getElementById('hud-btn-click');
+  const hcMeter = document.getElementById('hud-click-meter');
+  const hcDot = document.getElementById('hud-click-dot');
+  if (hcBtn) {
+    hcBtn.classList.toggle('warn-on', !!p.click_enabled);
+    hcBtn.setAttribute('aria-pressed', p.click_enabled ? 'true' : 'false');
+  }
+  if (hcMeter) {
+    hcMeter.textContent = p.click_enabled ? (p.click_meter || '4/4') : '';
+  }
+  if (hcDot && !p.click_enabled) {
+    hcDot.classList.remove('accent-hit', 'beat-hit');
+  }
   const htMute = document.getElementById('hud-tuner-mute');
   if (htMute) {
     htMute.textContent = tMute ? 'MUTED' : 'LIVE OUT';
@@ -375,6 +388,13 @@ export function renderHudTelemetry(t) {
       recB.style.display = 'none';
       recB.className = 'hud-stat-chip rec-hud-chip';
     }
+  }
+
+  const hudClickDot = document.getElementById('hud-click-dot');
+  if (hudClickDot) {
+    const beat = t.click_beat || 0;
+    hudClickDot.classList.toggle('accent-hit', beat === 1);
+    hudClickDot.classList.toggle('beat-hit', beat > 1);
   }
 
   if (store.params.tuner_enabled) {

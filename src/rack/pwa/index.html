@@ -42,6 +42,11 @@
       <div class="hud-top-right">
         <span class="hud-stat-chip" id="hud-dsp-chip">DSP --%</span>
         <span class="hud-stat-chip ok" id="hud-health-chip">--°C • 0 XRUN</span>
+        <button class="pill hud-click-btn" id="hud-btn-click" onclick="toggleBool('click_enabled')" title="Toggle IEM Click (Outs 3–4 only)">
+          <span class="hud-click-dot" id="hud-click-dot"></span>
+          <span class="hud-click-word">CLICK</span>
+          <span class="hud-click-meter" id="hud-click-meter"></span>
+        </button>
         <button class="pill" id="hud-btn-tuner" style="padding:4px 9px;font-size:10px;" onclick="toggleBool('tuner_enabled')">TUNER</button>
         <button class="pill fx-on" style="padding:4px 9px;font-size:10px;" onclick="toggleHudMode(false)">CONTROLS</button>
       </div>

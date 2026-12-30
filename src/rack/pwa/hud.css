@@ -64,6 +64,36 @@ body.hud-mode .accent-bar { position: fixed; top: 0; left: 0; right: 0; z-index:
   background: #b91c28;
   animation: rec-pulse 1s ease-in-out infinite;
 }
+.hud-click-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+.hud-click-meter:empty { display: none; }
+.hud-click-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #474c5c;
+  flex-shrink: 0;
+  transition: transform 0.06s ease, background 0.06s ease, box-shadow 0.06s ease;
+}
+.hud-click-btn.warn-on .hud-click-dot {
+  background: rgba(251, 191, 36, 0.35);
+}
+.hud-click-btn.warn-on .hud-click-dot.accent-hit {
+  background: #ffcf56;
+  box-shadow: 0 0 8px #f59e0b, 0 0 14px rgba(245, 158, 11, 0.85);
+  transform: scale(1.25);
+}
+.hud-click-btn.warn-on .hud-click-dot.beat-hit {
+  background: #7dd3fc;
+  box-shadow: 0 0 7px #38bdf8;
+  transform: scale(1.1);
+}
 
 .hud-main {
   flex: 1; min-height: 0;
@@ -324,13 +354,19 @@ body.hud-mode .accent-bar { position: fixed; top: 0; left: 0; right: 0; z-index:
     padding: max(6px, env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px)) max(8px, env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
     gap: 6px;
   }
-  .hud-top { padding: 5px 8px; gap: 6px; }
-  .hud-brand { gap: 5px; }
-  .hud-brand .tube-bank { display: none !important; }
-  .hud-brand-name { font-size: 11px; letter-spacing: 0.08em; white-space: nowrap; }
-  .hud-top-right { gap: 4px; }
+  .hud-top { padding: 5px 7px; gap: 4px; }
+  .hud-brand { gap: 4px; }
+  .hud-brand .tube-bank,
+  #hud-jewel { display: none !important; }
+  .hud-brand-name { font-size: 10.5px; letter-spacing: 0.06em; white-space: nowrap; }
+  .hud-top-right { gap: 3px; }
   .hud-stat-chip { font-size: 8.5px; padding: 2px 4px; white-space: nowrap; }
   #hud-health-chip { display: none; }
+  #hud-dsp-chip { display: none; }
+  .hud-click-btn,
+  #hud-btn-tuner,
+  .hud-top-right .pill { padding: 3px 6px !important; font-size: 9px !important; }
+  .hud-click-btn.warn-on .hud-click-word { display: none; }
 
   .hud-main {
     grid-template-columns: 1fr;
