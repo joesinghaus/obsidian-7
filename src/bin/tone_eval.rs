@@ -23,7 +23,18 @@ use obsidian_7::rack::state::{RackParams, RackShared};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static EVAL_SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CaseEval {
@@ -73,7 +84,7 @@ struct CrunchTouchEval {
     pass: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct CleanAcousticLinearityEval {
     acoustic_odd_thd_db: f32,
     acoustic_imd3_db: f32,
@@ -102,6 +113,7 @@ struct Scorecard {
     room_thump: bool,
     patch_note: Option<String>,
     aliasing: AliasingEval,
+    #[serde(default)]
     linearity: CleanAcousticLinearityEval,
     #[serde(default)]
     lead_singing: Option<LeadSingingEval>,
@@ -120,11 +132,29 @@ fn load_mono_wav(path: &Path) -> Result<(Vec<f32>, u32), String> {
     let mut reader = hound::WavReader::open(path)
         .map_err(|e| format!("Failed opening '{}': {e}", path.display()))?;
     let spec = reader.spec();
+    if spec.sample_rate < 8_000 || spec.sample_rate > 384_000 {
+        return Err(format!(
+            "Unsupported WAV sample rate {} Hz in '{}'",
+            spec.sample_rate,
+            path.display()
+        ));
+    }
     let ch = spec.channels.max(1) as usize;
     let raw: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
+        hound::SampleFormat::Float => reader
+            .samples::<f32>()
+            .filter_map(Result::ok)
+            .map(|s| if s.is_finite() { s } else { 0.0 })
+            .collect(),
         hound::SampleFormat::Int => {
-            let max = (1_i64 << (spec.bits_per_sample.saturating_sub(1))) as f32;
+            if spec.bits_per_sample == 0 || spec.bits_per_sample > 32 {
+                return Err(format!(
+                    "Unsupported PCM bit depth {} in '{}'",
+                    spec.bits_per_sample,
+                    path.display()
+                ));
+            }
+            let max = ((1_i64 << (spec.bits_per_sample.saturating_sub(1).min(31))) as f32).max(1.0);
             reader
                 .samples::<i32>()
                 .filter_map(Result::ok)
@@ -180,8 +210,18 @@ fn run_dsp(
         raw_ir_b
     };
 
-    let scratch = std::env::temp_dir().join("obsidian7_tone_eval_scratch");
-    let (shared, _rx, _rec) = RackShared::new_in_dir(scratch);
+    let seq = EVAL_SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let scratch_guard = TempDirGuard(std::env::temp_dir().join(format!(
+        "obsidian7_tone_eval_scratch_{}_{}_{}",
+        std::process::id(),
+        nanos,
+        seq
+    )));
+    let (shared, _rx, _rec) = RackShared::new_in_dir(scratch_guard.0.clone());
     let mut dsp = RackDspProcessor::new(sr as f32, &ir);
     dsp.set_ir_b_realtime(&ir_b);
 
@@ -505,6 +545,14 @@ fn measure_crunch_touch(di: &[f32], out_mono: &[f32], sr: u32, vol_range_db: f32
     }
     let q_sp = analyze_spectrum(&quiet_out, sr);
     let l_sp = analyze_spectrum(&loud_out, sr);
+    if q_sp.active_frames == 0 || l_sp.active_frames == 0 {
+        return CrunchTouchEval {
+            volume_range_db: vol_range_db,
+            breakup_centroid_delta_hz: 0.0,
+            breakup_harm_delta_db: 0.0,
+            pass: false,
+        };
+    }
     let band_ratio = |sp: &SpectralProfile| -> f32 {
         let hi = 10.0_f32.powf(sp.upper_mid_1200_2800_db / 10.0)
             + 10.0_f32.powf(sp.pres_2800_6000_db / 10.0);
@@ -555,11 +603,11 @@ fn measure_harsh_spikiness_db(samples: &[f32], sr: u32) -> f32 {
         }
         pos += HOP;
     }
-    if frames == 0 {
+    if frames == 0 || sr < 12_000 {
         return 0.0;
     }
     let bin_hz = sr as f32 / N as f32;
-    let b0 = ((2500.0 / bin_hz).floor() as usize).clamp(1, N / 2);
+    let b0 = ((2500.0 / bin_hz).floor() as usize).clamp(1, N / 2 - 1);
     let b1 = ((6000.0 / bin_hz).ceil() as usize).clamp(b0 + 1, N / 2);
     let mut max_p = 0.0_f64;
     let mut sum_p = 0.0_f64;
@@ -669,7 +717,7 @@ fn run_aliasing_test(sr: u32, input_db: f32) -> AliasingEval {
 /// Evaluate Lead channel singing harmonic richness & even-order warmth vs Rhythm on a sustained
 /// high-register lead note (E5 = 659.25 Hz @ -28 dBFS DI, matching real lead bend levels),
 /// plus a 3713 Hz high-gain aliasing check on the Lead channel itself.
-fn run_lead_singing_test(sr: u32, input_db: f32) -> LeadSingingEval {
+fn run_lead_singing_test(sr: u32, input_db: f32, room_thump: bool) -> LeadSingingEval {
     let f0 = 659.25_f32;
     let len = sr as usize; // 1.0 s
     let amp_lin = 10.0_f32.powf(-28.0 / 20.0) * std::f32::consts::SQRT_2;
@@ -695,8 +743,8 @@ fn run_lead_singing_test(sr: u32, input_db: f32) -> LeadSingingEval {
         p.gate_thresh_db = -80.0;
         p.delay_enabled = false;
         p.reverb_enabled = false;
-        p.foh_room_thump = true;
-        p.iem_room_thump = true;
+        p.foh_room_thump = room_thump;
+        p.iem_room_thump = room_thump;
         let (_pre, _post, ol, or_, _, _) = run_dsp(&di, sr, &p);
         let skip = (sr as usize) / 2;
         let mono: Vec<f32> = ol[skip..]
@@ -957,7 +1005,13 @@ fn main() {
                 i += 2;
             }
             "--input-db" if i + 1 < args.len() => {
-                input_db = args[i + 1].parse().unwrap_or(-3.0);
+                match args[i + 1].parse::<f32>() {
+                    Ok(v) if v.is_finite() => input_db = v,
+                    _ => {
+                        eprintln!("Error: --input-db must be a finite number, got '{}'", args[i + 1]);
+                        std::process::exit(2);
+                    }
+                }
                 i += 2;
             }
             "--mix-cut" => {
@@ -1028,7 +1082,7 @@ fn main() {
 
     let aliasing = run_aliasing_test(48_000, input_db);
     let linearity = run_clean_acoustic_linearity_test(48_000);
-    let lead_singing = run_lead_singing_test(48_000, input_db);
+    let lead_singing = run_lead_singing_test(48_000, input_db, room_thump);
     let mut cases = Vec::new();
     let mut crunch_touch: Option<CrunchTouchEval> = None;
     let mut gate_failures = Vec::new();
@@ -1428,31 +1482,49 @@ fn main() {
         }
     }
 
-    if let Some(cmp_path) = compare_path
-        && let Ok(txt) = std::fs::read_to_string(&cmp_path)
-        && let Ok(base) = serde_json::from_str::<Scorecard>(&txt)
-    {
-        println!("\n=== DIFF vs {} ===", base.run_name);
-        println!(
-            "{:<15} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7}",
-            "CASE", "ΔCENTR", "ΔFIZZ", "ΔTAILΔ", "ΔMUD", "ΔT20ms", "ΔSUSTs", "ΔSPIKE"
-        );
-        for c in &cases {
-            if let Some(b) = base.cases.iter().find(|x| x.case_id == c.case_id) {
-                println!(
-                    "{:<15} {:>+7.0} {:>+7.1} {:>+7.1} {:>+7.1} {:>+7.1} {:>+7.1} {:>+7.1}",
-                    c.case_id,
-                    c.centroid_hz - b.centroid_hz,
-                    c.fizz_ratio_db - b.fizz_ratio_db,
-                    c.tail_fizz_delta_db - b.tail_fizz_delta_db,
-                    c.mud_ratio_db - b.mud_ratio_db,
-                    c.chug_t20_ms - b.chug_t20_ms,
-                    c.sustain_hold_s - b.sustain_hold_s,
-                    c.harsh_spike_db - b.harsh_spike_db,
+    if let Some(cmp_path) = compare_path {
+        match std::fs::read_to_string(&cmp_path) {
+            Ok(txt) => match serde_json::from_str::<Scorecard>(&txt) {
+                Ok(base) => {
+                    println!("\n=== DIFF vs {} ===", base.run_name);
+                    println!(
+                        "{:<15} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7}",
+                        "CASE", "ΔCENTR", "ΔFIZZ", "ΔTAILΔ", "ΔMUD", "ΔT20ms", "ΔSUSTs", "ΔSPIKE"
+                    );
+                    for c in &cases {
+                        if let Some(b) = base.cases.iter().find(|x| x.case_id == c.case_id) {
+                            println!(
+                                "{:<15} {:>+7.0} {:>+7.1} {:>+7.1} {:>+7.1} {:>+7.1} {:>+7.1} {:>+7.1}",
+                                c.case_id,
+                                c.centroid_hz - b.centroid_hz,
+                                c.fizz_ratio_db - b.fizz_ratio_db,
+                                c.tail_fizz_delta_db - b.tail_fizz_delta_db,
+                                c.mud_ratio_db - b.mud_ratio_db,
+                                c.chug_t20_ms - b.chug_t20_ms,
+                                c.sustain_hold_s - b.sustain_hold_s,
+                                c.harsh_spike_db - b.harsh_spike_db,
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!(
+                        "Warning: could not parse --compare scorecard '{}': {e}",
+                        cmp_path.display()
+                    );
+                }
+            },
+            Err(e) => {
+                eprintln!(
+                    "Warning: could not read --compare scorecard '{}': {e}",
+                    cmp_path.display()
                 );
             }
         }
     }
 
     println!("\nSaved scorecard + LUFS-matched WAVs -> {}", run_dir.display());
+    if !card.gates_passed {
+        std::process::exit(1);
+    }
 }

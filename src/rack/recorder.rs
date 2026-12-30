@@ -136,7 +136,7 @@ pub struct AudioRecorderController {
     channel_tag: Mutex<String>,
     last_error: Mutex<Option<String>>,
     active_files: Mutex<Option<(String, Option<String>)>>,
-    consumer_slot: Mutex<Option<rtrb::Consumer<RecorderFrame>>>,
+    consumer_slot: Mutex<Option<(rtrb::Consumer<RecorderFrame>, u32)>>,
 }
 
 impl AudioRecorderController {
@@ -183,6 +183,11 @@ impl AudioRecorderController {
     /// immediately so unwritable/unmounted USB paths surface clear errors right away.
     pub fn set_enabled(&self, enabled: bool) -> Result<RecorderStatus, String> {
         if enabled {
+            if self.is_shutdown_requested() {
+                let err = "Audio recorder has already been shut down".to_string();
+                self.set_last_error(Some(err.clone()));
+                return Err(err);
+            }
             let dir = self.config_snapshot().dir;
             if let Err(err) = ensure_dir_writable(&dir) {
                 self.set_last_error(Some(err.clone()));
@@ -201,6 +206,11 @@ impl AudioRecorderController {
     pub fn set_config(&self, update: RecorderConfigUpdate) -> Result<RecorderStatus, String> {
         let cur_enabled = self.is_enabled();
         let target_enabled = update.enabled.unwrap_or(cur_enabled);
+        if target_enabled && self.is_shutdown_requested() {
+            let err = "Audio recorder has already been shut down".to_string();
+            self.set_last_error(Some(err.clone()));
+            return Err(err);
+        }
 
         let new_dir = if let Some(ref raw) = update.dir {
             let trimmed = raw.trim();
@@ -303,8 +313,9 @@ impl AudioRecorderController {
     /// drain thread (supporting audio hot-plug reconnects), and return the RT `Producer`.
     pub fn attach_producer(&self) -> rtrb::Producer<RecorderFrame> {
         let (tx, rx) = rtrb::RingBuffer::<RecorderFrame>::new(RECORDER_RING_CAPACITY);
+        let sr = self.sample_rate.load(Ordering::Acquire).max(8_000);
         if let Ok(mut slot) = self.consumer_slot.lock() {
-            *slot = Some(rx);
+            *slot = Some((rx, sr));
         }
         tx
     }
@@ -449,7 +460,7 @@ impl AudioRecorderController {
         self.take_count.store(count, Ordering::Relaxed);
     }
 
-    fn take_pending_consumer(&self) -> Option<rtrb::Consumer<RecorderFrame>> {
+    fn take_pending_consumer(&self) -> Option<(rtrb::Consumer<RecorderFrame>, u32)> {
         self.consumer_slot.lock().ok().and_then(|mut g| g.take())
     }
 
@@ -471,22 +482,22 @@ pub fn spawn_recorder_drain(
     std::thread::Builder::new()
         .name("obsidian-rec".to_string())
         .spawn(move || {
-            let mut consumer: Option<rtrb::Consumer<RecorderFrame>> = None;
+            let mut consumer: Option<(rtrb::Consumer<RecorderFrame>, u32)> = None;
             let mut engine = RecorderEngine::new();
 
             loop {
                 let stopping = stop.load(Ordering::Acquire) || ctrl.is_shutdown_requested();
 
                 // Check for a newly attached producer (initial attach or audio reconnect).
-                if let Some(new_rx) = ctrl.take_pending_consumer() {
-                    if let Some(old_rx) = consumer.as_mut() {
-                        engine.drain_consumer(&ctrl, old_rx);
+                if let Some((new_rx, new_sr)) = ctrl.take_pending_consumer() {
+                    if let Some((old_rx, old_sr)) = consumer.as_mut() {
+                        engine.drain_consumer(&ctrl, old_rx, *old_sr);
                     }
-                    consumer = Some(new_rx);
+                    consumer = Some((new_rx, new_sr));
                 }
 
-                if let Some(rx) = consumer.as_mut() {
-                    engine.drain_consumer(&ctrl, rx);
+                if let Some((rx, sr)) = consumer.as_mut() {
+                    engine.drain_consumer(&ctrl, rx, *sr);
                 }
 
                 // Finalize any active take immediately when disabled.
@@ -495,8 +506,8 @@ pub fn spawn_recorder_drain(
                 }
 
                 if stopping {
-                    if let Some(rx) = consumer.as_mut() {
-                        engine.drain_consumer(&ctrl, rx);
+                    if let Some((rx, sr)) = consumer.as_mut() {
+                        engine.drain_consumer(&ctrl, rx, *sr);
                     }
                     if engine.has_active() {
                         engine.finalize_active(&ctrl);
@@ -529,8 +540,11 @@ impl Wav24Writer {
             .open(&path)?;
         let mut writer = BufWriter::with_capacity(64 * 1024, file);
         let header = build_wav24_header(channels, sample_rate, 0);
-        writer.write_all(&header)?;
-        writer.flush()?;
+        if let Err(e) = writer.write_all(&header).and_then(|()| writer.flush()) {
+            drop(writer);
+            let _ = fs::remove_file(&path);
+            return Err(e);
+        }
         Ok(Self {
             path,
             filename,
@@ -603,6 +617,32 @@ impl Wav24Writer {
         Ok(())
     }
 
+    /// Best-effort recovery header patch after a write/flush error (e.g. `ENOSPC`):
+    /// aligns the actual on-disk payload to a whole frame boundary and patches the
+    /// RIFF/`data` header sizes in-place (requiring zero additional disk blocks).
+    fn patch_header_best_effort(&mut self) -> std::io::Result<()> {
+        let _ = self.writer.flush();
+        let bpf = self.bytes_per_frame().max(1);
+        let file = self.writer.get_mut();
+        let actual_len = file.metadata()?.len();
+        let raw_data = actual_len.saturating_sub(WAV_HEADER_BYTES);
+        let aligned_data = (raw_data / bpf) * bpf;
+        if aligned_data != raw_data {
+            let _ = file.set_len(WAV_HEADER_BYTES + aligned_data);
+        }
+        let data_bytes = aligned_data.min(u32::MAX as u64 - 36) as u32;
+        let riff_size = 36u32.saturating_add(data_bytes);
+        file.seek(SeekFrom::Start(4))?;
+        file.write_all(&riff_size.to_le_bytes())?;
+        file.seek(SeekFrom::Start(40))?;
+        file.write_all(&data_bytes.to_le_bytes())?;
+        file.seek(SeekFrom::End(0))?;
+        let _ = file.flush();
+        self.frames_written = aligned_data / bpf;
+        self.frames_since_patch = 0;
+        Ok(())
+    }
+
     fn discard(self) {
         let path = self.path.clone();
         drop(self);
@@ -644,6 +684,13 @@ impl ActiveTake {
             di.patch_header_and_flush()?;
         }
         Ok(())
+    }
+
+    fn patch_best_effort(&mut self) {
+        let _ = self.wet.patch_header_best_effort();
+        if let Some(di) = self.di.as_mut() {
+            let _ = di.patch_header_best_effort();
+        }
     }
 
     fn should_rollover(&self) -> bool {
@@ -688,20 +735,44 @@ impl RecorderEngine {
         &mut self,
         ctrl: &AudioRecorderController,
         rx: &mut rtrb::Consumer<RecorderFrame>,
+        consumer_sr: u32,
     ) {
+        let sr = consumer_sr.max(8_000);
         if !ctrl.is_enabled() {
-            // Drain and discard any stale frames while disabled.
+            // Flush any already-buffered frames into the active take before finalizing
+            // (never starting a new take while disabled/shutting down).
+            if self.active.is_some() {
+                let mut aborted = false;
+                while let Ok(frame) = rx.pop() {
+                    let Some(active) = self.active.as_mut() else {
+                        break;
+                    };
+                    if active.sample_rate != sr {
+                        break;
+                    }
+                    if let Err(e) = active.write_frame(frame) {
+                        ctrl.set_last_error(Some(format!("WAV write failed: {e}")));
+                        self.abort_active(ctrl);
+                        aborted = true;
+                        break;
+                    }
+                    if active.should_rollover() {
+                        self.finalize_active(ctrl);
+                        break;
+                    }
+                }
+                if !aborted && self.active.is_some() {
+                    self.finalize_active(ctrl);
+                }
+            }
+            // Discard any remaining stale frames once no take is active.
             while rx.pop().is_ok() {}
             self.pre_roll.clear();
             self.reset_idle_vox();
-            if self.active.is_some() {
-                self.finalize_active(ctrl);
-            }
             return;
         }
 
         let cfg = ctrl.config_snapshot();
-        let sr = ctrl.sample_rate.load(Ordering::Acquire).max(8_000);
         let dir_gen = ctrl.dir_generation.load(Ordering::Acquire);
         let thresh_lin = db_to_lin(cfg.silence_thresh_db);
         let pre_roll_cap = ((sr as f32) * PRE_ROLL_SECS).round().max(1.0) as usize;
@@ -808,6 +879,7 @@ impl RecorderEngine {
                             }
                             if let Some(e) = write_err {
                                 ctrl.set_last_error(Some(format!("WAV pre-roll write failed: {e}")));
+                                self.last_open_err_at = Some(Instant::now());
                                 take.wet.discard();
                                 if let Some(di) = take.di {
                                     di.discard();
@@ -849,6 +921,8 @@ impl RecorderEngine {
         let target_frames = take.wet.frames_written.saturating_sub(trim_frames);
         let final_secs = target_frames as f32 / sr as f32;
         let dir = take.dir.clone();
+        let wet_filename = take.wet.filename.clone();
+        let di_filename = take.di.as_ref().map(|d| d.filename.clone());
 
         let mut saved_take = false;
         if final_secs < MIN_TAKE_SECS {
@@ -866,13 +940,19 @@ impl RecorderEngine {
                 ctrl.set_last_error(Some(format!("Failed finalizing DI WAV: {e}")));
             }
             let max_bytes = ctrl.config_snapshot().max_bytes();
-            let _ = prune_dir_to_quota(&dir, max_bytes, None, None);
+            let _ = prune_dir_to_quota(
+                &dir,
+                max_bytes,
+                Some(wet_filename.as_str()),
+                di_filename.as_deref(),
+            );
             saved_take = true;
         }
 
         ctrl.set_active_files(None);
         ctrl.active_take_secs.store(0.0, Ordering::Relaxed);
-        ctrl.refresh_dir_stats(&dir);
+        let current_dir = ctrl.config_snapshot().dir;
+        ctrl.refresh_dir_stats(&current_dir);
         if saved_take {
             ctrl.takes_recorded.fetch_add(1, Ordering::Release);
         }
@@ -881,13 +961,16 @@ impl RecorderEngine {
 
     fn abort_active(&mut self, ctrl: &AudioRecorderController) {
         if let Some(mut take) = self.active.take() {
-            let _ = take.patch_and_flush();
-            let dir = take.dir.clone();
+            take.patch_best_effort();
             drop(take);
+            self.last_open_err_at = Some(Instant::now());
+            self.pre_roll.clear();
+            self.reset_idle_vox();
             ctrl.set_active_files(None);
             ctrl.recording_now.store(false, Ordering::Release);
             ctrl.active_take_secs.store(0.0, Ordering::Relaxed);
-            ctrl.refresh_dir_stats(&dir);
+            let current_dir = ctrl.config_snapshot().dir;
+            ctrl.refresh_dir_stats(&current_dir);
         }
     }
 }
@@ -1262,8 +1345,7 @@ fn prune_dir_to_quota(
     struct PruneCandidate {
         modified_time: SystemTime,
         sort_name: String,
-        paths: Vec<PathBuf>,
-        bytes: u64,
+        paths: Vec<(PathBuf, u64)>,
     }
 
     let mut candidates: Vec<PruneCandidate> = Vec::new();
@@ -1275,8 +1357,7 @@ fn prune_dir_to_quota(
                 candidates.push(PruneCandidate {
                     modified_time: f.modified_time,
                     sort_name: f.filename.clone(),
-                    paths: vec![f.path.clone()],
-                    bytes: f.size_bytes,
+                    paths: vec![(f.path.clone(), f.size_bytes)],
                 });
             }
             continue;
@@ -1285,19 +1366,16 @@ fn prune_dir_to_quota(
             continue;
         }
         let stem = &f.filename[..f.filename.len() - 4];
-        let mut paths = vec![f.path.clone()];
-        let mut bytes = f.size_bytes;
+        let mut paths = vec![(f.path.clone(), f.size_bytes)];
         if let Some(di) = di_by_stem.get(stem)
             && active_di != Some(di.filename.as_str())
         {
-            paths.push(di.path.clone());
-            bytes = bytes.saturating_add(di.size_bytes);
+            paths.push((di.path.clone(), di.size_bytes));
         }
         candidates.push(PruneCandidate {
             modified_time: f.modified_time,
             sort_name: f.filename.clone(),
             paths,
-            bytes,
         });
     }
 
@@ -1313,11 +1391,12 @@ fn prune_dir_to_quota(
         if total_bytes <= max_bytes {
             break;
         }
-        for p in &cand.paths {
-            let _ = fs::remove_file(p);
+        for (p, file_bytes) in &cand.paths {
+            if fs::remove_file(p).is_ok() {
+                total_bytes = total_bytes.saturating_sub(*file_bytes);
+                pruned_bytes = pruned_bytes.saturating_add(*file_bytes);
+            }
         }
-        total_bytes = total_bytes.saturating_sub(cand.bytes);
-        pruned_bytes = pruned_bytes.saturating_add(cand.bytes);
     }
     pruned_bytes
 }
@@ -1765,5 +1844,180 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn finalize_protects_newly_finished_take_even_when_larger_than_quota() {
+        let dir = unique_temp_dir("protect_newest");
+        let _ = fs::remove_dir_all(&dir);
+
+        let ctrl = Arc::new(AudioRecorderController::new(dir.clone()));
+        ctrl.set_sample_rate(48_000);
+        ctrl.set_channel_tag("rhythm");
+        ctrl.set_config(RecorderConfigUpdate {
+            enabled: Some(true),
+            record_dry_di: Some(true),
+            silence_thresh_db: Some(-55.0),
+            silence_stop_secs: Some(2.0),
+            ..Default::default()
+        })
+        .expect("enable recorder");
+
+        // Tiny 100 KB quota: a single ~1.25 s take (~540 KB) exceeds the entire quota!
+        ctrl.set_max_bytes_override(Some(100_000));
+
+        let mut tx = ctrl.attach_producer();
+        let stop = Arc::new(AtomicBool::new(false));
+        let handle = spawn_recorder_drain(Arc::clone(&ctrl), Arc::clone(&stop));
+
+        let tone = vec![
+            RecorderFrame {
+                wet_l: 0.35,
+                wet_r: -0.35,
+                dry: 0.2,
+            };
+            24_000
+        ];
+        let silence = vec![RecorderFrame::default(); 105_600];
+
+        push_all(&mut tx, &tone);
+        push_all(&mut tx, &silence);
+        assert!(wait_until(Duration::from_secs(5), || {
+            !ctrl.status().recording_now && ctrl.takes_recorded.load(Ordering::Acquire) >= 1
+        }));
+
+        let takes = ctrl.list_takes();
+        assert_eq!(
+            takes.len(),
+            1,
+            "newly finalized take must never be immediately self-pruned by quota"
+        );
+        assert!(takes[0].di_filename.is_some());
+
+        stop.store(true, Ordering::Release);
+        handle.join().expect("join recorder thread");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shutdown_flushes_buffered_frames_and_rejects_reenable() {
+        let dir = unique_temp_dir("shutdown_flush");
+        let _ = fs::remove_dir_all(&dir);
+
+        let ctrl = Arc::new(AudioRecorderController::new(dir.clone()));
+        ctrl.set_sample_rate(48_000);
+        ctrl.set_channel_tag("lead");
+        ctrl.set_config(RecorderConfigUpdate {
+            enabled: Some(true),
+            record_dry_di: Some(false),
+            silence_thresh_db: Some(-55.0),
+            silence_stop_secs: Some(10.0),
+            ..Default::default()
+        })
+        .expect("enable recorder");
+
+        let mut tx = ctrl.attach_producer();
+        let stop = Arc::new(AtomicBool::new(false));
+        let handle = spawn_recorder_drain(Arc::clone(&ctrl), Arc::clone(&stop));
+
+        // Start a take (0.6 s loud), wait until active, then push another 0.5 s and immediately shut down.
+        let part1 = vec![
+            RecorderFrame {
+                wet_l: 0.4,
+                wet_r: 0.4,
+                dry: 0.2,
+            };
+            28_800
+        ];
+        push_all(&mut tx, &part1);
+        assert!(wait_until(Duration::from_secs(5), || ctrl.status().recording_now));
+
+        let part2 = vec![
+            RecorderFrame {
+                wet_l: 0.4,
+                wet_r: 0.4,
+                dry: 0.2,
+            };
+            24_000
+        ];
+        push_all(&mut tx, &part2);
+        ctrl.shutdown();
+        handle.join().expect("join recorder thread");
+
+        // Re-enabling after shutdown must return an error.
+        assert!(ctrl.set_enabled(true).is_err());
+
+        let takes = ctrl.list_takes();
+        assert_eq!(takes.len(), 1);
+        let path = ctrl.resolve_take_path(&takes[0].filename).unwrap();
+        let reader = hound::WavReader::open(&path).unwrap();
+        let frames = reader.duration() as usize;
+        assert_eq!(
+            frames,
+            28_800 + 24_000,
+            "shutdown must flush all buffered frames before finalizing (got {frames})"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sample_rate_reconnect_drains_old_stream_at_old_rate_before_switching() {
+        let dir = unique_temp_dir("sr_reconnect");
+        let _ = fs::remove_dir_all(&dir);
+
+        let ctrl = Arc::new(AudioRecorderController::new(dir.clone()));
+        ctrl.set_sample_rate(48_000);
+        ctrl.set_channel_tag("rhythm");
+        ctrl.set_config(RecorderConfigUpdate {
+            enabled: Some(true),
+            record_dry_di: Some(false),
+            silence_thresh_db: Some(-55.0),
+            silence_stop_secs: Some(10.0),
+            ..Default::default()
+        })
+        .expect("enable recorder");
+
+        let mut tx48 = ctrl.attach_producer();
+        let stop = Arc::new(AtomicBool::new(false));
+        let handle = spawn_recorder_drain(Arc::clone(&ctrl), Arc::clone(&stop));
+
+        // 0.6 s @ 48 kHz -> active take opens at 48 kHz
+        let tone = RecorderFrame {
+            wet_l: 0.35,
+            wet_r: 0.35,
+            dry: 0.2,
+        };
+        push_all(&mut tx48, &vec![tone; 28_800]);
+        assert!(wait_until(Duration::from_secs(5), || ctrl.status().recording_now));
+
+        // Push extra 0.2 s tail on old 48 kHz producer, then immediately reconnect at 96 kHz!
+        push_all(&mut tx48, &vec![tone; 9_600]);
+        ctrl.set_sample_rate(96_000);
+        let mut tx96 = ctrl.attach_producer();
+        push_all(&mut tx96, &vec![tone; 57_600]); // 0.6 s @ 96 kHz
+
+        assert!(wait_until(Duration::from_secs(5), || {
+            ctrl.takes_recorded.load(Ordering::Acquire) >= 1 && ctrl.status().recording_now
+        }));
+
+        ctrl.shutdown();
+        handle.join().expect("join recorder thread");
+
+        let takes = ctrl.list_takes();
+        assert_eq!(takes.len(), 2, "expected separate 48 kHz and 96 kHz takes, got {takes:?}");
+        let mut specs: Vec<(u32, u32)> = takes
+            .iter()
+            .map(|t| {
+                let p = ctrl.resolve_take_path(&t.filename).unwrap();
+                let r = hound::WavReader::open(&p).unwrap();
+                (r.spec().sample_rate, r.duration())
+            })
+            .collect();
+        specs.sort_by_key(|(sr, _)| *sr);
+        assert_eq!(specs[0], (48_000, 28_800 + 9_600), "old 48 kHz take lost tail frames: {specs:?}");
+        assert_eq!(specs[1], (96_000, 57_600), "new 96 kHz take frame count mismatch: {specs:?}");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

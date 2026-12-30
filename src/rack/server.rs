@@ -1,10 +1,12 @@
 //! Embedded Axum HTTP + WebSocket server serving the offline-ready Android PWA
 //! and handling real-time parameter updates, presets, and `.wav` cab IR uploads.
 
-use crate::dsp::cab::BuiltinCab;
+use crate::dsp::cab::{BuiltinCab, load_wav_ir};
 use crate::midi_map::MidiMap;
+use crate::preset::{ChannelBank, ObsidianPreset};
 use crate::rack::diagnostics::{
-    OfflineRenderRequest, lin_to_dbfs, render_offline_reamp, write_and_analyze_4tap,
+    MAX_IR_FILE_BYTES, OfflineRenderRequest, lin_to_dbfs, render_offline_reamp,
+    validate_confined_file, write_and_analyze_4tap,
 };
 use crate::rack::fcb1010::{
     FcbLayout, build_obsidian_layout, list_midi_output_ports, send_sysex_to_midi_port,
@@ -12,16 +14,50 @@ use crate::rack::fcb1010::{
 use crate::rack::recorder::RecorderConfigUpdate;
 use crate::rack::setlist::SetlistState;
 use crate::rack::state::{MidiLearnTarget, RackParams, RackShared, ServerEvent};
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::Router;
+use futures_core::Stream;
 use serde::Deserialize;
-use std::io::{Read, Seek, SeekFrom};
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::io::SeekFrom;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, ReadBuf};
+
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+const MAX_WS_MESSAGE_BYTES: usize = 64 * 1024;
+
+static ACTIVE_CAPTURES: LazyLock<Mutex<HashSet<usize>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+struct CaptureInFlightGuard(usize);
+
+impl CaptureInFlightGuard {
+    fn try_acquire(shared: &Arc<RackShared>) -> Option<Self> {
+        let key = Arc::as_ptr(shared) as usize;
+        let mut set = ACTIVE_CAPTURES.lock().ok()?;
+        if set.insert(key) {
+            Some(Self(key))
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for CaptureInFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = ACTIVE_CAPTURES.lock() {
+            set.remove(&self.0);
+        }
+    }
+}
 
 const INDEX_HTML: &str = include_str!("pwa/index.html");
 const STYLES_CSS: &str = include_str!("pwa/styles.css");
@@ -76,7 +112,7 @@ const MANIFEST_JSON: &str = r##"{
 }"##;
 
 const SERVICE_WORKER_JS: &str = r#"
-const CACHE = 'obsidian7-pwa-v17';
+const CACHE = 'obsidian7-pwa-v18';
 const ASSETS = [
   '/',
   '/styles.css',
@@ -105,7 +141,7 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || e.request.url.includes('/api/') || e.request.url.includes('/ws')) return;
-  e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
+  e.respondWith(fetch(e.request).catch(() => caches.match(e.request, { ignoreSearch: true })));
 });
 "#;
 
@@ -294,7 +330,10 @@ async fn serve_manifest() -> Response {
 
 async fn serve_sw() -> Response {
     (
-        [(header::CONTENT_TYPE, "application/javascript")],
+        [
+            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
         SERVICE_WORKER_JS,
     )
         .into_response()
@@ -367,7 +406,7 @@ async fn api_get_state(State(shared): State<Arc<RackShared>>) -> impl IntoRespon
 /// in the Ableton VST3/CLAP plugin or another Obsidian-7 rack.
 async fn api_export_preset(State(shared): State<Arc<RackShared>>) -> Response {
     let params = shared.params.read().map(|p| p.clone()).unwrap_or_default();
-    let ch = params.channel.clone();
+    let ch = ChannelBank::canonical_channel(&params.channel);
     let disposition = format!("attachment; filename=\"Obsidian7_{ch}.json\"");
     let json = serde_json::to_string_pretty(&params).unwrap_or_else(|_| "{}".to_string());
     (
@@ -386,149 +425,218 @@ async fn api_import_preset(
     State(shared): State<Arc<RackShared>>,
     mut multipart: Multipart,
 ) -> impl IntoResponse {
-    while let Ok(Some(field)) = multipart.next_field().await {
-        let fname = field
-            .file_name()
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "Imported_Preset.json".to_string());
-        if let Ok(bytes) = field.bytes().await {
-            let txt = match std::str::from_utf8(&bytes) {
-                Ok(s) => s,
-                Err(_) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "ok": false, "error": "Preset file is not valid UTF-8 JSON" })),
-                    );
-                }
-            };
-            let incoming_val: serde_json::Value = match serde_json::from_str(txt) {
-                Ok(v) => v,
-                Err(e) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "ok": false, "error": format!("Invalid JSON preset: {e}") })),
-                    );
-                }
-            };
-            let preset_name = incoming_val
-                .get("name")
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| {
-                    std::path::Path::new(&fname)
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("Imported Preset")
-                        .to_string()
-                });
+    let field = match multipart.next_field().await {
+        Ok(Some(f)) => f,
+        Ok(None) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": "No .json preset file received" })),
+            );
+        }
+        Err(e) => {
+            return (
+                e.status(),
+                Json(serde_json::json!({ "ok": false, "error": e.body_text() })),
+            );
+        }
+    };
+    let fname = field
+        .file_name()
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "Imported_Preset.json".to_string());
+    let bytes = match field.bytes().await {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                e.status(),
+                Json(serde_json::json!({ "ok": false, "error": e.body_text() })),
+            );
+        }
+    };
 
-            // Merge tone/FX fields into current RackParams while keeping rack-local FOH/IEM routing & click
-            let mut merged = shared.params.read().map(|p| p.clone()).unwrap_or_default();
-            let foh_trim = merged.foh_trim_db;
-            let foh_thump = merged.foh_room_thump;
-            let foh_mute = merged.foh_mute;
-            let iem_trim = merged.iem_trim_db;
-            let iem_thump = merged.iem_room_thump;
-            let iem_mute = merged.iem_mute;
-            let click_enabled = merged.click_enabled;
-            let click_meter = merged.click_meter.clone();
-            let click_level_db = merged.click_level_db;
-            let demo_loop = merged.demo_loop;
-            let mut preserved_bank = merged.channel_bank.clone();
-
-            if let Ok(mut parsed) = serde_json::from_value::<RackParams>(incoming_val.clone()) {
-                // Only preserve rack routing if the imported JSON came from the VST (didn't specify FOH/IEM)
-                let obj = incoming_val.as_object();
-                if obj.and_then(|o| o.get("foh_trim_db")).is_none() {
-                    parsed.foh_trim_db = foh_trim;
-                    parsed.foh_room_thump = foh_thump;
-                    parsed.foh_mute = foh_mute;
-                    parsed.iem_trim_db = iem_trim;
-                    parsed.iem_room_thump = iem_thump;
-                    parsed.iem_mute = iem_mute;
-                    parsed.demo_loop = demo_loop;
-                }
-                if obj.and_then(|o| o.get("click_enabled")).is_none() {
-                    parsed.click_enabled = click_enabled;
-                }
-                if obj.and_then(|o| o.get("click_meter")).is_none() {
-                    parsed.click_meter = click_meter;
-                }
-                if obj.and_then(|o| o.get("click_level_db")).is_none() {
-                    parsed.click_level_db = click_level_db;
-                }
-                parsed.clamp_all();
-                if obj.and_then(|o| o.get("channel_bank")).is_none() {
-                    *preserved_bank.get_mut(&parsed.tone.channel) =
-                        parsed.tone.capture_channel_strip();
-                    parsed.channel_bank = preserved_bank;
-                }
-                merged = parsed;
-            } else {
+        let txt = match std::str::from_utf8(&bytes) {
+            Ok(s) => s,
+            Err(_) => {
                 return (
                     StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "ok": false, "error": "JSON did not match Obsidian-7 preset fields" })),
+                    Json(serde_json::json!({ "ok": false, "error": "Preset file is not valid UTF-8 JSON" })),
                 );
             }
+        };
+        let incoming_val: serde_json::Value = match serde_json::from_str(txt) {
+            Ok(v) => v,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "ok": false, "error": format!("Invalid JSON preset: {e}") })),
+                );
+            }
+        };
+        let preset_name = incoming_val
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                Path::new(&fname)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Imported Preset")
+                    .to_string()
+            });
 
-            // Hot-swap cab IRs A & B (custom WAV if present locally on rack, otherwise built-in cab)
-            let custom_ok = merged
+        // Merge tone/FX fields into current RackParams while keeping rack-local FOH/IEM routing & click
+        let current = shared.params.read().map(|p| p.clone()).unwrap_or_default();
+        let foh_trim = current.foh_trim_db;
+        let foh_thump = current.foh_room_thump;
+        let foh_mute = current.foh_mute;
+        let iem_trim = current.iem_trim_db;
+        let iem_thump = current.iem_room_thump;
+        let iem_mute = current.iem_mute;
+        let click_enabled = current.click_enabled;
+        let click_meter = current.click_meter.clone();
+        let click_level_db = current.click_level_db;
+        let demo_loop = current.demo_loop;
+        let mut preserved_bank = current.channel_bank.clone();
+
+        let has_channel_bank = incoming_val
+            .as_object()
+            .and_then(|o| o.get("channel_bank"))
+            .is_some();
+
+        let mut merged = if let Ok(mut parsed) = serde_json::from_value::<RackParams>(incoming_val.clone()) {
+            // Only preserve rack routing if the imported JSON came from the VST (didn't specify FOH/IEM)
+            let obj = incoming_val.as_object();
+            if obj.and_then(|o| o.get("foh_trim_db")).is_none() {
+                parsed.foh_trim_db = foh_trim;
+                parsed.foh_room_thump = foh_thump;
+                parsed.foh_mute = foh_mute;
+                parsed.iem_trim_db = iem_trim;
+                parsed.iem_room_thump = iem_thump;
+                parsed.iem_mute = iem_mute;
+                parsed.demo_loop = demo_loop;
+            }
+            if obj.and_then(|o| o.get("click_enabled")).is_none() {
+                parsed.click_enabled = click_enabled;
+            }
+            if obj.and_then(|o| o.get("click_meter")).is_none() {
+                parsed.click_meter = click_meter;
+            }
+            if obj.and_then(|o| o.get("click_level_db")).is_none() {
+                parsed.click_level_db = click_level_db;
+            }
+            parsed.channel = ChannelBank::canonical_channel(&parsed.channel).to_string();
+            parsed.clamp_all();
+            parsed
+        } else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": "JSON did not match Obsidian-7 preset fields" })),
+            );
+        };
+
+        let shared_bg = shared.clone();
+        let preset_name_bg = preset_name.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            let ir_roots = [shared_bg.config_dir.join("irs")];
+            let sr = shared_bg
+                .telemetry
+                .sample_rate
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .max(8000.0) as f64;
+
+            // Validate and load Cab A / Cab B custom IRs strictly confined to `<config_dir>/irs/` (<= 8 MiB)
+            let loaded_a = merged
                 .custom_ir_path
-                .as_ref()
-                .map(|p| std::path::Path::new(p).is_file())
-                .unwrap_or(false);
-            if !custom_ok {
+                .as_deref()
+                .and_then(|p| validate_confined_file(Path::new(p), &ir_roots, MAX_IR_FILE_BYTES).ok())
+                .and_then(|canon| load_wav_ir(&canon, sr).ok().map(|l| (canon, l)));
+            if let Some((ref canon, ref ir)) = loaded_a {
+                merged.custom_ir_path = Some(canon.to_string_lossy().to_string());
+                merged.active_ir_name = ir.name.clone();
+            } else {
                 merged.custom_ir_path = None;
                 merged.active_ir_name = merged.builtin_cab_enum().name().to_string();
             }
-            let custom_b_ok = merged
+
+            let loaded_b = merged
                 .custom_ir_b_path
-                .as_ref()
-                .map(|p| std::path::Path::new(p).is_file())
-                .unwrap_or(false);
-            if !custom_b_ok {
+                .as_deref()
+                .and_then(|p| validate_confined_file(Path::new(p), &ir_roots, MAX_IR_FILE_BYTES).ok())
+                .and_then(|canon| load_wav_ir(&canon, sr).ok().map(|l| (canon, l)));
+            if let Some((ref canon, ref ir_b)) = loaded_b {
+                merged.custom_ir_b_path = Some(canon.to_string_lossy().to_string());
+                merged.active_ir_b_name = ir_b.name.clone();
+            } else {
                 merged.custom_ir_b_path = None;
                 merged.active_ir_b_name = merged.builtin_cab_b_enum().name().to_string();
             }
 
-            if let Ok(mut guard) = shared.params.write() {
-                *guard = merged.clone();
-            }
-            shared.recorder.set_channel_tag(&merged.channel);
-            if custom_ok {
-                if let Some(p) = merged.custom_ir_path.as_deref()
-                    && let Ok(bytes) = std::fs::read(p)
-                {
-                    let _ = shared.load_custom_ir_bytes(p, &bytes);
-                }
+            // Snapshot or sanitize channel_bank AFTER IR path validation so no broken/unconfined paths persist.
+            if !has_channel_bank {
+                *preserved_bank.get_mut(&merged.tone.channel) = merged.tone.capture_channel_strip();
+                merged.channel_bank = preserved_bank;
             } else {
-                shared.load_builtin_cab(merged.builtin_cab_enum());
-            }
-            if custom_b_ok {
-                if let Some(p) = merged.custom_ir_b_path.as_deref()
-                    && let Ok(bytes) = std::fs::read(p)
-                {
-                    let _ = shared.load_custom_ir_b_bytes(p, &bytes);
+                for strip in [
+                    &mut merged.channel_bank.acoustic,
+                    &mut merged.channel_bank.clean,
+                    &mut merged.channel_bank.crunch,
+                    &mut merged.channel_bank.rhythm,
+                    &mut merged.channel_bank.lead,
+                ] {
+                    if let Some(p) = strip.custom_ir_path.as_deref() {
+                        match validate_confined_file(Path::new(p), &ir_roots, MAX_IR_FILE_BYTES) {
+                            Ok(canon) => strip.custom_ir_path = Some(canon.to_string_lossy().to_string()),
+                            Err(_) => {
+                                strip.custom_ir_path = None;
+                                strip.active_ir_name = strip.builtin_cab_enum().name().to_string();
+                            }
+                        }
+                    }
+                    if let Some(p) = strip.custom_ir_b_path.as_deref() {
+                        match validate_confined_file(Path::new(p), &ir_roots, MAX_IR_FILE_BYTES) {
+                            Ok(canon) => strip.custom_ir_b_path = Some(canon.to_string_lossy().to_string()),
+                            Err(_) => {
+                                strip.custom_ir_b_path = None;
+                                strip.active_ir_b_name = strip.builtin_cab_b_enum().name().to_string();
+                            }
+                        }
+                    }
                 }
-            } else {
-                shared.load_builtin_cab_b(merged.builtin_cab_b_enum());
             }
 
-            let _ = shared.save_user_preset(&preset_name);
-            shared.save_last_state();
-            shared.broadcast_state();
-            shared.broadcast_notice("ok", format!("Imported preset: {preset_name}"));
+            if let Ok(mut guard) = shared_bg.params.write() {
+                *guard = merged.clone();
+            }
+            shared_bg.recorder.set_channel_tag(&merged.channel);
+            if let Some((_, ir)) = loaded_a {
+                shared_bg.push_ir(ir.samples);
+            } else {
+                shared_bg.load_builtin_cab(merged.builtin_cab_enum());
+            }
+            if let Some((_, ir_b)) = loaded_b {
+                shared_bg.push_ir_b(ir_b.samples);
+            } else {
+                shared_bg.load_builtin_cab_b(merged.builtin_cab_b_enum());
+            }
+
+            let _ = shared_bg.save_user_preset(&preset_name_bg);
+            shared_bg.save_last_state();
+            shared_bg.broadcast_state();
+            shared_bg.broadcast_notice("ok", format!("Imported preset: {preset_name_bg}"));
+        })
+        .await;
+
+        if let Err(e) = res {
             return (
-                StatusCode::OK,
-                Json(serde_json::json!({ "ok": true, "name": preset_name })),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "ok": false, "error": format!("Import task failed: {e}") })),
             );
         }
-    }
-    (
-        StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({ "ok": false, "error": "No .json preset file received" })),
-    )
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "name": preset_name })),
+        )
 }
 
 async fn api_export_setlist(State(shared): State<Arc<RackShared>>) -> Response {
@@ -551,49 +659,61 @@ async fn api_import_setlist(
     State(shared): State<Arc<RackShared>>,
     mut multipart: Multipart,
 ) -> impl IntoResponse {
-    while let Ok(Some(field)) = multipart.next_field().await {
-        if let Ok(bytes) = field.bytes().await {
-            let txt = match std::str::from_utf8(&bytes) {
-                Ok(s) => s,
-                Err(_) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "ok": false, "error": "Setlist file is not valid UTF-8" })),
-                    );
+    let field = match multipart.next_field().await {
+        Ok(Some(f)) => f,
+        Ok(None) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": "No setlist .json file received" })),
+            );
+        }
+        Err(e) => {
+            return (
+                e.status(),
+                Json(serde_json::json!({ "ok": false, "error": e.body_text() })),
+            );
+        }
+    };
+    let bytes = match field.bytes().await {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                e.status(),
+                Json(serde_json::json!({ "ok": false, "error": e.body_text() })),
+            );
+        }
+    };
+    let txt = match std::str::from_utf8(&bytes) {
+        Ok(s) => s,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": "Setlist file is not valid UTF-8" })),
+            );
+        }
+    };
+    match serde_json::from_str::<SetlistState>(txt) {
+        Ok(sl) => {
+            let count = sl.songs.len();
+            match shared.replace_setlist(sl) {
+                Ok(()) => {
+                    shared.broadcast_notice("ok", format!("Imported setlist ({count} songs)"));
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({ "ok": true, "songs": count })),
+                    )
                 }
-            };
-            match serde_json::from_str::<SetlistState>(txt) {
-                Ok(sl) => {
-                    let count = sl.songs.len();
-                    match shared.replace_setlist(sl) {
-                        Ok(()) => {
-                            shared.broadcast_notice("ok", format!("Imported setlist ({count} songs)"));
-                            return (
-                                StatusCode::OK,
-                                Json(serde_json::json!({ "ok": true, "songs": count })),
-                            );
-                        }
-                        Err(e) => {
-                            return (
-                                StatusCode::INTERNAL_SERVER_ERROR,
-                                Json(serde_json::json!({ "ok": false, "error": e })),
-                            );
-                        }
-                    }
-                }
-                Err(e) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "ok": false, "error": format!("Invalid setlist JSON: {e}") })),
-                    );
-                }
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "ok": false, "error": e })),
+                ),
             }
         }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": format!("Invalid setlist JSON: {e}") })),
+        ),
     }
-    (
-        StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({ "ok": false, "error": "No setlist .json file received" })),
-    )
 }
 
 async fn api_get_midi_map(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
@@ -648,45 +768,61 @@ async fn api_import_midi_map(
     State(shared): State<Arc<RackShared>>,
     mut multipart: Multipart,
 ) -> impl IntoResponse {
-    while let Ok(Some(field)) = multipart.next_field().await {
-        if let Ok(bytes) = field.bytes().await {
-            let txt = match std::str::from_utf8(&bytes) {
-                Ok(s) => s,
-                Err(_) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "ok": false, "error": "MIDI map file is not valid UTF-8" })),
-                    );
-                }
-            };
-            let parsed: MidiMap = match serde_json::from_str(txt) {
-                Ok(m) => m,
-                Err(e) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "ok": false, "error": format!("Invalid MIDI map JSON: {e}") })),
-                    );
-                }
-            };
-            return match shared.replace_midi_map(parsed) {
-                Ok(saved) => {
-                    shared.broadcast_notice("ok", "Imported MIDI map (live)");
-                    (
-                        StatusCode::OK,
-                        Json(serde_json::json!({ "ok": true, "midi_map": saved })),
-                    )
-                }
-                Err(e) => (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "ok": false, "error": e })),
-                ),
-            };
+    let field = match multipart.next_field().await {
+        Ok(Some(f)) => f,
+        Ok(None) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": "No MIDI map .json file received" })),
+            );
         }
+        Err(e) => {
+            return (
+                e.status(),
+                Json(serde_json::json!({ "ok": false, "error": e.body_text() })),
+            );
+        }
+    };
+    let bytes = match field.bytes().await {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                e.status(),
+                Json(serde_json::json!({ "ok": false, "error": e.body_text() })),
+            );
+        }
+    };
+    let txt = match std::str::from_utf8(&bytes) {
+        Ok(s) => s,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": "MIDI map file is not valid UTF-8" })),
+            );
+        }
+    };
+    let parsed: MidiMap = match serde_json::from_str(txt) {
+        Ok(m) => m,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": format!("Invalid MIDI map JSON: {e}") })),
+            );
+        }
+    };
+    match shared.replace_midi_map(parsed) {
+        Ok(saved) => {
+            shared.broadcast_notice("ok", "Imported MIDI map (live)");
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "midi_map": saved })),
+            )
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        ),
     }
-    (
-        StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({ "ok": false, "error": "No MIDI map .json file received" })),
-    )
 }
 
 async fn api_reset_midi_map(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
@@ -709,66 +845,94 @@ async fn api_upload_ir(
     State(shared): State<Arc<RackShared>>,
     mut multipart: Multipart,
 ) -> impl IntoResponse {
-    while let Ok(Some(field)) = multipart.next_field().await {
-        let fname = field
-            .file_name()
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "custom.wav".to_string());
-        if let Ok(bytes) = field.bytes().await {
-            match shared.load_custom_ir_bytes(&fname, &bytes) {
-                Ok(label) => {
-                    shared.broadcast_notice("ok", format!("Loaded custom IR A: {label}"));
-                    return (
-                        StatusCode::OK,
-                        Json(serde_json::json!({ "ok": true, "name": label })),
-                    );
-                }
-                Err(err) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "ok": false, "error": err })),
-                    );
-                }
-            }
+    let field = match multipart.next_field().await {
+        Ok(Some(f)) => f,
+        Ok(None) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": "No .wav file received" })),
+            );
         }
+        Err(e) => {
+            return (
+                e.status(),
+                Json(serde_json::json!({ "ok": false, "error": e.body_text() })),
+            );
+        }
+    };
+    let fname = field
+        .file_name()
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "custom.wav".to_string());
+    let bytes = match field.bytes().await {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                e.status(),
+                Json(serde_json::json!({ "ok": false, "error": e.body_text() })),
+            );
+        }
+    };
+    match shared.load_custom_ir_bytes(&fname, &bytes) {
+        Ok(label) => {
+            shared.broadcast_notice("ok", format!("Loaded custom IR A: {label}"));
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "name": label })),
+            )
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        ),
     }
-    (
-        StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({ "ok": false, "error": "No .wav file received" })),
-    )
 }
 
 async fn api_upload_ir_b(
     State(shared): State<Arc<RackShared>>,
     mut multipart: Multipart,
 ) -> impl IntoResponse {
-    while let Ok(Some(field)) = multipart.next_field().await {
-        let fname = field
-            .file_name()
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "custom_b.wav".to_string());
-        if let Ok(bytes) = field.bytes().await {
-            match shared.load_custom_ir_b_bytes(&fname, &bytes) {
-                Ok(label) => {
-                    shared.broadcast_notice("ok", format!("Loaded custom IR B: {label}"));
-                    return (
-                        StatusCode::OK,
-                        Json(serde_json::json!({ "ok": true, "name": label })),
-                    );
-                }
-                Err(err) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "ok": false, "error": err })),
-                    );
-                }
-            }
+    let field = match multipart.next_field().await {
+        Ok(Some(f)) => f,
+        Ok(None) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": "No .wav file received" })),
+            );
         }
+        Err(e) => {
+            return (
+                e.status(),
+                Json(serde_json::json!({ "ok": false, "error": e.body_text() })),
+            );
+        }
+    };
+    let fname = field
+        .file_name()
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "custom_b.wav".to_string());
+    let bytes = match field.bytes().await {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                e.status(),
+                Json(serde_json::json!({ "ok": false, "error": e.body_text() })),
+            );
+        }
+    };
+    match shared.load_custom_ir_b_bytes(&fname, &bytes) {
+        Ok(label) => {
+            shared.broadcast_notice("ok", format!("Loaded custom IR B: {label}"));
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "name": label })),
+            )
+        }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        ),
     }
-    (
-        StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({ "ok": false, "error": "No .wav file received" })),
-    )
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -1005,8 +1169,10 @@ async fn api_set_recorder(
     Json(update): Json<RecorderConfigUpdate>,
 ) -> Response {
     let toggled = update.enabled;
-    match shared.recorder.set_config(update) {
-        Ok(status) => {
+    let shared_bg = shared.clone();
+    let res = tokio::task::spawn_blocking(move || shared_bg.recorder.set_config(update)).await;
+    match res {
+        Ok(Ok(status)) => {
             if let Some(en) = toggled {
                 shared.broadcast_notice(
                     if en { "ok" } else { "info" },
@@ -1019,9 +1185,14 @@ async fn api_set_recorder(
             }
             (StatusCode::OK, Json(status)).into_response()
         }
-        Err(err) => (
+        Ok(Err(err)) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": err })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("Recorder config task failed: {err}") })),
         )
             .into_response(),
     }
@@ -1044,53 +1215,125 @@ async fn api_list_recordings(State(shared): State<Arc<RackShared>>) -> impl Into
     }))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ByteRangeOutcome {
+    Valid(u64, u64),
+    Unsatisfiable,
+    /// Unsupported range unit, multi-range, or malformed syntax: per RFC 9110 §14.1–14.2, ignore
+    /// the `Range` header and serve `200 OK` with the full representation.
+    Ignore,
+}
+
+fn parse_ascii_u64(s: &str) -> Option<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
 /// Parse a single RFC 9110 `Range: bytes=...` header value against `file_len`.
-fn parse_byte_range(range_header: &str, file_len: u64) -> Option<(u64, u64)> {
-    if file_len == 0 {
-        return None;
+fn parse_byte_range(range_header: &str, file_len: u64) -> ByteRangeOutcome {
+    let trimmed = range_header.trim();
+    let Some((unit, spec)) = trimmed.split_once('=') else {
+        return ByteRangeOutcome::Ignore;
+    };
+    if !unit.trim().eq_ignore_ascii_case("bytes") {
+        return ByteRangeOutcome::Ignore;
     }
-    let spec = range_header.trim().strip_prefix("bytes=")?;
-    if spec.contains(',') {
-        return None;
+    let spec = spec.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return ByteRangeOutcome::Ignore;
     }
-    let (start_s, end_s) = spec.split_once('-')?;
+    let Some((start_s, end_s)) = spec.split_once('-') else {
+        return ByteRangeOutcome::Ignore;
+    };
     let start_s = start_s.trim();
     let end_s = end_s.trim();
 
     if start_s.is_empty() {
-        let suffix: u64 = end_s.parse().ok()?;
-        if suffix == 0 {
-            return None;
+        let Some(suffix) = parse_ascii_u64(end_s) else {
+            return ByteRangeOutcome::Ignore;
+        };
+        if suffix == 0 || file_len == 0 {
+            return ByteRangeOutcome::Unsatisfiable;
         }
         let start = file_len.saturating_sub(suffix);
-        return Some((start, file_len - 1));
+        return ByteRangeOutcome::Valid(start, file_len - 1);
     }
 
-    let start: u64 = start_s.parse().ok()?;
-    if start >= file_len {
-        return None;
-    }
-    let end = if end_s.is_empty() {
-        file_len - 1
-    } else {
-        let parsed_end: u64 = end_s.parse().ok()?;
-        if parsed_end < start {
-            return None;
-        }
-        parsed_end.min(file_len - 1)
+    let Some(start) = parse_ascii_u64(start_s) else {
+        return ByteRangeOutcome::Ignore;
     };
-    Some((start, end))
+    if end_s.is_empty() {
+        if file_len == 0 || start >= file_len {
+            return ByteRangeOutcome::Unsatisfiable;
+        }
+        return ByteRangeOutcome::Valid(start, file_len - 1);
+    }
+
+    let Some(parsed_end) = parse_ascii_u64(end_s) else {
+        return ByteRangeOutcome::Ignore;
+    };
+    if parsed_end < start {
+        return ByteRangeOutcome::Ignore;
+    }
+    if file_len == 0 || start >= file_len {
+        return ByteRangeOutcome::Unsatisfiable;
+    }
+    ByteRangeOutcome::Valid(start, parsed_end.min(file_len - 1))
 }
 
-struct StreamReadResult {
-    status: StatusCode,
-    range_bounds: Option<(u64, u64)>,
-    file_len: u64,
-    body: Vec<u8>,
+struct FileChunkStream {
+    first: Option<Bytes>,
+    file: tokio::fs::File,
+    remaining: u64,
+    buf: Vec<u8>,
 }
 
-/// Stream or download a recorded 24-bit WAV take with full HTTP `Range` (`206 Partial Content`)
-/// support for smooth browser `<audio>` seeking (`GET /api/recordings/{name}?download=1`).
+impl Stream for FileChunkStream {
+    type Item = Result<Bytes, std::io::Error>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        if let Some(chunk) = this.first.take() {
+            return Poll::Ready(Some(Ok(chunk)));
+        }
+        if this.remaining == 0 {
+            return Poll::Ready(None);
+        }
+        let to_read = (this.remaining as usize).min(this.buf.len());
+        let mut read_buf = ReadBuf::new(&mut this.buf[..to_read]);
+        match Pin::new(&mut this.file).poll_read(cx, &mut read_buf) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(e)) => {
+                this.remaining = 0;
+                Poll::Ready(Some(Err(e)))
+            }
+            Poll::Ready(Ok(())) => {
+                let n = read_buf.filled().len();
+                if n == 0 {
+                    this.remaining = 0;
+                    Poll::Ready(None)
+                } else {
+                    this.remaining = this.remaining.saturating_sub(n as u64);
+                    Poll::Ready(Some(Ok(Bytes::copy_from_slice(read_buf.filled()))))
+                }
+            }
+        }
+    }
+}
+
+fn range_not_satisfiable_response(file_len: u64) -> Response {
+    let mut resp_headers = HeaderMap::new();
+    resp_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Ok(val) = HeaderValue::from_str(&format!("bytes */{file_len}")) {
+        resp_headers.insert(header::CONTENT_RANGE, val);
+    }
+    (StatusCode::RANGE_NOT_SATISFIABLE, resp_headers).into_response()
+}
+
+/// Stream or download a recorded 24-bit WAV take with bounded 64 KiB async chunk streaming
+/// and full RFC 9110 HTTP `Range` (`206 Partial Content`) support (`GET /api/recordings/{name}?download=1`).
 async fn api_stream_recording(
     State(shared): State<Arc<RackShared>>,
     AxumPath(name): AxumPath<String>,
@@ -1114,92 +1357,82 @@ async fn api_stream_recording(
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
 
-    let read_res = tokio::task::spawn_blocking(move || -> Result<StreamReadResult, String> {
-        let mut file = std::fs::File::open(&path)
-            .map_err(|e| format!("Failed opening recording '{}': {e}", path.display()))?;
-        let file_len = file
-            .metadata()
-            .map_err(|e| format!("Failed reading recording metadata: {e}"))?
-            .len();
-
-        if let Some(ref rh) = range_hdr {
-            let Some((start, end)) = parse_byte_range(rh, file_len) else {
-                return Ok(StreamReadResult {
-                    status: StatusCode::RANGE_NOT_SATISFIABLE,
-                    range_bounds: None,
-                    file_len,
-                    body: Vec::new(),
-                });
-            };
-            let chunk_len = (end - start + 1) as usize;
-            file.seek(SeekFrom::Start(start))
-                .map_err(|e| format!("Seek failed: {e}"))?;
-            let mut buf = Vec::with_capacity(chunk_len);
-            file.take(chunk_len as u64)
-                .read_to_end(&mut buf)
-                .map_err(|e| format!("Read failed: {e}"))?;
-            let actual_end = if buf.is_empty() {
-                start
-            } else {
-                start + (buf.len() as u64) - 1
-            };
-            Ok(StreamReadResult {
-                status: StatusCode::PARTIAL_CONTENT,
-                range_bounds: Some((start, actual_end)),
-                file_len,
-                body: buf,
-            })
-        } else {
-            let mut buf = Vec::with_capacity(file_len as usize);
-            file.read_to_end(&mut buf)
-                .map_err(|e| format!("Read failed: {e}"))?;
-            Ok(StreamReadResult {
-                status: StatusCode::OK,
-                range_bounds: None,
-                file_len,
-                body: buf,
-            })
-        }
-    })
-    .await;
-
-    let StreamReadResult {
-        status,
-        range_bounds,
-        file_len,
-        body,
-    } = match read_res {
-        Ok(Ok(v)) => v,
-        Ok(Err(err)) => {
+    let mut file = match tokio::fs::File::open(&path).await {
+        Ok(f) => f,
+        Err(e) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": err })),
+                Json(serde_json::json!({ "error": format!("Failed opening recording '{}': {e}", path.display()) })),
             )
                 .into_response();
         }
-        Err(err) => {
+    };
+    let file_len = match file.metadata().await {
+        Ok(m) => m.len(),
+        Err(e) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": format!("Stream task failed: {err}") })),
+                Json(serde_json::json!({ "error": format!("Failed reading recording metadata: {e}") })),
             )
                 .into_response();
         }
     };
 
-    if status == StatusCode::RANGE_NOT_SATISFIABLE {
-        let mut resp_headers = HeaderMap::new();
-        resp_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-        if let Ok(val) = HeaderValue::from_str(&format!("bytes */{file_len}")) {
-            resp_headers.insert(header::CONTENT_RANGE, val);
+    let (status, content_len, range_bounds, first_chunk, remaining) = if let Some(ref rh) = range_hdr {
+        match parse_byte_range(rh, file_len) {
+            ByteRangeOutcome::Unsatisfiable => return range_not_satisfiable_response(file_len),
+            ByteRangeOutcome::Ignore => (StatusCode::OK, file_len, None, None, file_len),
+            ByteRangeOutcome::Valid(start, end) => {
+                if let Err(e) = file.seek(SeekFrom::Start(start)).await {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": format!("Seek failed: {e}") })),
+                    )
+                        .into_response();
+                }
+                let requested = end - start + 1;
+                let probe_cap = (requested as usize).min(STREAM_CHUNK_BYTES);
+                let mut probe = vec![0u8; probe_cap];
+                let n = match file.read(&mut probe).await {
+                    Ok(n) => n,
+                    Err(e) => {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(serde_json::json!({ "error": format!("Read failed: {e}") })),
+                        )
+                            .into_response();
+                    }
+                };
+                if n == 0 {
+                    // Active take was truncated below `start` between `metadata()` and `read()`.
+                    let actual_len = file.metadata().await.map(|m| m.len()).unwrap_or(0);
+                    return range_not_satisfiable_response(actual_len);
+                }
+                probe.truncate(n);
+                let (actual_len, actual_end, rem) = if (n as u64) < requested && n < probe_cap {
+                    // Hit early EOF within the first chunk (active take shrunk slightly).
+                    (n as u64, start + (n as u64) - 1, 0u64)
+                } else {
+                    (requested, end, requested - (n as u64))
+                };
+                (
+                    StatusCode::PARTIAL_CONTENT,
+                    actual_len,
+                    Some((start, actual_end)),
+                    Some(Bytes::from(probe)),
+                    rem,
+                )
+            }
         }
-        return (StatusCode::RANGE_NOT_SATISFIABLE, resp_headers).into_response();
-    }
+    } else {
+        (StatusCode::OK, file_len, None, None, file_len)
+    };
 
     let mut resp_headers = HeaderMap::new();
     resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/wav"));
     resp_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    if let Ok(val) = HeaderValue::from_str(&body.len().to_string()) {
+    if let Ok(val) = HeaderValue::from_str(&content_len.to_string()) {
         resp_headers.insert(header::CONTENT_LENGTH, val);
     }
     if let Some((start, end)) = range_bounds
@@ -1213,7 +1446,13 @@ async fn api_stream_recording(
         resp_headers.insert(header::CONTENT_DISPOSITION, val);
     }
 
-    (status, resp_headers, body).into_response()
+    let stream = FileChunkStream {
+        first: first_chunk,
+        file,
+        remaining,
+        buf: vec![0u8; STREAM_CHUNK_BYTES],
+    };
+    (status, resp_headers, Body::from_stream(stream)).into_response()
 }
 
 /// Delete a recorded take (and its paired `_di.wav` if present) and return updated status & takes.
@@ -1401,6 +1640,12 @@ async fn api_capture_audio(
     Query(q): Query<CaptureQuery>,
 ) -> impl IntoResponse {
     use std::sync::atomic::Ordering;
+    let Some(_capture_guard) = CaptureInFlightGuard::try_acquire(&shared) else {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "ok": false, "error": "A 4-tap capture is already in progress" })),
+        );
+    };
     let secs = q.secs.unwrap_or(10).clamp(2, 30) as usize;
     let sr = shared
         .telemetry
@@ -1531,15 +1776,40 @@ async fn api_radio_silence(State(shared): State<Arc<RackShared>>) -> impl IntoRe
 
     #[cfg(target_os = "linux")]
     {
+        let shared_bg = shared.clone();
         // Delay 450 ms so the HTTP response & WebSocket toast reach Android before wlan0 drops
-        tokio::spawn(async {
+        tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(450)).await;
-            let _ = std::process::Command::new("sudo")
-                .args(["-n", "rfkill", "block", "wifi"])
-                .status();
-            let _ = std::process::Command::new("sudo")
-                .args(["-n", "nmcli", "radio", "wifi", "off"])
-                .status();
+            let res = tokio::task::spawn_blocking(|| {
+                let r1 = std::process::Command::new("sudo")
+                    .args(["-n", "rfkill", "block", "wifi"])
+                    .status();
+                let r2 = std::process::Command::new("sudo")
+                    .args(["-n", "nmcli", "radio", "wifi", "off"])
+                    .status();
+                let ok1 = matches!(r1, Ok(s) if s.success());
+                let ok2 = matches!(r2, Ok(s) if s.success());
+                if ok1 || ok2 {
+                    Ok(())
+                } else {
+                    Err(format!("rfkill={r1:?}, nmcli={r2:?}"))
+                }
+            })
+            .await;
+            match res {
+                Ok(Ok(())) => {}
+                Ok(Err(detail)) => {
+                    eprintln!("Show Mode Wi-Fi silence failed: {detail}");
+                    shared_bg.broadcast_notice(
+                        "err",
+                        "Show Mode failed: could not silence Pi Wi-Fi radio (check sudoers/rfkill)",
+                    );
+                }
+                Err(e) => {
+                    eprintln!("Show Mode Wi-Fi silence task failed: {e}");
+                    shared_bg.broadcast_notice("err", "Show Mode Wi-Fi silence task failed");
+                }
+            }
         });
         (
             StatusCode::OK,
@@ -1568,12 +1838,40 @@ async fn api_radio_silence(State(shared): State<Arc<RackShared>>) -> impl IntoRe
 async fn api_radio_enable(State(shared): State<Arc<RackShared>>) -> impl IntoResponse {
     #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("sudo")
-            .args(["-n", "rfkill", "unblock", "wifi"])
-            .status();
-        let _ = std::process::Command::new("sudo")
-            .args(["-n", "nmcli", "radio", "wifi", "on"])
-            .status();
+        let res = tokio::task::spawn_blocking(|| {
+            let r1 = std::process::Command::new("sudo")
+                .args(["-n", "rfkill", "unblock", "wifi"])
+                .status();
+            let r2 = std::process::Command::new("sudo")
+                .args(["-n", "nmcli", "radio", "wifi", "on"])
+                .status();
+            let ok1 = matches!(r1, Ok(s) if s.success());
+            let ok2 = matches!(r2, Ok(s) if s.success());
+            if ok1 || ok2 {
+                Ok(())
+            } else {
+                Err(format!("rfkill={r1:?}, nmcli={r2:?}"))
+            }
+        })
+        .await;
+        match res {
+            Ok(Ok(())) => {}
+            Ok(Err(detail)) => {
+                let msg = format!("Failed to re-enable Wi-Fi radio ({detail})");
+                shared.broadcast_notice("err", msg.clone());
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "ok": false, "error": msg })),
+                );
+            }
+            Err(e) => {
+                let msg = format!("Wi-Fi enable task failed: {e}");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "ok": false, "error": msg })),
+                );
+            }
+        }
     }
     shared.broadcast_notice("ok", "Wi-Fi radio re-enabled (UNII-1 Ch 36 @ 4 dBm)");
     (
@@ -1586,11 +1884,12 @@ async fn ws_upgrade(
     ws: WebSocketUpgrade,
     State(shared): State<Arc<RackShared>>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_ws(socket, shared))
+    ws.max_message_size(MAX_WS_MESSAGE_BYTES)
+        .max_frame_size(MAX_WS_MESSAGE_BYTES)
+        .on_upgrade(move |socket| handle_ws(socket, shared))
 }
 
-async fn handle_ws(mut socket: WebSocket, shared: Arc<RackShared>) {
-    // 1. Send immediate initial state snapshot
+async fn send_full_state(socket: &mut WebSocket, shared: &RackShared) -> Result<(), ()> {
     let init_params = shared.params.read().map(|p| p.clone()).unwrap_or_default();
     let init_presets: Vec<String> = shared
         .presets
@@ -1608,14 +1907,24 @@ async fn handle_ws(mut socket: WebSocket, shared: Arc<RackShared>) {
         midi_learn: init_midi_learn,
     }) && socket.send(Message::Text(txt.into())).await.is_err()
     {
+        return Err(());
+    }
+    Ok(())
+}
+
+async fn handle_ws(mut socket: WebSocket, shared: Arc<RackShared>) {
+    // 1. Send immediate initial state snapshot
+    if send_full_state(&mut socket, &shared).await.is_err() {
         return;
     }
 
     let mut rx = shared.ws_tx.subscribe();
     let mut ticker = tokio::time::interval(Duration::from_millis(45)); // ~22 Hz smooth meters
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
+            // SEAM: select! on shared.shutdown_tx.subscribe()
             _ = ticker.tick() => {
                 let snap = shared.telemetry_snapshot();
                 if let Ok(txt) = serde_json::to_string(&ServerEvent::Telemetry(snap))
@@ -1624,19 +1933,33 @@ async fn handle_ws(mut socket: WebSocket, shared: Arc<RackShared>) {
                     break;
                 }
             }
-            Ok(broadcast_msg) = rx.recv() => {
-                if socket.send(Message::Text(broadcast_msg.into())).await.is_err() {
-                    break;
+            res = rx.recv() => {
+                match res {
+                    Ok(broadcast_msg) => {
+                        if socket.send(Message::Text(broadcast_msg.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if send_full_state(&mut socket, &shared).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
             incoming = socket.recv() => {
                 match incoming {
                     Some(Ok(Message::Text(txt))) => {
                         if let Ok(cmd) = serde_json::from_str::<ClientCommand>(&txt) {
-                            apply_client_command(&shared, cmd);
+                            let shared_bg = shared.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                apply_client_command(&shared_bg, cmd);
+                            })
+                            .await;
                         }
                     }
-                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     _ => {}
                 }
             }
@@ -1645,8 +1968,10 @@ async fn handle_ws(mut socket: WebSocket, shared: Arc<RackShared>) {
 }
 
 /// Shared partial-patch applier used by both WebSocket `ClientCommand::Patch` and HTTP `POST /api/patch`.
-/// Automatically hot-swaps built-in cab IRs if `builtin_cab` changed, keeps `demo_loop` and
-/// `reamp_captured_di` mutually exclusive, and supports `channel_with_defaults` / `factory_preset`.
+/// Stages all changes on a candidate `RackParams` before committing so invalid fields never leave
+/// partial mutations, hot-swaps built-in cab IRs (clearing `custom_ir[_b]_path` when patched),
+/// keeps `demo_loop` and `reamp_captured_di` mutually exclusive, and supports
+/// `channel_with_defaults` / `factory_preset`.
 fn apply_params_patch(
     shared: &RackShared,
     values: &serde_json::Value,
@@ -1654,20 +1979,6 @@ fn apply_params_patch(
     let src = values
         .as_object()
         .ok_or_else(|| "Patch payload must be a JSON object".to_string())?;
-
-    if let Some(fid) = src.get("factory_preset").and_then(|v| v.as_str()) {
-        shared.load_factory_preset(fid)?;
-    }
-    if let Some(ch) = src.get("channel_with_defaults").and_then(|v| v.as_str()) {
-        let cab_swap = shared.params.write().ok().map(|mut p| {
-            let cab = p.apply_channel_defaults(ch);
-            (cab, p.builtin_cab_b_enum())
-        });
-        if let Some((cab, cab_b)) = cab_swap {
-            shared.load_builtin_cab(cab);
-            shared.load_builtin_cab_b(cab_b);
-        }
-    }
 
     let has_di = shared
         .captured_di
@@ -1678,16 +1989,35 @@ fn apply_params_patch(
     let mut cab_to_load: Option<BuiltinCab> = None;
     let mut cab_b_to_load: Option<BuiltinCab> = None;
     let mut realign_b = false;
+
     let updated = {
         let mut guard = shared
             .params
             .write()
             .map_err(|_| "Params lock poisoned".to_string())?;
-        let prev_cab = guard.builtin_cab.clone();
-        let prev_cab_b = guard.builtin_cab_b.clone();
-        let prev_align = guard.cab_auto_align;
+        let mut staged = guard.clone();
+        let orig_align = staged.cab_auto_align;
+        let mut forced_cab_reload = false;
+
+        if let Some(fid) = src.get("factory_preset").and_then(|v| v.as_str()) {
+            let preset = ObsidianPreset::factory_preset(fid)
+                .ok_or_else(|| format!("Unknown factory preset '{fid}'"))?;
+            staged.tone = preset;
+            staged.clamp_all();
+            let strip = staged.tone.capture_channel_strip();
+            let ch = staged.tone.channel.clone();
+            *staged.channel_bank.get_mut(&ch) = strip;
+            forced_cab_reload = true;
+        }
+        if let Some(ch) = src.get("channel_with_defaults").and_then(|v| v.as_str()) {
+            let _ = staged.apply_channel_defaults(ch);
+            forced_cab_reload = true;
+        }
+
+        let prev_cab = staged.builtin_cab.clone();
+        let prev_cab_b = staged.builtin_cab_b.clone();
         let mut current_val =
-            serde_json::to_value(&*guard).map_err(|e| format!("Serialize error: {e}"))?;
+            serde_json::to_value(&staged).map_err(|e| format!("Serialize error: {e}"))?;
         if let Some(dst) = current_val.as_object_mut() {
             for (k, v) in src {
                 if k == "channel_with_defaults" || k == "factory_preset" {
@@ -1709,18 +2039,28 @@ fn apply_params_patch(
             next.reamp_captured_di = false;
         }
 
-        if next.builtin_cab != prev_cab {
+        next.channel = ChannelBank::canonical_channel(&next.channel).to_string();
+
+        let patched_cab_a = src.contains_key("builtin_cab") && !src.contains_key("custom_ir_path");
+        let patched_cab_b =
+            src.contains_key("builtin_cab_b") && !src.contains_key("custom_ir_b_path");
+
+        if forced_cab_reload || next.builtin_cab != prev_cab || (patched_cab_a && next.custom_ir_path.is_some()) {
             let builtin = next.builtin_cab_enum();
-            next.active_ir_name = builtin.name().to_string();
-            next.custom_ir_path = None;
+            if !src.contains_key("custom_ir_path") {
+                next.active_ir_name = builtin.name().to_string();
+                next.custom_ir_path = None;
+            }
             cab_to_load = Some(builtin);
         }
-        if next.builtin_cab_b != prev_cab_b {
+        if forced_cab_reload || next.builtin_cab_b != prev_cab_b || (patched_cab_b && next.custom_ir_b_path.is_some()) {
             let builtin_b = next.builtin_cab_b_enum();
-            next.active_ir_b_name = builtin_b.name().to_string();
-            next.custom_ir_b_path = None;
+            if !src.contains_key("custom_ir_b_path") {
+                next.active_ir_b_name = builtin_b.name().to_string();
+                next.custom_ir_b_path = None;
+            }
             cab_b_to_load = Some(builtin_b);
-        } else if next.cab_auto_align != prev_align {
+        } else if next.cab_auto_align != orig_align {
             realign_b = true;
         }
 
@@ -2202,6 +2542,268 @@ mod tests {
         )
         .await;
         assert_eq!(del_404.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn streaming_recording_chunks_rfc9110_ranges_and_zero_byte_416() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_stream_range_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let rec_dir = dir.join("recordings");
+        std::fs::create_dir_all(&rec_dir).unwrap();
+        let (shared, _rx, _rec) =
+            RackShared::new_with_all_options(dir.clone(), None, None, Some(rec_dir.clone()));
+
+        // Multi-chunk (> 64 KiB) take to exercise async FileChunkStream across multiple chunks.
+        let big_name = "rec_2026-01-02_03-04-05_rhythm.wav";
+        let big_data: Vec<u8> = (0..(STREAM_CHUNK_BYTES * 2 + 1234))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        std::fs::write(rec_dir.join(big_name), &big_data).unwrap();
+
+        // Empty 0-byte take -> Range must return 416.
+        let empty_name = "rec_2026-01-02_03-04-06_clean.wav";
+        std::fs::write(rec_dir.join(empty_name), b"").unwrap();
+
+        // Case-insensitive `Bytes=` multi-chunk range -> 206 Partial Content with exact slice.
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert(header::RANGE, HeaderValue::from_static("Bytes=100-90000"));
+        let resp = api_stream_recording(
+            State(shared.clone()),
+            AxumPath(big_name.to_string()),
+            Query(RecordingDownloadQuery::default()),
+            hdrs,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_RANGE).unwrap(),
+            &format!("bytes 100-90000/{}", big_data.len())
+        );
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body.as_ref(), &big_data[100..=90000]);
+
+        // Suffix range -> last 500 bytes.
+        let mut suf = HeaderMap::new();
+        suf.insert(header::RANGE, HeaderValue::from_static("bytes=-500"));
+        let resp_suf = api_stream_recording(
+            State(shared.clone()),
+            AxumPath(big_name.to_string()),
+            Query(RecordingDownloadQuery::default()),
+            suf,
+        )
+        .await;
+        assert_eq!(resp_suf.status(), StatusCode::PARTIAL_CONTENT);
+        let body_suf = axum::body::to_bytes(resp_suf.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body_suf.as_ref(), &big_data[big_data.len() - 500..]);
+
+        // Multi-range and non-bytes unit -> ignored per RFC 9110 §14.2 -> 200 OK full file.
+        for hdr_val in ["bytes=0-10, 20-30", "items=0-5", "bytes=+0-+10"] {
+            let mut h = HeaderMap::new();
+            h.insert(header::RANGE, HeaderValue::from_str(hdr_val).unwrap());
+            let r = api_stream_recording(
+                State(shared.clone()),
+                AxumPath(big_name.to_string()),
+                Query(RecordingDownloadQuery::default()),
+                h,
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::OK, "expected 200 OK for '{hdr_val}'");
+            let b = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(b.len(), big_data.len());
+        }
+
+        // 0-byte file with valid Range -> 416 Range Not Satisfiable.
+        let mut z = HeaderMap::new();
+        z.insert(header::RANGE, HeaderValue::from_static("bytes=0-10"));
+        let r_zero = api_stream_recording(
+            State(shared.clone()),
+            AxumPath(empty_name.to_string()),
+            Query(RecordingDownloadQuery::default()),
+            z,
+        )
+        .await;
+        assert_eq!(r_zero.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(
+            r_zero.headers().get(header::CONTENT_RANGE).unwrap(),
+            "bytes */0"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn patch_staging_is_atomic_and_export_canonicalizes_channel_and_sw_headers() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_server_hardening_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (shared, _rx, _rec) = RackShared::new_in_dir(dir.clone());
+
+        // Set a custom IR path and verify patching builtin_cab clears custom_ir_path.
+        {
+            let mut p = shared.params.write().unwrap();
+            p.custom_ir_path = Some(dir.join("irs").join("custom.wav").to_string_lossy().to_string());
+            p.builtin_cab = "obsidian_v30".to_string();
+        }
+        let updated = apply_params_patch(&shared, &serde_json::json!({ "builtin_cab": "obsidian_v30" }))
+            .expect("patch builtin_cab should succeed");
+        assert!(updated.custom_ir_path.is_none());
+
+        // Invalid sibling field alongside `channel_with_defaults` must NOT mutate live state.
+        let prev_ch = shared.params.read().unwrap().channel.clone();
+        let err = apply_params_patch(
+            &shared,
+            &serde_json::json!({ "channel_with_defaults": "lead", "gain": "not_a_number" }),
+        );
+        assert!(err.is_err());
+        assert_eq!(shared.params.read().unwrap().channel, prev_ch);
+
+        // Corrupted channel string is safely canonicalized in `api_export_preset`.
+        {
+            let mut p = shared.params.write().unwrap();
+            p.channel = "lead\"\r\nX-Injected: 1".to_string();
+        }
+        let export_resp = api_export_preset(State(shared.clone())).await;
+        assert_eq!(export_resp.status(), StatusCode::OK);
+        assert_eq!(
+            export_resp.headers().get(header::CONTENT_DISPOSITION).unwrap(),
+            "attachment; filename=\"Obsidian7_rhythm.json\""
+        );
+
+        // Service worker serves Cache-Control: no-cache and matches query strings offline.
+        let sw_resp = serve_sw().await;
+        assert_eq!(sw_resp.headers().get(header::CACHE_CONTROL).unwrap(), "no-cache");
+        assert!(SERVICE_WORKER_JS.contains("ignoreSearch: true"));
+
+        // Capture concurrency guard rejects overlapping captures with 409 Conflict.
+        let _hold = CaptureInFlightGuard::try_acquire(&shared).expect("first capture guard");
+        let conflict = api_capture_audio(State(shared.clone()), Query(CaptureQuery { secs: Some(2) }))
+            .await
+            .into_response();
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        drop(_hold);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn import_preset_confines_custom_ir_paths_and_avoids_duplicate_copy() {
+        use axum::extract::FromRequest;
+        use axum::http::Request;
+
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_import_ir_confinement_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let irs_dir = dir.join("irs");
+        std::fs::create_dir_all(&irs_dir).unwrap();
+        let (shared, _rx, _rec) = RackShared::new_in_dir(dir.clone());
+
+        // Create one valid WAV inside `<config_dir>/irs/` and one outside in `dir`.
+        let make_wav = |p: &Path| {
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: 48_000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            };
+            let mut w = hound::WavWriter::create(p, spec).unwrap();
+            for s in crate::dsp::cab::synthesize_builtin_ir(BuiltinCab::ObsidianV30, 48_000.0) {
+                w.write_sample(s).unwrap();
+            }
+            w.finalize().unwrap();
+        };
+        let inside_ir = irs_dir.join("LegitCab.wav");
+        let outside_ir = dir.join("secret_outside.wav");
+        make_wav(&inside_ir);
+        make_wav(&outside_ir);
+
+        let build_multipart = |json_body: String, st: &Arc<RackShared>| {
+            let boundary = "----o7testboundary";
+            let body = format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"p.json\"\r\nContent-Type: application/json\r\n\r\n{json_body}\r\n--{boundary}--\r\n"
+            );
+            let req = Request::builder()
+                .method("POST")
+                .uri("/api/preset/import")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(body))
+                .unwrap();
+            let st_cloned = st.clone();
+            async move { Multipart::from_request(req, &st_cloned).await.unwrap() }
+        };
+
+        // 1. Outside path must be rejected/cleared from both live params and channel_bank.
+        let bad_json = serde_json::json!({
+            "name": "OutsideTest",
+            "channel": "rhythm",
+            "builtin_cab": "obsidian_v30",
+            "custom_ir_path": outside_ir.to_string_lossy(),
+        })
+        .to_string();
+        let mp1 = build_multipart(bad_json, &shared).await;
+        let resp1 = api_import_preset(State(shared.clone()), mp1)
+            .await
+            .into_response();
+        assert_eq!(resp1.status(), StatusCode::OK);
+        {
+            let p = shared.params.read().unwrap();
+            assert!(
+                p.custom_ir_path.is_none(),
+                "outside custom_ir_path must be cleared, got {:?}",
+                p.custom_ir_path
+            );
+            assert!(
+                p.channel_bank.rhythm.custom_ir_path.is_none(),
+                "channel_bank must not keep outside custom_ir_path"
+            );
+        }
+
+        // 2. Confined path inside `irs/` loads cleanly WITHOUT duplicating files in `irs/`.
+        let ok_json = serde_json::json!({
+            "name": "InsideTest",
+            "channel": "rhythm",
+            "builtin_cab": "obsidian_v30",
+            "custom_ir_path": inside_ir.to_string_lossy(),
+        })
+        .to_string();
+        let mp2 = build_multipart(ok_json, &shared).await;
+        let resp2 = api_import_preset(State(shared.clone()), mp2)
+            .await
+            .into_response();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        {
+            let p = shared.params.read().unwrap();
+            assert_eq!(
+                p.custom_ir_path.as_deref(),
+                Some(std::fs::canonicalize(&inside_ir).unwrap().to_string_lossy().as_ref())
+            );
+            assert_eq!(p.active_ir_name, "LegitCab");
+        }
+        let ir_files: Vec<_> = std::fs::read_dir(&irs_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(ir_files.len(), 1, "importing local IR must not duplicate WAV files in irs/");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

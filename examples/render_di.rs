@@ -16,17 +16,19 @@ use obsidian_7::dsp::svf::{SvfMode, TptSvf};
 use obsidian_7::dsp::wah::InductorWah;
 use std::path::Path;
 
-fn load_wav_mono(path: &Path) -> (Vec<f32>, u32) {
-    let mut reader = hound::WavReader::open(path).expect("open wav");
+fn load_wav_mono(path: &Path) -> Result<(Vec<f32>, u32), String> {
+    let mut reader = hound::WavReader::open(path)
+        .map_err(|e| format!("Could not open input WAV '{}': {e}", path.display()))?;
     let spec = reader.spec();
     let ch = spec.channels.max(1) as usize;
     let raw: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => reader.samples::<f32>().map(|s| s.unwrap()).collect(),
+        hound::SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
         hound::SampleFormat::Int => {
-            let max = (1_i64 << (spec.bits_per_sample - 1)) as f32;
+            let max = ((1_i64 << (spec.bits_per_sample.saturating_sub(1).min(31))) as f32).max(1.0);
             reader
                 .samples::<i32>()
-                .map(|s| s.unwrap() as f32 / max)
+                .filter_map(Result::ok)
+                .map(|s| s as f32 / max)
                 .collect()
         }
     };
@@ -39,7 +41,24 @@ fn load_wav_mono(path: &Path) -> (Vec<f32>, u32) {
         }
         mono.push(sum / ch as f32);
     }
-    (mono, spec.sample_rate)
+    Ok((mono, spec.sample_rate.max(8_000)))
+}
+
+fn require_wav_mono(path: &Path) -> (Vec<f32>, u32) {
+    match load_wav_mono(path) {
+        Ok(v) => v,
+        Err(err) => {
+            eprintln!("Error: {err}");
+            eprintln!("Usage:");
+            eprintln!(
+                "  Place double-tracked DI WAVs ('71 Record.wav', '73 Record.wav', '131 Record-1.wav', '133 Record.wav')"
+            );
+            eprintln!(
+                "  in ./samples/ or set OBSIDIAN_SAMPLE_DIR=/path/to/your/di_dir (and optionally OBSIDIAN_RENDERS_DIR)."
+            );
+            std::process::exit(1);
+        }
+    }
 }
 
 fn save_wav_stereo(path: &Path, left: &[f32], right: &[f32], sr: u32) {
@@ -144,10 +163,10 @@ fn main() {
         std::env::var("OBSIDIAN_SAMPLE_DIR").unwrap_or_else(|_| "samples".to_string());
     let sample_dir = Path::new(&sample_dir_str);
 
-    let (di_71, sr_71) = load_wav_mono(&sample_dir.join("71 Record.wav"));
-    let (di_73, _) = load_wav_mono(&sample_dir.join("73 Record.wav"));
-    let (di_131, sr_131) = load_wav_mono(&sample_dir.join("131 Record-1.wav"));
-    let (di_133, _) = load_wav_mono(&sample_dir.join("133 Record.wav"));
+    let (di_71, sr_71) = require_wav_mono(&sample_dir.join("71 Record.wav"));
+    let (di_73, _) = require_wav_mono(&sample_dir.join("73 Record.wav"));
+    let (di_131, sr_131) = require_wav_mono(&sample_dir.join("131 Record-1.wav"));
+    let (di_133, _) = require_wav_mono(&sample_dir.join("133 Record.wav"));
 
     println!("Loaded 71/73 @ {sr_71} Hz ({} samples)", di_71.len());
     println!("Loaded 131/133 @ {sr_131} Hz ({} samples)", di_131.len());
@@ -366,7 +385,7 @@ fn main() {
             ("Sample2.wav", "render_clean_chorus_sample2.wav"),
             ("Sample7.wav", "render_clean_chorus_sample7.wav"),
         ] {
-            let (mut di_c, sr_c) = load_wav_mono(&dry_dir.join(fname));
+            let (mut di_c, sr_c) = require_wav_mono(&dry_dir.join(fname));
             analyze(&format!("DRY CLEAN {fname}"), &di_c, sr_c);
             di_c.resize(di_c.len() + sr_c as usize * 2, 0.0);
             let mono_c = process_mono(
@@ -413,7 +432,7 @@ fn main() {
             ("Sample2.wav", "render_acoustic_sample2.wav"),
             ("Sample7.wav", "render_acoustic_sample7.wav"),
         ] {
-            let (mut di_a, sr_a) = load_wav_mono(&dry_dir.join(fname));
+            let (mut di_a, sr_a) = require_wav_mono(&dry_dir.join(fname));
             di_a.resize(di_a.len() + sr_a as usize * 2, 0.0);
             let mono_a = process_mono(
                 &di_a,
@@ -441,7 +460,7 @@ fn main() {
         }
 
         // Real Lead solo lick (Sample4.wav) through LEAD + Auto-Wah Sweep + Ducking Delay + Reverb!
-        let (mut di_l, sr_l) = load_wav_mono(&dry_dir.join("Sample4.wav"));
+        let (mut di_l, sr_l) = require_wav_mono(&dry_dir.join("Sample4.wav"));
         analyze("DRY LEAD Sample4.wav", &di_l, sr_l);
         di_l.resize(di_l.len() + sr_l as usize * 2, 0.0);
         let mono_l = process_mono(
