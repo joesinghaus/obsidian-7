@@ -10,7 +10,6 @@ import {
   resetInputPeak,
   savePreset,
   selectChannel,
-  setInt,
   setNum,
   switchTab,
   toggleBool,
@@ -116,7 +115,6 @@ Object.assign(window, {
   send,
   setCapCountIn,
   setCapSecs,
-  setInt,
   setNum,
   setToneLabTap,
   submitSongEditor,
@@ -161,11 +159,17 @@ connectWs({
   },
 });
 
-// Restore latest Tone Lab capture summary, active MIDI map & monitor history on initial load
+// Restore latest Tone Lab capture summary, active telemetry log path, MIDI map & monitor history on initial load
 fetch('/api/diagnostics')
   .then((r) => r.json())
   .then((d) => {
     if (d && d.last_capture) renderToneLabReport(d.last_capture);
+    const tlog = d && d.telemetry_log;
+    const pathEl = document.getElementById('diag-tlog-path');
+    if (pathEl && tlog && tlog.enabled && tlog.file_pattern) {
+      pathEl.style.display = 'block';
+      pathEl.textContent = `Logging JSONL -> ${tlog.file_pattern}`;
+    }
   })
   .catch(() => {});
 

@@ -37,6 +37,15 @@ export const ACCENTS = {
 
 let ws = null;
 let stateRenderer = null;
+let lastOfflineToastMs = 0;
+
+function notifyOffline() {
+  const now = Date.now();
+  if (now - lastOfflineToastMs > 2000) {
+    lastOfflineToastMs = now;
+    showToast('Disconnected from rack — reconnecting...');
+  }
+}
 
 export function setStateRenderer(fn) {
   stateRenderer = fn;
@@ -59,7 +68,12 @@ export function connectWs({ onState, onTelemetry, onNotice, onMidiActivity }) {
     setTimeout(() => connectWs({ onState, onTelemetry, onNotice, onMidiActivity }), 1200);
   };
   ws.onmessage = (ev) => {
-    const msg = JSON.parse(ev.data);
+    let msg;
+    try {
+      msg = JSON.parse(ev.data);
+    } catch (_) {
+      return;
+    }
     if (msg.type === 'state') {
       store.params = msg.params;
       store.presets = msg.presets || [];
@@ -80,13 +94,21 @@ export function connectWs({ onState, onTelemetry, onNotice, onMidiActivity }) {
 }
 
 export function send(obj) {
-  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(obj));
+    return true;
+  }
+  notifyOffline();
+  return false;
 }
 
 export function patch(values) {
+  if (!send({ cmd: 'patch', values })) {
+    if (stateRenderer) stateRenderer();
+    return;
+  }
   Object.assign(store.params, values);
   if (stateRenderer) stateRenderer();
-  send({ cmd: 'patch', values });
 }
 
 export function updateSliderFill(el) {
@@ -102,13 +124,29 @@ export function initSliderFills() {
   document.querySelectorAll('input[type="range"]').forEach((el) => {
     updateSliderFill(el);
     el.addEventListener('input', () => updateSliderFill(el));
+    const endDrag = () => {
+      delete el.dataset.dragging;
+    };
+    el.addEventListener('pointerdown', () => {
+      el.dataset.dragging = '1';
+    });
+    el.addEventListener('pointerup', endDrag);
+    el.addEventListener('pointercancel', endDrag);
+    el.addEventListener('lostpointercapture', endDrag);
+    el.addEventListener('change', endDrag);
+    el.addEventListener('blur', endDrag);
   });
+  window.addEventListener('pointerup', () => {
+    document.querySelectorAll('input[type="range"][data-dragging]').forEach((el) => {
+      delete el.dataset.dragging;
+    });
+  }, { passive: true });
 }
 
 export function setSlider(id, val, fmt) {
   const el = document.getElementById('s-' + id);
   if (el) {
-    if (document.activeElement !== el) el.value = val;
+    if (el.dataset.dragging !== '1') el.value = val;
     updateSliderFill(el);
   }
   const v = document.getElementById('v-' + id);

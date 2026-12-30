@@ -41,14 +41,24 @@ export function renderWakeLockUi() {
     btn.className = 'pill ' + (active ? 'ok-on' : (wakeLockMode === 'on' ? 'fx-on' : ''));
   }
   if (st) {
+    st.replaceChildren();
     if (!('wakeLock' in navigator)) {
-      st.innerHTML = 'Screen Wake Lock: <span style="color:var(--muted);">requires HTTPS or localhost</span>';
+      const span = document.createElement('span');
+      span.style.color = 'var(--muted)';
+      span.textContent = 'requires HTTPS or localhost';
+      st.append(document.createTextNode('Screen Wake Lock: '), span);
     } else if (active) {
-      st.innerHTML = 'Screen Wake Lock: <strong style="color:var(--ok);">ACTIVE</strong>';
+      const strong = document.createElement('strong');
+      strong.style.color = 'var(--ok)';
+      strong.textContent = 'ACTIVE';
+      st.append(document.createTextNode('Screen Wake Lock: '), strong);
     } else if (wakeLockMode === 'off') {
       st.textContent = 'Screen Wake Lock: OFF';
     } else if (wakeLockBlockedReason) {
-      st.innerHTML = `Screen Wake Lock: <span style="color:var(--eq);">${wakeLockBlockedReason}</span>`;
+      const span = document.createElement('span');
+      span.style.color = 'var(--eq)';
+      span.textContent = wakeLockBlockedReason;
+      st.append(document.createTextNode('Screen Wake Lock: '), span);
     } else {
       st.textContent = wakeLockMode === 'hud'
         ? 'Screen Wake Lock: Standby (auto-activates in HUD mode)'
@@ -135,7 +145,12 @@ export function setHudLed(id, on, label) {
   if (!el) return;
   el.classList.toggle('on', !!on);
   if (label) {
-    el.innerHTML = `<span class="dot"></span>${label}`;
+    let dot = el.querySelector('.dot');
+    if (!dot) {
+      dot = document.createElement('span');
+      dot.className = 'dot';
+    }
+    el.replaceChildren(dot, document.createTextNode(String(label)));
   }
 }
 
@@ -262,7 +277,8 @@ export function renderHudState() {
   const scIdx = Math.min(sl.active_scene_idx || 0, scCount - 1);
   const pcRange = scCount <= 1 ? 'PC 0' : `PC 0–${scCount - 1}`;
 
-  setTxt('hud-song-num', `SONG ${pad2(sIdx + 1)} / ${pad2(songs.length)} • ${pcRange}`);
+  const pcSuffix = sl.song_mode_enabled ? ` • ${pcRange}` : ' • SONG MODE OFF';
+  setTxt('hud-song-num', `SONG ${pad2(sIdx + 1)} / ${pad2(songs.length)}${pcSuffix}`);
   setTxt('hud-song-name', song.name);
   const kLbl = KEY_LABELS[song.harm_key || 0] || 'E';
   const sLbl = SCALE_LABELS[song.harm_scale] || 'Nat Min';
@@ -292,11 +308,13 @@ export function renderHudState() {
     grid.dataset.scTier = tier;
     grid.dataset.scCount = String(scCount);
     grid.style.setProperty('--hud-cols', String(hudCols));
-    grid.innerHTML = '';
+    grid.replaceChildren();
+    let activeBtn = null;
     scenes.forEach((sc, i) => {
       const btn = document.createElement('button');
-      btn.className = 'scene-pad' + (i === scIdx ? ' active' : '');
-      const ch = (sc.params && sc.params.channel) || 'rhythm';
+      const isActive = i === scIdx;
+      btn.className = 'scene-pad' + (isActive ? ' active' : '');
+      const ch = String((sc.params && sc.params.channel) || 'rhythm');
       const col = ACCENTS[ch] || '#e82436';
       const badges = [ch.toUpperCase()];
       if (sc.params && sc.params.harm_enabled) badges.push('HARM');
@@ -304,16 +322,39 @@ export function renderHudState() {
       if (sc.params && sc.params.reverb_shimmer > 0.05) badges.push('SHIM');
       if (sc.params && sc.params.trem_enabled) badges.push(sc.params.trem_stereo > 0.5 ? 'PAN' : 'TREM');
       if (sc.params && sc.params.phaser_enabled) badges.push('PHAS');
-      btn.innerHTML = `
-        <div class="sc-strip" style="background:${col};box-shadow:0 0 10px ${col}"></div>
-        <div class="sc-head"><span>SC ${i + 1}</span><span>PC ${i}</span></div>
-        <div class="sc-name"></div>
-        <div class="sc-sub">${badges.join(' • ')}</div>
-      `;
-      btn.querySelector('.sc-name').textContent = sc.name || `SCENE ${i + 1}`;
+
+      const strip = document.createElement('div');
+      strip.className = 'sc-strip';
+      strip.style.background = col;
+      strip.style.boxShadow = `0 0 10px ${col}`;
+
+      const head = document.createElement('div');
+      head.className = 'sc-head';
+      const scLbl = document.createElement('span');
+      scLbl.textContent = `SC ${i + 1}`;
+      head.appendChild(scLbl);
+      if (sl.song_mode_enabled) {
+        const pcLbl = document.createElement('span');
+        pcLbl.textContent = `PC ${i}`;
+        head.appendChild(pcLbl);
+      }
+
+      const nameEl = document.createElement('div');
+      nameEl.className = 'sc-name';
+      nameEl.textContent = sc.name || `SCENE ${i + 1}`;
+
+      const subEl = document.createElement('div');
+      subEl.className = 'sc-sub';
+      subEl.textContent = badges.join(' • ');
+
+      btn.append(strip, head, nameEl, subEl);
       btn.onclick = () => send({ cmd: 'select_song_scene', song_idx: sIdx, scene_idx: i });
       grid.appendChild(btn);
+      if (isActive) activeBtn = btn;
     });
+    if (activeBtn && tier === 'scroll') {
+      activeBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
   }
 }
 
@@ -349,7 +390,7 @@ export function renderHudTelemetry(t) {
 
   const hChip = document.getElementById('hud-health-chip');
   if (hChip) {
-    const tStr = t.cpu_temp_c >= 0 ? `${t.cpu_temp_c.toFixed(0)}°C` : 'MAC';
+    const tStr = t.cpu_temp_c >= 0 ? `${t.cpu_temp_c.toFixed(0)}°C` : 'N/A';
     const xr = t.xrun_count || 0;
     hChip.textContent = `${tStr} • ${xr} XRUN`;
     hChip.className = 'hud-stat-chip ' + ((xr > 0 || t.throttled_or_undervolt || t.cpu_temp_c >= 78) ? 'err' : 'ok');

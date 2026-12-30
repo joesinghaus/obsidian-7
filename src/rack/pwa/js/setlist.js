@@ -12,8 +12,15 @@ import {
 } from './state.js';
 
 const MAX_SCENES = 10;
-let editingSongIdx = null;
+let editingMode = null; // null | 'new' | 'edit'
+let editingSongId = null;
 let lastEditorScenesSig = '';
+
+function resolveEditingSongIdx() {
+  if (editingMode !== 'edit' || !editingSongId) return -1;
+  const songs = store.setlist.songs || [];
+  return songs.findIndex((s) => s.id === editingSongId);
+}
 
 function formatPcRange(count) {
   return count <= 1 ? 'PC 0' : `PC 0–${count - 1}`;
@@ -37,14 +44,20 @@ function renderEditorScenes(songIdx, force = false) {
   const scenes = song.scenes || [];
   const sig = `${songIdx}:${scenes.length}:${scenes.map((s) => s.name).join('|')}`;
   if (!force && sig === lastEditorScenesSig) return;
-  if (!force && list.contains(document.activeElement)) return;
+  const ae = document.activeElement;
+  const editingField = !!(
+    ae &&
+    (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT') &&
+    list.contains(ae)
+  );
+  if (!force && editingField) return;
   lastEditorScenesSig = sig;
 
   wrap.style.display = 'flex';
   if (countEl) countEl.textContent = String(scenes.length);
   if (addBtn) addBtn.disabled = scenes.length >= MAX_SCENES;
 
-  list.innerHTML = '';
+  list.replaceChildren();
   scenes.forEach((sc, i) => {
     const row = document.createElement('div');
     row.className = 'ed-sc-row';
@@ -63,14 +76,20 @@ function renderEditorScenes(songIdx, force = false) {
     upB.className = 'mini-ic';
     upB.textContent = '↑';
     upB.disabled = i === 0;
-    upB.onclick = () => send({ cmd: 'move_scene', song_idx: songIdx, from_idx: i, to_idx: i - 1 });
+    upB.onclick = () => {
+      const curIdx = resolveEditingSongIdx();
+      if (curIdx >= 0) send({ cmd: 'move_scene', song_idx: curIdx, from_idx: i, to_idx: i - 1 });
+    };
 
     const dnB = document.createElement('button');
     dnB.type = 'button';
     dnB.className = 'mini-ic';
     dnB.textContent = '↓';
     dnB.disabled = i === scenes.length - 1;
-    dnB.onclick = () => send({ cmd: 'move_scene', song_idx: songIdx, from_idx: i, to_idx: i + 1 });
+    dnB.onclick = () => {
+      const curIdx = resolveEditingSongIdx();
+      if (curIdx >= 0) send({ cmd: 'move_scene', song_idx: curIdx, from_idx: i, to_idx: i + 1 });
+    };
 
     const delB = document.createElement('button');
     delB.type = 'button';
@@ -79,8 +98,9 @@ function renderEditorScenes(songIdx, force = false) {
     delB.disabled = scenes.length <= 1;
     delB.onclick = () => {
       if (scenes.length <= 1) return showToast('Keep at least 1 scene');
-      if (confirm(`Delete scene "${sc.name || 'SCENE ' + (i + 1)}"?`)) {
-        send({ cmd: 'delete_scene', song_idx: songIdx, scene_idx: i });
+      const curIdx = resolveEditingSongIdx();
+      if (curIdx >= 0 && confirm(`Delete scene "${sc.name || 'SCENE ' + (i + 1)}"?`)) {
+        send({ cmd: 'delete_scene', song_idx: curIdx, scene_idx: i });
       }
     };
 
@@ -109,8 +129,9 @@ export function renderStage(curBpm, effMs) {
   const scCount = Math.max(1, scenes.length);
   const scIdx = Math.min(sl.active_scene_idx || 0, scCount - 1);
 
+  const pcSuffix = sl.song_mode_enabled ? ` • ${formatPcRange(scCount)}` : '';
   document.getElementById('st-song-num').textContent =
-    `SONG ${pad2(sIdx + 1)} / ${pad2(songs.length)} • ${formatPcRange(scCount)}`;
+    `SONG ${pad2(sIdx + 1)} / ${pad2(songs.length)}${pcSuffix}`;
   document.getElementById('st-song-name').textContent = song.name;
   const kLbl = KEY_LABELS[song.harm_key || 0] || 'E';
   const sLbl = SCALE_LABELS[song.harm_scale] || 'Nat Min';
@@ -127,11 +148,11 @@ export function renderStage(curBpm, effMs) {
   const grid = document.getElementById('stage-scenes');
   const stageCols = scCount <= 4 ? scCount : (scCount <= 6 ? 3 : (scCount <= 8 ? 4 : 5));
   grid.style.setProperty('--stage-cols', String(stageCols));
-  grid.innerHTML = '';
+  grid.replaceChildren();
   scenes.forEach((sc, i) => {
     const btn = document.createElement('button');
     btn.className = 'scene-pad' + (i === scIdx ? ' active' : '');
-    const ch = (sc.params && sc.params.channel) || 'rhythm';
+    const ch = String((sc.params && sc.params.channel) || 'rhythm');
     const col = ACCENTS[ch] || '#e82436';
     const badges = [ch.toUpperCase()];
     if (sc.params && sc.params.harm_enabled) badges.push('HARM');
@@ -139,20 +160,39 @@ export function renderStage(curBpm, effMs) {
     if (sc.params && sc.params.reverb_shimmer > 0.05) badges.push('SHIM');
     if (sc.params && sc.params.trem_enabled) badges.push(sc.params.trem_stereo > 0.5 ? 'PAN' : 'TREM');
     if (sc.params && sc.params.phaser_enabled) badges.push('PHAS');
-    btn.innerHTML = `
-      <div class="sc-strip" style="background:${col};box-shadow:0 0 10px ${col}"></div>
-      <div class="sc-head"><span>SCENE ${i + 1}</span><span>PC ${i}</span></div>
-      <div class="sc-name"></div>
-      <div class="sc-sub">${badges.join(' • ')}</div>
-    `;
-    btn.querySelector('.sc-name').textContent = sc.name || `SCENE ${i + 1}`;
+
+    const strip = document.createElement('div');
+    strip.className = 'sc-strip';
+    strip.style.background = col;
+    strip.style.boxShadow = `0 0 10px ${col}`;
+
+    const head = document.createElement('div');
+    head.className = 'sc-head';
+    const scLbl = document.createElement('span');
+    scLbl.textContent = `SCENE ${i + 1}`;
+    head.appendChild(scLbl);
+    if (sl.song_mode_enabled) {
+      const pcLbl = document.createElement('span');
+      pcLbl.textContent = `PC ${i}`;
+      head.appendChild(pcLbl);
+    }
+
+    const nameEl = document.createElement('div');
+    nameEl.className = 'sc-name';
+    nameEl.textContent = sc.name || `SCENE ${i + 1}`;
+
+    const subEl = document.createElement('div');
+    subEl.className = 'sc-sub';
+    subEl.textContent = badges.join(' • ');
+
+    btn.append(strip, head, nameEl, subEl);
     btn.onclick = () => send({ cmd: 'select_song_scene', song_idx: sIdx, scene_idx: i });
     grid.appendChild(btn);
   });
 
   // Ordered Setlist
   const slList = document.getElementById('setlist-list');
-  slList.innerHTML = '';
+  slList.replaceChildren();
   songs.forEach((s, idx) => {
     const row = document.createElement('div');
     row.className = 'song-row' + (idx === sIdx ? ' active' : '');
@@ -209,8 +249,15 @@ export function renderStage(curBpm, effMs) {
     slList.appendChild(row);
   });
 
-  if (editingSongIdx !== null && editingSongIdx >= 0) {
-    renderEditorScenes(editingSongIdx, false);
+  if (editingMode === 'edit') {
+    const resolvedIdx = resolveEditingSongIdx();
+    if (resolvedIdx < 0) {
+      closeSongEditor();
+    } else {
+      const titleEl = document.getElementById('ed-title');
+      if (titleEl) titleEl.textContent = `EDIT SONG ${pad2(resolvedIdx + 1)}`;
+      renderEditorScenes(resolvedIdx, false);
+    }
   }
 }
 
@@ -243,19 +290,21 @@ export function addSceneToActiveSong() {
 }
 
 export function addSceneInEditor() {
-  if (editingSongIdx === null || editingSongIdx < 0) return;
-  const song = (store.setlist.songs || [])[editingSongIdx];
+  const songIdx = resolveEditingSongIdx();
+  if (songIdx < 0) return;
+  const song = (store.setlist.songs || [])[songIdx];
   if (!song) return;
   if ((song.scenes || []).length >= MAX_SCENES) return showToast(`Maximum ${MAX_SCENES} scenes per song`);
-  send({ cmd: 'add_scene', song_idx: editingSongIdx, name: null });
+  send({ cmd: 'add_scene', song_idx: songIdx, name: null });
 }
 
 export function openSongEditor(idx) {
-  editingSongIdx = idx;
   lastEditorScenesSig = '';
   const box = document.getElementById('song-editor');
-  box.classList.add('open');
   if (idx < 0) {
+    editingMode = 'new';
+    editingSongId = null;
+    box.classList.add('open');
     document.getElementById('ed-title').textContent = 'ADD NEW SONG';
     document.getElementById('ed-name').value = '';
     document.getElementById('ed-bpm').value = '130';
@@ -263,7 +312,11 @@ export function openSongEditor(idx) {
     document.getElementById('ed-scale').value = 'nat_min';
     renderEditorScenes(-1, true);
   } else {
-    const s = store.setlist.songs[idx];
+    const s = (store.setlist.songs || [])[idx];
+    if (!s) return;
+    editingMode = 'edit';
+    editingSongId = s.id;
+    box.classList.add('open');
     document.getElementById('ed-title').textContent = `EDIT SONG ${pad2(idx + 1)}`;
     document.getElementById('ed-name').value = s.name;
     document.getElementById('ed-bpm').value = Math.round(s.bpm);
@@ -275,7 +328,8 @@ export function openSongEditor(idx) {
 }
 
 export function closeSongEditor() {
-  editingSongIdx = null;
+  editingMode = null;
+  editingSongId = null;
   lastEditorScenesSig = '';
   document.getElementById('song-editor').classList.remove('open');
 }
@@ -286,12 +340,17 @@ export function submitSongEditor() {
   const bpm = parseFloat(document.getElementById('ed-bpm').value) || 120;
   const harm_key = parseInt(document.getElementById('ed-key').value, 10) || 0;
   const harm_scale = document.getElementById('ed-scale').value || 'nat_min';
-  if (editingSongIdx === null || editingSongIdx < 0) {
+  if (editingMode !== 'edit') {
     send({ cmd: 'add_song', name, bpm, harm_key, harm_scale });
   } else {
+    const songIdx = resolveEditingSongIdx();
+    if (songIdx < 0) {
+      closeSongEditor();
+      return showToast('Song no longer exists');
+    }
     const inputs = Array.from(document.querySelectorAll('#ed-scenes-list .ed-sc-input'));
     const scene_names = inputs.map((el, i) => el.value.trim() || `SCENE ${i + 1}`);
-    send({ cmd: 'update_song_meta', song_idx: editingSongIdx, name, bpm, harm_key, harm_scale, scene_names });
+    send({ cmd: 'update_song_meta', song_idx: songIdx, name, bpm, harm_key, harm_scale, scene_names });
   }
   closeSongEditor();
 }
