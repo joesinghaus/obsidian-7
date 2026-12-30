@@ -608,6 +608,7 @@ async fn api_import_preset(
             if let Ok(mut guard) = shared_bg.params.write() {
                 *guard = merged.clone();
             }
+            shared_bg.publish_rt_params();
             shared_bg.recorder.set_channel_tag(&merged.channel);
             if let Some((_, ir)) = loaded_a {
                 shared_bg.push_ir(ir.samples);
@@ -1582,6 +1583,7 @@ async fn api_toggle_reamp(
             p.demo_loop = false;
         }
     }
+    shared.publish_rt_params();
     shared.broadcast_state();
     shared.broadcast_notice(
         "ok",
@@ -1913,8 +1915,17 @@ async fn send_full_state(socket: &mut WebSocket, shared: &RackShared) -> Result<
 }
 
 async fn handle_ws(mut socket: WebSocket, shared: Arc<RackShared>) {
+    let mut shutdown_rx = shared.shutdown_tx.subscribe();
+    if *shutdown_rx.borrow() {
+        return;
+    }
+
     // 1. Send immediate initial state snapshot
     if send_full_state(&mut socket, &shared).await.is_err() {
+        return;
+    }
+
+    if *shutdown_rx.borrow() {
         return;
     }
 
@@ -1924,7 +1935,11 @@ async fn handle_ws(mut socket: WebSocket, shared: Arc<RackShared>) {
 
     loop {
         tokio::select! {
-            // SEAM: select! on shared.shutdown_tx.subscribe()
+            res = shutdown_rx.changed() => {
+                if res.is_err() || *shutdown_rx.borrow() {
+                    break;
+                }
+            }
             _ = ticker.tick() => {
                 let snap = shared.telemetry_snapshot();
                 if let Ok(txt) = serde_json::to_string(&ServerEvent::Telemetry(snap))
@@ -2069,6 +2084,7 @@ fn apply_params_patch(
         next
     };
 
+    shared.publish_rt_params();
     if let Some(cab) = cab_to_load {
         shared.load_builtin_cab(cab);
     }
@@ -2110,6 +2126,7 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
                 p.active_ir_name = builtin.name().to_string();
                 p.custom_ir_path = None;
             }
+            shared.publish_rt_params();
             shared.load_builtin_cab(builtin);
             shared.save_last_state();
             shared.broadcast_state();
@@ -2128,6 +2145,7 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
                 p.custom_ir_b_path = None;
                 p.dual_cab_enabled = true;
             }
+            shared.publish_rt_params();
             shared.load_builtin_cab_b(builtin);
             shared.save_last_state();
             shared.broadcast_state();
@@ -2136,6 +2154,7 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             if let Ok(mut p) = shared.params.write() {
                 p.apply_mark_eq_preset(&preset);
             }
+            shared.publish_rt_params();
             shared.save_last_state();
             shared.broadcast_state();
         }
@@ -2804,6 +2823,102 @@ mod tests {
             .filter_map(Result::ok)
             .collect();
         assert_eq!(ir_files.len(), 1, "importing local IR must not duplicate WAV files in irs/");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn server_mutations_publish_rt_params_immediately() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_server_rt_params_seam_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (shared, _rx, _rec) = RackShared::new_in_dir(dir.clone());
+
+        apply_params_patch(&shared, &serde_json::json!({ "gain": 0.77 }))
+            .expect("patch gain should succeed");
+        assert!(
+            (shared.try_read_rt_params().unwrap().gain - 0.77).abs() < 1e-4,
+            "apply_params_patch must publish RT params immediately"
+        );
+
+        apply_client_command(
+            &shared,
+            ClientCommand::SelectCabB {
+                cab: "shadow_dark".to_string(),
+            },
+        );
+        assert!(
+            shared.try_read_rt_params().unwrap().dual_cab_enabled,
+            "SelectCabB must publish dual_cab_enabled to RT params immediately"
+        );
+
+        apply_client_command(
+            &shared,
+            ClientCommand::MarkEqPreset {
+                preset: "v_scoop".to_string(),
+            },
+        );
+        let rt_eq = shared.try_read_rt_params().unwrap();
+        assert!(
+            rt_eq.mark_eq_enabled && rt_eq.mark_eq_750 < 0.0,
+            "MarkEqPreset must publish GEQ updates to RT params immediately"
+        );
+
+        *shared.captured_di.write().unwrap() = Arc::new(vec![0.1_f32; 480]);
+        let resp = api_toggle_reamp(
+            State(shared.clone()),
+            Some(Json(ReampToggleReq { enabled: Some(true) })),
+        )
+        .await
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(
+            shared.try_read_rt_params().unwrap().reamp_captured_di,
+            "api_toggle_reamp must publish reamp_captured_di to RT params immediately"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shutdown_signal_wakes_subscribers_and_blocks_late_loops() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_server_ws_shutdown_seam_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (shared, _rx, _rec) = RackShared::new_in_dir(dir.clone());
+
+        let mut active_rx = shared.shutdown_tx.subscribe();
+        assert!(!*active_rx.borrow());
+
+        let waiter = tokio::spawn(async move {
+            tokio::select! {
+                res = active_rx.changed() => res.is_err() || *active_rx.borrow(),
+                _ = tokio::time::sleep(Duration::from_secs(5)) => false,
+            }
+        });
+
+        shared.trigger_shutdown();
+        let woke = tokio::time::timeout(Duration::from_millis(500), waiter)
+            .await
+            .expect("shutdown watcher must wake immediately")
+            .unwrap();
+        assert!(woke, "shutdown_tx.changed() must observe true on trigger_shutdown()");
+
+        let late_rx = shared.shutdown_tx.subscribe();
+        assert!(
+            *late_rx.borrow(),
+            "late WS subscribers must immediately observe shutdown_rx == true"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
