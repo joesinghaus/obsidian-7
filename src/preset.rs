@@ -166,26 +166,37 @@ impl ChannelStrip {
     }
 
     pub fn clamp_all(&mut self) {
-        self.gate_thresh_db = self.gate_thresh_db.clamp(-80.0, -20.0);
-        self.gate_release_ms = self.gate_release_ms.clamp(15.0, 250.0);
-        self.comp_amount = self.comp_amount.clamp(0.0, 1.0);
-        self.comp_mix = self.comp_mix.clamp(0.0, 1.0);
-        self.tight_hz = self.tight_hz.clamp(60.0, 350.0);
-        self.gain = self.gain.clamp(0.0, 1.0);
-        self.dual_amp_blend = self.dual_amp_blend.clamp(0.0, 1.0);
-        self.bass = self.bass.clamp(0.0, 1.0);
-        self.mid = self.mid.clamp(0.0, 1.0);
-        self.treble = self.treble.clamp(0.0, 1.0);
-        self.depth = self.depth.clamp(0.0, 1.0);
-        self.presence = self.presence.clamp(0.0, 1.0);
-        self.mark_eq_80 = self.mark_eq_80.clamp(-12.0, 12.0);
-        self.mark_eq_240 = self.mark_eq_240.clamp(-12.0, 12.0);
-        self.mark_eq_750 = self.mark_eq_750.clamp(-12.0, 12.0);
-        self.mark_eq_2200 = self.mark_eq_2200.clamp(-12.0, 12.0);
-        self.mark_eq_6600 = self.mark_eq_6600.clamp(-12.0, 12.0);
-        self.cab_blend = self.cab_blend.clamp(0.0, 1.0);
-        self.cab_spread = self.cab_spread.clamp(0.0, 1.0);
-        self.chug_tamer = self.chug_tamer.clamp(0.0, 1.0);
+        let def = Self::default();
+        self.gate_thresh_db = clamp_finite(self.gate_thresh_db, -80.0, -20.0, def.gate_thresh_db);
+        self.gate_release_ms = clamp_finite(self.gate_release_ms, 15.0, 250.0, def.gate_release_ms);
+        self.comp_amount = clamp_finite(self.comp_amount, 0.0, 1.0, def.comp_amount);
+        self.comp_mix = clamp_finite(self.comp_mix, 0.0, 1.0, def.comp_mix);
+        self.boost_mode = canonical_boost_mode(&self.boost_mode).to_string();
+        self.tight_hz = clamp_finite(self.tight_hz, 60.0, 350.0, def.tight_hz);
+        self.gain = clamp_finite(self.gain, 0.0, 1.0, def.gain);
+        self.dual_amp_voice = canonical_dual_voice(&self.dual_amp_voice).to_string();
+        self.dual_amp_blend = clamp_finite(self.dual_amp_blend, 0.0, 1.0, def.dual_amp_blend);
+        self.bass = clamp_finite(self.bass, 0.0, 1.0, def.bass);
+        self.mid = clamp_finite(self.mid, 0.0, 1.0, def.mid);
+        self.treble = clamp_finite(self.treble, 0.0, 1.0, def.treble);
+        self.depth = clamp_finite(self.depth, 0.0, 1.0, def.depth);
+        self.presence = clamp_finite(self.presence, 0.0, 1.0, def.presence);
+        self.mark_eq_80 = clamp_finite(self.mark_eq_80, -12.0, 12.0, def.mark_eq_80);
+        self.mark_eq_240 = clamp_finite(self.mark_eq_240, -12.0, 12.0, def.mark_eq_240);
+        self.mark_eq_750 = clamp_finite(self.mark_eq_750, -12.0, 12.0, def.mark_eq_750);
+        self.mark_eq_2200 = clamp_finite(self.mark_eq_2200, -12.0, 12.0, def.mark_eq_2200);
+        self.mark_eq_6600 = clamp_finite(self.mark_eq_6600, -12.0, 12.0, def.mark_eq_6600);
+        self.builtin_cab = canonical_builtin_cab(&self.builtin_cab).to_string();
+        if self.active_ir_name.trim().is_empty() {
+            self.active_ir_name = self.builtin_cab_enum().name().to_string();
+        }
+        self.builtin_cab_b = canonical_builtin_cab(&self.builtin_cab_b).to_string();
+        if self.active_ir_b_name.trim().is_empty() {
+            self.active_ir_b_name = self.builtin_cab_b_enum().name().to_string();
+        }
+        self.cab_blend = clamp_finite(self.cab_blend, 0.0, 1.0, def.cab_blend);
+        self.cab_spread = clamp_finite(self.cab_spread, 0.0, 1.0, def.cab_spread);
+        self.chug_tamer = clamp_finite(self.chug_tamer, 0.0, 1.0, def.chug_tamer);
     }
 
     pub fn builtin_cab_enum(&self) -> BuiltinCab {
@@ -559,55 +570,79 @@ impl Default for ObsidianPreset {
 
 impl ObsidianPreset {
     pub fn clamp_all(&mut self) {
-        self.input_db = self.input_db.clamp(-18.0, 18.0);
-        self.gate_thresh_db = self.gate_thresh_db.clamp(-80.0, -20.0);
-        self.gate_release_ms = self.gate_release_ms.clamp(15.0, 250.0);
-        self.wah_pos = self.wah_pos.clamp(0.0, 1.0);
-        self.wah_q = self.wah_q.clamp(0.0, 1.0);
-        self.comp_amount = self.comp_amount.clamp(0.0, 1.0);
-        self.comp_mix = self.comp_mix.clamp(0.0, 1.0);
-        self.tight_hz = self.tight_hz.clamp(60.0, 350.0);
-        self.gain = self.gain.clamp(0.0, 1.0);
-        self.dual_amp_blend = self.dual_amp_blend.clamp(0.0, 1.0);
-        self.bass = self.bass.clamp(0.0, 1.0);
-        self.mid = self.mid.clamp(0.0, 1.0);
-        self.treble = self.treble.clamp(0.0, 1.0);
-        self.depth = self.depth.clamp(0.0, 1.0);
-        self.presence = self.presence.clamp(0.0, 1.0);
-        self.mark_eq_80 = self.mark_eq_80.clamp(-12.0, 12.0);
-        self.mark_eq_240 = self.mark_eq_240.clamp(-12.0, 12.0);
-        self.mark_eq_750 = self.mark_eq_750.clamp(-12.0, 12.0);
-        self.mark_eq_2200 = self.mark_eq_2200.clamp(-12.0, 12.0);
-        self.mark_eq_6600 = self.mark_eq_6600.clamp(-12.0, 12.0);
-        self.cab_blend = self.cab_blend.clamp(0.0, 1.0);
-        self.cab_spread = self.cab_spread.clamp(0.0, 1.0);
-        self.chug_tamer = self.chug_tamer.clamp(0.0, 1.0);
-        self.doubler_spread_ms = self.doubler_spread_ms.clamp(6.0, 28.0);
-        self.chorus_rate_hz = self.chorus_rate_hz.clamp(0.15, 4.0);
-        self.chorus_depth = self.chorus_depth.clamp(0.0, 1.0);
-        self.chorus_mix = self.chorus_mix.clamp(0.0, 1.0);
-        self.delay_time_ms = self.delay_time_ms.clamp(80.0, 900.0);
-        self.delay_feedback = self.delay_feedback.clamp(0.0, 0.75);
-        self.delay_mix = self.delay_mix.clamp(0.0, 0.65);
-        self.delay_duck = self.delay_duck.clamp(0.0, 1.0);
-        self.reverb_decay = self.reverb_decay.clamp(0.20, 0.90);
-        self.reverb_tone_hz = self.reverb_tone_hz.clamp(1500.0, 8000.0);
-        self.reverb_mix = self.reverb_mix.clamp(0.0, 0.60);
-        self.reverb_shimmer = self.reverb_shimmer.clamp(0.0, 1.0);
+        let def = Self::default();
+        self.channel = ChannelBank::canonical_channel(&self.channel.trim().to_ascii_lowercase())
+            .to_string();
+        self.input_db = clamp_finite(self.input_db, -18.0, 18.0, def.input_db);
+        self.gate_thresh_db = clamp_finite(self.gate_thresh_db, -80.0, -20.0, def.gate_thresh_db);
+        self.gate_release_ms = clamp_finite(self.gate_release_ms, 15.0, 250.0, def.gate_release_ms);
+        self.wah_pos = clamp_finite(self.wah_pos, 0.0, 1.0, def.wah_pos);
+        self.wah_q = clamp_finite(self.wah_q, 0.0, 1.0, def.wah_q);
+        self.comp_amount = clamp_finite(self.comp_amount, 0.0, 1.0, def.comp_amount);
+        self.comp_mix = clamp_finite(self.comp_mix, 0.0, 1.0, def.comp_mix);
+        self.boost_mode = canonical_boost_mode(&self.boost_mode).to_string();
+        self.tight_hz = clamp_finite(self.tight_hz, 60.0, 350.0, def.tight_hz);
+        self.gain = clamp_finite(self.gain, 0.0, 1.0, def.gain);
+        self.dual_amp_voice = canonical_dual_voice(&self.dual_amp_voice).to_string();
+        self.dual_amp_blend = clamp_finite(self.dual_amp_blend, 0.0, 1.0, def.dual_amp_blend);
+        self.bass = clamp_finite(self.bass, 0.0, 1.0, def.bass);
+        self.mid = clamp_finite(self.mid, 0.0, 1.0, def.mid);
+        self.treble = clamp_finite(self.treble, 0.0, 1.0, def.treble);
+        self.depth = clamp_finite(self.depth, 0.0, 1.0, def.depth);
+        self.presence = clamp_finite(self.presence, 0.0, 1.0, def.presence);
+        self.mark_eq_80 = clamp_finite(self.mark_eq_80, -12.0, 12.0, def.mark_eq_80);
+        self.mark_eq_240 = clamp_finite(self.mark_eq_240, -12.0, 12.0, def.mark_eq_240);
+        self.mark_eq_750 = clamp_finite(self.mark_eq_750, -12.0, 12.0, def.mark_eq_750);
+        self.mark_eq_2200 = clamp_finite(self.mark_eq_2200, -12.0, 12.0, def.mark_eq_2200);
+        self.mark_eq_6600 = clamp_finite(self.mark_eq_6600, -12.0, 12.0, def.mark_eq_6600);
+        self.builtin_cab = canonical_builtin_cab(&self.builtin_cab).to_string();
+        if self.active_ir_name.trim().is_empty() {
+            self.active_ir_name = self.builtin_cab_enum().name().to_string();
+        }
+        self.builtin_cab_b = canonical_builtin_cab(&self.builtin_cab_b).to_string();
+        if self.active_ir_b_name.trim().is_empty() {
+            self.active_ir_b_name = self.builtin_cab_b_enum().name().to_string();
+        }
+        self.cab_blend = clamp_finite(self.cab_blend, 0.0, 1.0, def.cab_blend);
+        self.cab_spread = clamp_finite(self.cab_spread, 0.0, 1.0, def.cab_spread);
+        self.chug_tamer = clamp_finite(self.chug_tamer, 0.0, 1.0, def.chug_tamer);
+        self.doubler_spread_ms =
+            clamp_finite(self.doubler_spread_ms, 6.0, 28.0, def.doubler_spread_ms);
+        self.chorus_rate_hz = clamp_finite(self.chorus_rate_hz, 0.15, 4.0, def.chorus_rate_hz);
+        self.chorus_depth = clamp_finite(self.chorus_depth, 0.0, 1.0, def.chorus_depth);
+        self.chorus_mix = clamp_finite(self.chorus_mix, 0.0, 1.0, def.chorus_mix);
+        self.delay_sync = DelaySubdivision::from_str_id(&self.delay_sync.trim().to_ascii_lowercase())
+            .as_str_id()
+            .to_string();
+        self.delay_time_ms = clamp_finite(self.delay_time_ms, 80.0, 900.0, def.delay_time_ms);
+        self.delay_feedback = clamp_finite(self.delay_feedback, 0.0, 0.75, def.delay_feedback);
+        self.delay_mix = clamp_finite(self.delay_mix, 0.0, 0.65, def.delay_mix);
+        self.delay_duck = clamp_finite(self.delay_duck, 0.0, 1.0, def.delay_duck);
+        self.reverb_decay = clamp_finite(self.reverb_decay, 0.20, 0.90, def.reverb_decay);
+        self.reverb_tone_hz = clamp_finite(self.reverb_tone_hz, 1500.0, 8000.0, def.reverb_tone_hz);
+        self.reverb_mix = clamp_finite(self.reverb_mix, 0.0, 0.60, def.reverb_mix);
+        self.reverb_shimmer = clamp_finite(self.reverb_shimmer, 0.0, 1.0, def.reverb_shimmer);
         self.harm_key = self.harm_key.clamp(0, 11);
-        self.harm_mix = self.harm_mix.clamp(0.0, 1.0);
-        self.phaser_rate_hz = self.phaser_rate_hz.clamp(0.10, 5.0);
-        self.phaser_depth = self.phaser_depth.clamp(0.0, 1.0);
-        self.phaser_feedback = self.phaser_feedback.clamp(0.0, 0.85);
-        self.phaser_mix = self.phaser_mix.clamp(0.0, 1.0);
-        self.trem_rate_hz = self.trem_rate_hz.clamp(0.4, 12.0);
-        self.trem_depth = self.trem_depth.clamp(0.0, 1.0);
-        self.trem_stereo = self.trem_stereo.clamp(0.0, 1.0);
-        self.output_db = self.output_db.clamp(-24.0, 12.0);
+        self.harm_scale = canonical_harm_scale(&self.harm_scale).to_string();
+        self.harm_interval = canonical_harm_interval(&self.harm_interval).to_string();
+        self.harm_mix = clamp_finite(self.harm_mix, 0.0, 1.0, def.harm_mix);
+        self.phaser_rate_hz = clamp_finite(self.phaser_rate_hz, 0.10, 5.0, def.phaser_rate_hz);
+        self.phaser_depth = clamp_finite(self.phaser_depth, 0.0, 1.0, def.phaser_depth);
+        self.phaser_feedback = clamp_finite(self.phaser_feedback, 0.0, 0.85, def.phaser_feedback);
+        self.phaser_mix = clamp_finite(self.phaser_mix, 0.0, 1.0, def.phaser_mix);
+        self.trem_rate_hz = clamp_finite(self.trem_rate_hz, 0.4, 12.0, def.trem_rate_hz);
+        self.trem_depth = clamp_finite(self.trem_depth, 0.0, 1.0, def.trem_depth);
+        self.trem_stereo = clamp_finite(self.trem_stereo, 0.0, 1.0, def.trem_stereo);
+        self.output_db = clamp_finite(self.output_db, -24.0, 12.0, def.output_db);
     }
 
     #[cfg(feature = "plugin")]
-    pub fn from_vst_params(params: &ObsidianParams, active_ir_label: &str, name: Option<String>) -> Self {
+    pub fn from_vst_params(
+        params: &ObsidianParams,
+        active_ir_label: &str,
+        active_ir_b_label: &str,
+        name: Option<String>,
+    ) -> Self {
         let channel = match params.channel.value() {
             ChannelParam::Acoustic => "acoustic",
             ChannelParam::Clean => "clean",
@@ -723,11 +758,19 @@ impl ObsidianPreset {
             mark_eq_6600: params.mark_eq_6600.value(),
             cab_enabled: params.cab_enabled.value(),
             builtin_cab,
-            active_ir_name: active_ir_label.to_string(),
+            active_ir_name: if active_ir_label.trim().is_empty() {
+                BuiltinCab::from(params.builtin_cab.value()).name().to_string()
+            } else {
+                active_ir_label.to_string()
+            },
             custom_ir_path,
             dual_cab_enabled: params.dual_cab_enabled.value(),
             builtin_cab_b,
-            active_ir_b_name: BuiltinCab::from(params.builtin_cab_b.value()).name().to_string(),
+            active_ir_b_name: if active_ir_b_label.trim().is_empty() {
+                BuiltinCab::from(params.builtin_cab_b.value()).name().to_string()
+            } else {
+                active_ir_b_label.to_string()
+            },
             custom_ir_b_path: params
                 .custom_ir_b_path
                 .lock()
@@ -1311,6 +1354,66 @@ impl ObsidianPreset {
     }
 }
 
+#[inline]
+fn clamp_finite(v: f32, min: f32, max: f32, default: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(min, max)
+    } else {
+        default
+    }
+}
+
+fn canonical_boost_mode(s: &str) -> &'static str {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "grind33" => "grind33",
+        "tc_pre" => "tc_pre",
+        "rat_fuzz" => "rat_fuzz",
+        _ => "od808",
+    }
+}
+
+fn canonical_dual_voice(s: &str) -> &'static str {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "recto_modern" => "recto_modern",
+        "clean_clarity" => "clean_clarity",
+        "valvestate_8100" => "valvestate_8100",
+        _ => "grind_5150",
+    }
+}
+
+fn canonical_builtin_cab(s: &str) -> &'static str {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "shadow_dark" => "shadow_dark",
+        "glass_open" => "glass_open",
+        "greenback_4x12" => "greenback_4x12",
+        "acoustic_dread" => "acoustic_dread",
+        _ => "obsidian_v30",
+    }
+}
+
+fn canonical_harm_scale(s: &str) -> &'static str {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "harm_min" => "harm_min",
+        "phrygian" => "phrygian",
+        "phryg_dom" => "phryg_dom",
+        "dorian" => "dorian",
+        "major" => "major",
+        _ => "nat_min",
+    }
+}
+
+fn canonical_harm_interval(s: &str) -> &'static str {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "oct_down" => "oct_down",
+        "fifth_down" => "fifth_down",
+        "third_down" => "third_down",
+        "fifth_up" => "fifth_up",
+        "sixth_up" => "sixth_up",
+        "oct_up" => "oct_up",
+        _ => "third_up",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1459,5 +1562,75 @@ mod tests {
             assert!((s.depth - 0.50).abs() < 1e-6, "{ch} depth != 0.50");
             assert!((s.presence - 0.50).abs() < 1e-6, "{ch} presence != 0.50");
         }
+    }
+
+    #[test]
+    fn clamp_all_canonicalizes_enum_strings_and_sanitizes_non_finite_floats() {
+        let mut p = ObsidianPreset {
+            channel: "  LEAD ".to_string(),
+            boost_mode: "invalid_boost".to_string(),
+            dual_amp_voice: "  RECTO_MODERN ".to_string(),
+            builtin_cab: "bogus_cab".to_string(),
+            builtin_cab_b: "SHADOW_DARK".to_string(),
+            delay_sync: " 1/8D ".to_string(),
+            harm_scale: "unknown_scale".to_string(),
+            harm_interval: "OCT_UP".to_string(),
+            harm_key: 99,
+            gain: f32::NAN,
+            input_db: f32::INFINITY,
+            ..Default::default()
+        };
+        p.clamp_all();
+        assert_eq!(p.channel, "lead");
+        assert_eq!(p.boost_mode, "od808");
+        assert_eq!(p.dual_amp_voice, "recto_modern");
+        assert_eq!(p.builtin_cab, "obsidian_v30");
+        assert_eq!(p.builtin_cab_b, "shadow_dark");
+        assert_eq!(p.delay_sync, "1/8d");
+        assert_eq!(p.harm_scale, "nat_min");
+        assert_eq!(p.harm_interval, "oct_up");
+        assert_eq!(p.harm_key, 11);
+        assert!(p.gain.is_finite());
+        assert!(p.input_db.is_finite());
+
+        let mut p_bad_ch = ObsidianPreset {
+            channel: "djent_9000".to_string(),
+            delay_sync: "1/32".to_string(),
+            harm_interval: "ninth".to_string(),
+            ..Default::default()
+        };
+        p_bad_ch.clamp_all();
+        assert_eq!(p_bad_ch.channel, "rhythm");
+        assert_eq!(p_bad_ch.delay_sync, "free");
+        assert_eq!(p_bad_ch.harm_interval, "third_up");
+
+        let mut strip = ChannelStrip {
+            boost_mode: "RAT_FUZZ".to_string(),
+            dual_amp_voice: "bogus".to_string(),
+            builtin_cab: "GLASS_OPEN".to_string(),
+            builtin_cab_b: "bogus_b".to_string(),
+            gain: f32::NAN,
+            ..Default::default()
+        };
+        strip.clamp_all();
+        assert_eq!(strip.boost_mode, "rat_fuzz");
+        assert_eq!(strip.dual_amp_voice, "grind_5150");
+        assert_eq!(strip.builtin_cab, "glass_open");
+        assert_eq!(strip.builtin_cab_b, "obsidian_v30");
+        assert!(strip.gain.is_finite());
+    }
+
+    #[cfg(feature = "plugin")]
+    #[test]
+    fn from_vst_params_preserves_custom_cab_b_label() {
+        let params = ObsidianParams::default();
+        let preset = ObsidianPreset::from_vst_params(
+            &params,
+            "MyCustomCabA",
+            "MyCustomCabB",
+            Some("Test".to_string()),
+        );
+        assert_eq!(preset.active_ir_name, "MyCustomCabA");
+        assert_eq!(preset.active_ir_b_name, "MyCustomCabB");
     }
 }

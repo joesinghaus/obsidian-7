@@ -41,24 +41,225 @@ use crate::editor::ObsidianEguiApp;
 use crate::midi_map::{
     CompiledMidiMap, MidiCcAction, MidiMap, channel_plugin_scene_index, default_midi_map_path,
 };
-use crate::params::{IrSwapGuiHandle, ObsidianParams, SharedTelemetry};
+use crate::params::{IrSwapGuiHandle, LoadedIrMeta, ObsidianParams, SharedTelemetry};
 use nice_plug::prelude::*;
 use nice_plug_egui::{EguiEditor, EguiNiceSettings, RepaintNotifier, create_egui_editor};
 use std::path::Path;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Process-wide generation counter incremented whenever a host restores plugin state (`filter_state`),
+/// allowing `process()` to schedule an off-RT cab IR sync even when the editor is closed.
+static STATE_RESTORE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Copy)]
+pub enum ObsidianTask {
+    SyncCabs,
+}
+
+/// RAII hardware Flush-To-Zero / Denormals-Are-Zero guard for the real-time audio thread.
+struct ScopedFtzDaz {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    prev_mxcsr: u32,
+    #[cfg(target_arch = "aarch64")]
+    prev_fpcr: u64,
+}
+
+impl ScopedFtzDaz {
+    #[inline(always)]
+    fn enter() -> Self {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            #[cfg(target_arch = "x86")]
+            use std::arch::x86::{_mm_getcsr, _mm_setcsr};
+            #[cfg(target_arch = "x86_64")]
+            use std::arch::x86_64::{_mm_getcsr, _mm_setcsr};
+            #[allow(deprecated)]
+            // SAFETY: Toggling MXCSR FTZ (bit 15) and DAZ (bit 6) only affects subnormal
+            // arithmetic on the current thread and is restored on Drop.
+            unsafe {
+                let prev = _mm_getcsr();
+                _mm_setcsr(prev | (1 << 15) | (1 << 6));
+                Self { prev_mxcsr: prev }
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            let prev: u64;
+            // SAFETY: Toggling FPCR FZ (bit 24) only affects subnormal arithmetic on the
+            // current thread and is restored on Drop.
+            unsafe {
+                std::arch::asm!("mrs {}, fpcr", out(reg) prev, options(nomem, nostack));
+                let next = prev | (1 << 24);
+                if next != prev {
+                    std::arch::asm!("msr fpcr, {}", in(reg) next, options(nomem, nostack));
+                }
+            }
+            Self { prev_fpcr: prev }
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            Self {}
+        }
+    }
+}
+
+impl Drop for ScopedFtzDaz {
+    #[inline(always)]
+    fn drop(&mut self) {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            #[cfg(target_arch = "x86")]
+            use std::arch::x86::_mm_setcsr;
+            #[cfg(target_arch = "x86_64")]
+            use std::arch::x86_64::_mm_setcsr;
+            #[allow(deprecated)]
+            unsafe {
+                _mm_setcsr(self.prev_mxcsr);
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            unsafe {
+                std::arch::asm!("msr fpcr, {}", in(reg) self.prev_fpcr, options(nomem, nostack));
+            }
+        }
+    }
+}
+
+/// Off-RT cabinet IR synchronization executed on `nice-plug`'s background task thread whenever
+/// DAW automation or host `set_state()` changes cab presets, custom paths, or auto-align while
+/// the editor is closed (or after `activate()`).
+fn sync_cabs_off_rt(
+    params: &ObsidianParams,
+    telemetry: &SharedTelemetry,
+    ir_bridge: &IrSwapGuiHandle,
+) {
+    let sr = telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
+    let sr_hz = sr.round() as u32;
+    let cab_a_preset: BuiltinCab = params.builtin_cab.value().into();
+    let cab_b_preset: BuiltinCab = params.builtin_cab_b.value().into();
+    let auto_align = params.cab_auto_align.value();
+
+    let custom_a = params.custom_ir_path.lock().ok().and_then(|p| p.clone());
+    let custom_b = params.custom_ir_b_path.lock().ok().and_then(|p| p.clone());
+
+    let (a_changed, b_changed, align_changed) = {
+        let Ok(meta) = ir_bridge.loaded_meta.lock() else {
+            return;
+        };
+        let sr_changed = !meta.initialized || meta.sample_rate_hz != sr_hz;
+        let a_diff = sr_changed
+            || meta.cab_a_custom != custom_a
+            || (custom_a.is_none() && meta.cab_a_preset != Some(cab_a_preset));
+        let b_diff = sr_changed
+            || meta.cab_b_custom != custom_b
+            || (custom_b.is_none() && meta.cab_b_preset != Some(cab_b_preset));
+        let align_diff = meta.auto_align != auto_align;
+        (a_diff, b_diff, align_diff)
+    };
+
+    if !a_changed && !b_changed && !align_changed {
+        return;
+    }
+
+    let mut resolved_custom_a = custom_a.clone();
+    let new_ir_a = if a_changed {
+        let loaded = if let Some(ref path_str) = custom_a {
+            match load_wav_ir(Path::new(path_str), sr) {
+                Ok(ir) => {
+                    if let Ok(mut label) = telemetry.active_ir_label.lock() {
+                        *label = ir.name;
+                    }
+                    Some(ir.samples)
+                }
+                Err(err) => {
+                    resolved_custom_a = None;
+                    if let Ok(mut p) = params.custom_ir_path.lock() {
+                        *p = None;
+                    }
+                    if let Ok(mut status) = telemetry.ir_status_msg.lock() {
+                        *status = format!("Cab A IR fallback ({err})");
+                    }
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        Some(loaded.unwrap_or_else(|| {
+            if let Ok(mut label) = telemetry.active_ir_label.lock() {
+                *label = cab_a_preset.name().to_string();
+            }
+            synthesize_builtin_ir(cab_a_preset, sr)
+        }))
+    } else {
+        None
+    };
+
+    let mut resolved_custom_b = custom_b.clone();
+    let new_ir_b = if b_changed {
+        let loaded = if let Some(ref path_str) = custom_b {
+            match load_wav_ir(Path::new(path_str), sr) {
+                Ok(ir) => {
+                    if let Ok(mut label) = telemetry.active_ir_b_label.lock() {
+                        *label = ir.name;
+                    }
+                    Some(ir.samples)
+                }
+                Err(err) => {
+                    resolved_custom_b = None;
+                    if let Ok(mut p) = params.custom_ir_b_path.lock() {
+                        *p = None;
+                    }
+                    if let Ok(mut status) = telemetry.ir_status_msg.lock() {
+                        *status = format!("Cab B IR fallback ({err})");
+                    }
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        Some(loaded.unwrap_or_else(|| {
+            if let Ok(mut label) = telemetry.active_ir_b_label.lock() {
+                *label = cab_b_preset.name().to_string();
+            }
+            synthesize_builtin_ir(cab_b_preset, sr)
+        }))
+    } else {
+        None
+    };
+
+    match (new_ir_a, new_ir_b) {
+        (Some(ir_a), Some(ir_b_raw)) => ir_bridge.send_both_irs(ir_a, ir_b_raw, auto_align),
+        (Some(ir_a), None) => ir_bridge.send_ir(ir_a, auto_align),
+        (None, Some(ir_b_raw)) => ir_bridge.send_ir_b(ir_b_raw, auto_align),
+        (None, None) if align_changed => ir_bridge.realign_b(auto_align),
+        (None, None) => {}
+    }
+
+    if let Ok(mut meta) = ir_bridge.loaded_meta.lock() {
+        meta.sample_rate_hz = sr_hz;
+        meta.cab_a_preset = Some(cab_a_preset);
+        meta.cab_a_custom = resolved_custom_a;
+        meta.cab_b_preset = Some(cab_b_preset);
+        meta.cab_b_custom = resolved_custom_b;
+        meta.auto_align = auto_align;
+        meta.initialized = true;
+    }
+}
 
 pub struct Obsidian7 {
     params: Arc<ObsidianParams>,
     telemetry: Arc<SharedTelemetry>,
     repaint_notifier: RepaintNotifier,
 
-    // Lock-free IR hot-swap queues (GUI -> Audio and Audio -> GUI for zero-RT-dealloc)
+    // Non-blocking latest-wins IR hot-swap bridge + audio->GUI recycle ring (zero RT dealloc)
     ir_gui_handle: Arc<IrSwapGuiHandle>,
-    ir_rx: rtrb::Consumer<IrSwapPacket>,
     ir_recycle_tx: rtrb::Producer<IrSwapPacket>,
 
-    // Dual-channel pre-cab DSP instances (supports mono-to-stereo & stereo tracking)
+    // Dual-channel pre-cab DSP instances (supports stereo, 1-in/2-out mono-to-stereo & mono)
     gates: [NoiseGate; 2],
     wahs: [InductorWah; 2],
     comps: [PreAmpCompressor; 2],
@@ -74,6 +275,7 @@ pub struct Obsidian7 {
     // Pre-gate Chromatic Tuner + click-free 10 ms Mute-to-Tune
     tuner: ChromaticTuner,
     tuner_mute_smooth: f32,
+    last_tuner_on: bool,
 
     // Real-time JSON-configurable MIDI map & overrides (O(1) zero-allocation lookup table)
     midi_map: CompiledMidiMap,
@@ -90,32 +292,49 @@ pub struct Obsidian7 {
     switch_hold_pre_fx: [f32; 2],
     midi_fx_override: [Option<bool>; 11],
     last_param_fx: [bool; 11],
+    last_preset_epoch: u64,
 
-    // Pre-allocated audio-thread work buffers
+    // Audio-thread snapshots for closed-editor off-RT IR sync detection
+    last_seen_cab_a: BuiltinCab,
+    last_seen_cab_b: BuiltinCab,
+    last_seen_align: bool,
+    last_state_epoch: u64,
+
+    // Pre-allocated audio-thread work buffers & active IO layout mode
     block_buf: [Vec<f32>; 2],
     block_buf_b: [Vec<f32>; 2],
     sample_rate: f32,
-    last_cab_preset: BuiltinCab,
+    mono_input: bool,
     input_hold_samples: u32,
 }
 
 impl Default for Obsidian7 {
     fn default() -> Self {
-        let (to_audio, ir_rx) = rtrb::RingBuffer::new(16);
-        let (ir_recycle_tx, from_audio) = rtrb::RingBuffer::new(16);
-
+        let (ir_gui_handle, ir_recycle_tx) = IrSwapGuiHandle::new_pair();
+        let params = Arc::new(ObsidianParams::default());
         let sr = 48_000.0;
+        let default_cab_a: BuiltinCab = params.builtin_cab.value().into();
+        let default_cab_b: BuiltinCab = params.builtin_cab_b.value().into();
+        let default_align = params.cab_auto_align.value();
+        let default_fx = [
+            params.boost.value(),
+            params.mark_eq_enabled.value(),
+            params.doubler_enabled.value(),
+            params.chorus_enabled.value(),
+            params.delay_enabled.value(),
+            params.reverb_enabled.value(),
+            params.room_thump.value(),
+            params.harm_enabled.value(),
+            params.phaser_enabled.value(),
+            params.trem_enabled.value(),
+            params.comp_enabled.value(),
+        ];
+
         Self {
-            params: Arc::new(ObsidianParams::default()),
+            params,
             telemetry: Arc::new(SharedTelemetry::default()),
             repaint_notifier: RepaintNotifier::new(),
-            ir_gui_handle: Arc::new(IrSwapGuiHandle {
-                to_audio: Mutex::new(to_audio),
-                from_audio: Mutex::new(from_audio),
-                last_ir_a: Mutex::new(Vec::new()),
-                last_ir_b_raw: Mutex::new(Vec::new()),
-            }),
-            ir_rx,
+            ir_gui_handle,
             ir_recycle_tx,
             gates: [NoiseGate::new(sr), NoiseGate::new(sr)],
             wahs: [InductorWah::new(sr), InductorWah::new(sr)],
@@ -128,6 +347,7 @@ impl Default for Obsidian7 {
             fx: StereoFxChain::new(sr),
             tuner: ChromaticTuner::new(sr),
             tuner_mute_smooth: 1.0,
+            last_tuner_on: false,
             midi_map: MidiMap::load_or_default(&default_midi_map_path()).compile(),
             midi_wah_pos: None,
             last_param_wah_pos: 0.0,
@@ -141,13 +361,16 @@ impl Default for Obsidian7 {
             prev_pre_fx: [0.0; 2],
             switch_hold_pre_fx: [0.0; 2],
             midi_fx_override: [None; 11],
-            last_param_fx: [
-                true, false, false, false, false, false, true, false, false, false, false,
-            ],
+            last_param_fx: default_fx,
+            last_preset_epoch: 0,
+            last_seen_cab_a: default_cab_a,
+            last_seen_cab_b: default_cab_b,
+            last_seen_align: default_align,
+            last_state_epoch: STATE_RESTORE_EPOCH.load(Ordering::Acquire),
             block_buf: [Vec::new(), Vec::new()],
             block_buf_b: [Vec::new(), Vec::new()],
             sample_rate: sr,
-            last_cab_preset: BuiltinCab::ObsidianV30,
+            mono_input: false,
             input_hold_samples: 0,
         }
     }
@@ -155,7 +378,8 @@ impl Default for Obsidian7 {
 
 impl Obsidian7 {
     /// Load either the persisted custom `.wav` IR or the selected built-in studio cab IR.
-    fn build_initial_ir(&self, sample_rate: f64) -> Vec<f32> {
+    /// Clears `custom_ir_path` on load failure so UI & DAW automation stay consistent.
+    fn build_initial_ir(&self, sample_rate: f64) -> (Vec<f32>, Option<String>) {
         let saved_path = self
             .params
             .custom_ir_path
@@ -163,26 +387,36 @@ impl Obsidian7 {
             .ok()
             .and_then(|p| p.clone());
 
-        if let Some(path_str) = saved_path
-            && let Ok(loaded) = load_wav_ir(Path::new(&path_str), sample_rate)
-        {
-            if let Ok(mut label) = self.telemetry.active_ir_label.lock() {
-                *label = loaded.name;
+        if let Some(path_str) = saved_path {
+            match load_wav_ir(Path::new(&path_str), sample_rate) {
+                Ok(loaded) => {
+                    if let Ok(mut label) = self.telemetry.active_ir_label.lock() {
+                        *label = loaded.name;
+                    }
+                    if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                        *status = "Custom .WAV IR restored".to_string();
+                    }
+                    return (loaded.samples, Some(path_str));
+                }
+                Err(err) => {
+                    if let Ok(mut p) = self.params.custom_ir_path.lock() {
+                        *p = None;
+                    }
+                    if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                        *status = format!("Cab A IR fallback ({err})");
+                    }
+                }
             }
-            if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
-                *status = "Custom .WAV IR restored".to_string();
-            }
-            return loaded.samples;
         }
 
         let preset: BuiltinCab = self.params.builtin_cab.value().into();
         if let Ok(mut label) = self.telemetry.active_ir_label.lock() {
             *label = preset.name().to_string();
         }
-        synthesize_builtin_ir(preset, sample_rate)
+        (synthesize_builtin_ir(preset, sample_rate), None)
     }
 
-    fn build_initial_ir_b(&self, sample_rate: f64, ref_ir_a: &[f32]) -> Vec<f32> {
+    fn build_initial_ir_b(&self, sample_rate: f64, ref_ir_a: &[f32]) -> (Vec<f32>, Option<String>) {
         let saved_path = self
             .params
             .custom_ir_b_path
@@ -190,111 +424,135 @@ impl Obsidian7 {
             .ok()
             .and_then(|p| p.clone());
 
-        let raw_b = if let Some(path_str) = saved_path {
-            if let Ok(loaded) = load_wav_ir(Path::new(&path_str), sample_rate) {
-                if let Ok(mut label) = self.telemetry.active_ir_b_label.lock() {
-                    *label = loaded.name;
+        let (raw_b, resolved_path) = if let Some(path_str) = saved_path {
+            match load_wav_ir(Path::new(&path_str), sample_rate) {
+                Ok(loaded) => {
+                    if let Ok(mut label) = self.telemetry.active_ir_b_label.lock() {
+                        *label = loaded.name;
+                    }
+                    (loaded.samples, Some(path_str))
                 }
-                loaded.samples
-            } else {
-                let preset: BuiltinCab = self.params.builtin_cab_b.value().into();
-                if let Ok(mut label) = self.telemetry.active_ir_b_label.lock() {
-                    *label = preset.name().to_string();
+                Err(err) => {
+                    if let Ok(mut p) = self.params.custom_ir_b_path.lock() {
+                        *p = None;
+                    }
+                    if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                        *status = format!("Cab B IR fallback ({err})");
+                    }
+                    let preset: BuiltinCab = self.params.builtin_cab_b.value().into();
+                    if let Ok(mut label) = self.telemetry.active_ir_b_label.lock() {
+                        *label = preset.name().to_string();
+                    }
+                    (synthesize_builtin_ir(preset, sample_rate), None)
                 }
-                synthesize_builtin_ir(preset, sample_rate)
             }
         } else {
             let preset: BuiltinCab = self.params.builtin_cab_b.value().into();
             if let Ok(mut label) = self.telemetry.active_ir_b_label.lock() {
                 *label = preset.name().to_string();
             }
-            synthesize_builtin_ir(preset, sample_rate)
+            (synthesize_builtin_ir(preset, sample_rate), None)
         };
 
         if let Ok(mut b) = self.ir_gui_handle.last_ir_b_raw.lock() {
             *b = raw_b.clone();
         }
-        if self.params.cab_auto_align.value() && !ref_ir_a.is_empty() {
+        let aligned = if self.params.cab_auto_align.value() && !ref_ir_a.is_empty() {
             align_ir_to_reference(ref_ir_a, &raw_b)
         } else {
             raw_b
+        };
+        (aligned, resolved_path)
+    }
+
+    fn reset_dsp_state(&mut self) {
+        for ch in 0..2 {
+            self.gates[ch].reset();
+            self.wahs[ch].reset();
+            self.comps[ch].reset();
+            self.amps[ch].reset();
+            self.mark_eqs[ch].reset();
+            self.cabs[ch].reset();
+            self.cabs_b[ch].reset();
+            self.post_eqs[ch].reset();
+        }
+        self.fx.reset();
+        self.tuner.reset();
+        self.switch_fade_pos = self.switch_fade_len;
+        self.prev_pre_fx = [0.0; 2];
+        self.switch_hold_pre_fx = [0.0; 2];
+        self.last_active_channel = None;
+    }
+
+    fn clear_midi_overrides(&mut self) {
+        self.midi_wah_pos = None;
+        self.last_param_wah_pos = self.params.wah_pos.value();
+        self.midi_swell_target = 1.0;
+        self.midi_swell_smooth = 1.0;
+        self.midi_channel_override = None;
+        self.last_param_channel = self.params.channel.value().into();
+        self.midi_fx_override = [None; 11];
+        self.last_param_fx = [
+            self.params.boost.value(),
+            self.params.mark_eq_enabled.value(),
+            self.params.doubler_enabled.value(),
+            self.params.chorus_enabled.value(),
+            self.params.delay_enabled.value(),
+            self.params.reverb_enabled.value(),
+            self.params.room_thump.value(),
+            self.params.harm_enabled.value(),
+            self.params.phaser_enabled.value(),
+            self.params.trem_enabled.value(),
+            self.params.comp_enabled.value(),
+        ];
+        self.telemetry.pending_midi_scene.store(-1, Ordering::Relaxed);
+        for slot in &self.telemetry.pending_midi_fx {
+            slot.store(-1, Ordering::Relaxed);
         }
     }
-}
 
-impl Plugin for Obsidian7 {
-    const NAME: &'static str = "Obsidian-7";
-    const VENDOR: &'static str = "Obsidian Audio";
-    const URL: &'static str = "https://github.com/obsidian-audio/obsidian-7";
-    const EMAIL: &'static str = "dev@obsidianaudio.local";
-    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
-
-    // Support stereo (default for DAW tracks), mono-in/stereo-out, and mono
-    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[
-        AudioIOLayout {
-            main_input_channels: NonZeroU32::new(2),
-            main_output_channels: NonZeroU32::new(2),
-            ..AudioIOLayout::const_default()
-        },
-        AudioIOLayout {
-            main_input_channels: NonZeroU32::new(1),
-            main_output_channels: NonZeroU32::new(2),
-            ..AudioIOLayout::const_default()
-        },
-        AudioIOLayout {
-            main_input_channels: NonZeroU32::new(1),
-            main_output_channels: NonZeroU32::new(1),
-            ..AudioIOLayout::const_default()
-        },
-    ];
-
-    const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
-    const SAMPLE_ACCURATE_AUTOMATION: bool = false;
-
-    type Editor = EguiEditor<ObsidianEguiApp>;
-    type SysExMessage = ();
-    type BackgroundTask = ();
-
-    fn params(&self) -> Arc<dyn Params> {
-        self.params.clone()
-    }
-
-    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
-        let app = ObsidianEguiApp::new(
-            self.params.clone(),
-            self.telemetry.clone(),
-            self.ir_gui_handle.clone(),
-        );
-        create_egui_editor(
-            self.params.editor_state.clone(),
-            self.repaint_notifier.clone(),
-            EguiNiceSettings::new().with_tile("Obsidian-7 — 7-String Metal Amplifier"),
-            app,
-        )
-    }
-
-    fn activate(
-        &mut self,
-        _audio_io_layout: &AudioIOLayout,
-        buffer_config: &BufferConfig,
-        _context: &mut impl ActivateContext<Self>,
-    ) -> bool {
-        self.sample_rate = buffer_config.sample_rate.max(8000.0);
+    fn prepare_for_audio(&mut self, sample_rate: f32, max_buffer_size: usize, mono_input: bool) {
+        self.sample_rate = sample_rate.max(8000.0);
+        self.mono_input = mono_input;
         self.switch_fade_len = (self.sample_rate * 0.006).round().max(1.0) as u32;
         self.switch_fade_pos = self.switch_fade_len;
         self.prev_pre_fx = [0.0; 2];
         self.switch_hold_pre_fx = [0.0; 2];
+        self.last_active_channel = None;
         self.telemetry
             .sample_rate
             .store(self.sample_rate, Ordering::Relaxed);
 
-        let max_len = (buffer_config.max_buffer_size as usize).max(256);
-        let initial_ir = self.build_initial_ir(self.sample_rate as f64);
+        // Drain any stale old-sample-rate pending IRs before preparing convolvers
+        self.ir_gui_handle.clear_pending();
+
+        let max_len = max_buffer_size.max(256);
+        let (initial_ir, resolved_custom_a) = self.build_initial_ir(self.sample_rate as f64);
         if let Ok(mut a) = self.ir_gui_handle.last_ir_a.lock() {
             *a = initial_ir.clone();
         }
-        let initial_ir_b = self.build_initial_ir_b(self.sample_rate as f64, &initial_ir);
-        self.last_cab_preset = self.params.builtin_cab.value().into();
+        let (initial_ir_b, resolved_custom_b) =
+            self.build_initial_ir_b(self.sample_rate as f64, &initial_ir);
+
+        let cab_a_preset: BuiltinCab = self.params.builtin_cab.value().into();
+        let cab_b_preset: BuiltinCab = self.params.builtin_cab_b.value().into();
+        let auto_align = self.params.cab_auto_align.value();
+        self.last_seen_cab_a = cab_a_preset;
+        self.last_seen_cab_b = cab_b_preset;
+        self.last_seen_align = auto_align;
+        self.last_state_epoch = STATE_RESTORE_EPOCH.load(Ordering::Acquire);
+
+        if let Ok(mut meta) = self.ir_gui_handle.loaded_meta.lock() {
+            *meta = LoadedIrMeta {
+                sample_rate_hz: self.sample_rate.round() as u32,
+                cab_a_preset: Some(cab_a_preset),
+                cab_a_custom: resolved_custom_a,
+                cab_b_preset: Some(cab_b_preset),
+                cab_b_custom: resolved_custom_b,
+                auto_align,
+                initialized: true,
+            };
+        }
 
         for ch in 0..2 {
             self.gates[ch].set_sample_rate(self.sample_rate);
@@ -310,115 +568,65 @@ impl Plugin for Obsidian7 {
         }
         self.fx.set_sample_rate(self.sample_rate);
         self.tuner.set_sample_rate(self.sample_rate);
-
-        true
     }
 
-    fn reset(&mut self) {
-        for ch in 0..2 {
-            self.gates[ch].reset();
-            self.wahs[ch].reset();
-            self.comps[ch].reset();
-            self.amps[ch].reset();
-            self.mark_eqs[ch].reset();
-            self.cabs[ch].reset();
-            self.cabs_b[ch].reset();
-            self.post_eqs[ch].reset();
-        }
-        self.fx.reset();
-        self.tuner.reset();
-        self.tuner_mute_smooth = 1.0;
-    }
+    fn process_audio_slices(&mut self, channel_slices: &mut [&mut [f32]], host_bpm: f32) {
+        let _ftz_guard = ScopedFtzDaz::enter();
 
-    fn process(
-        &mut self,
-        buffer: &mut Buffer,
-        _aux: &mut AuxiliaryBuffers,
-        context: &mut impl ProcessContext<Self>,
-    ) -> ProcessStatus {
-        // 0. Handle incoming MIDI footswitch & expression pedal events via zero-alloc CompiledMidiMap
-        while let Some(event) = context.next_event() {
-            match event {
-                NoteEvent::MidiCC {
-                    channel, cc, value, ..
-                } => {
-                    if !self.midi_map.accepts_channel(channel) {
-                        continue;
-                    }
-                    if let Some(action) = self.midi_map.cc_action(cc) {
-                        match action {
-                            MidiCcAction::Wah => {
-                                self.midi_wah_pos = Some(self.midi_map.map_wah_norm(value));
-                            }
-                            MidiCcAction::VolumeSwell => {
-                                self.midi_swell_target = self.midi_map.map_swell_norm(value);
-                            }
-                            MidiCcAction::Tuner => {
-                                let state = self.midi_map.is_toggle_on_norm(value);
-                                self.telemetry.tuner_enabled.store(state, Ordering::Relaxed);
-                            }
-                            _ => {
-                                if let Some(idx) = action.fx_slot_index() {
-                                    let state = self.midi_map.is_toggle_on_norm(value);
-                                    self.midi_fx_override[idx] = Some(state);
-                                    self.telemetry.pending_midi_fx[idx]
-                                        .store(if state { 1 } else { 0 }, Ordering::Relaxed);
-                                }
-                            }
-                        }
-                    }
-                }
-                NoteEvent::MidiProgramChange {
-                    channel, program, ..
-                } => {
-                    if !self.midi_map.accepts_channel(channel) {
-                        continue;
-                    }
-                    if let Some(ch) = self.midi_map.program_channel(program) {
-                        self.midi_channel_override = Some(ch);
-                        self.telemetry
-                            .pending_midi_scene
-                            .store(channel_plugin_scene_index(ch), Ordering::Relaxed);
-                    }
-                }
-                _ => {}
-            }
+        // Reset stale MIDI overrides whenever a preset or factory preset was loaded
+        let preset_epoch = self.telemetry.preset_load_epoch.load(Ordering::Acquire);
+        if preset_epoch != self.last_preset_epoch {
+            self.last_preset_epoch = preset_epoch;
+            self.clear_midi_overrides();
         }
 
-        // Read DAW host transport BPM (falls back to 120 BPM when standalone/stopped)
-        let host_bpm = context
-            .transport()
-            .tempo
-            .map(|t| (t as f32).clamp(40.0, 260.0))
-            .unwrap_or(120.0);
-        self.telemetry.host_bpm.store(host_bpm, Ordering::Relaxed);
         let delay_subdiv: DelaySubdivision = self.params.delay_sync.value().into();
+        let cab_enabled = self.params.cab_enabled.value();
+        let dual_cab = cab_enabled && self.params.dual_cab_enabled.value();
 
-        // 1. Check lock-free IR hot-swap queue (Cab A & Cab B; zero alloc/dealloc)
-        while let Ok(pkt) = self.ir_rx.pop() {
-            if pkt.slot == 0 {
-                self.cabs[0].set_ir_realtime(&pkt.samples);
-                self.cabs[1].set_ir_realtime(&pkt.samples);
-            } else {
-                self.cabs_b[0].set_ir_realtime(&pkt.samples);
-                self.cabs_b[1].set_ir_realtime(&pkt.samples);
+        // 1. Apply latest-wins IR hot-swaps (zero alloc/dealloc on audio thread)
+        if self.ir_recycle_tx.slots() >= 2 {
+            let [slot_a, slot_b] = self.ir_gui_handle.try_take_pending();
+            let mut trigger_fade = false;
+            if let Some(ir_a) = slot_a {
+                self.cabs[0].set_ir_realtime(&ir_a);
+                self.cabs[1].set_ir_realtime(&ir_a);
+                trigger_fade = true;
+                let _ = self.ir_recycle_tx.push(IrSwapPacket {
+                    slot: 0,
+                    samples: ir_a,
+                });
             }
-            self.switch_hold_pre_fx = self.prev_pre_fx;
-            self.switch_fade_pos = 0;
-            let _ = self.ir_recycle_tx.push(pkt);
+            if let Some(ir_b) = slot_b {
+                self.cabs_b[0].set_ir_realtime(&ir_b);
+                self.cabs_b[1].set_ir_realtime(&ir_b);
+                if cab_enabled && dual_cab {
+                    trigger_fade = true;
+                }
+                let _ = self.ir_recycle_tx.push(IrSwapPacket {
+                    slot: 1,
+                    samples: ir_b,
+                });
+            }
+            if trigger_fade {
+                self.switch_hold_pre_fx = self.prev_pre_fx;
+                self.switch_fade_pos = 0;
+            }
         }
 
-        let num_samples = buffer.samples();
-        let num_channels = buffer.channels().min(2);
+        let num_channels = channel_slices.len().min(2);
+        let num_samples = channel_slices.first().map(|s| s.len()).unwrap_or(0);
         if num_samples == 0 || num_channels == 0 {
-            return ProcessStatus::Normal;
+            return;
         }
+        let pre_cab_channels = if self.mono_input { 1 } else { num_channels };
 
         // Resolve channel (GUI/DAW param wins if user moved it after MIDI PC)
         let param_channel: AmpChannel = self.params.channel.value().into();
         if param_channel != self.last_param_channel {
             self.last_param_channel = param_channel;
             self.midi_channel_override = None;
+            self.telemetry.pending_midi_scene.store(-1, Ordering::Relaxed);
         }
         let channel = self.midi_channel_override.unwrap_or(param_channel);
         if let Some(prev_ch) = self.last_active_channel
@@ -447,6 +655,7 @@ impl Plugin for Obsidian7 {
             if val != self.last_param_fx[idx] {
                 self.last_param_fx[idx] = val;
                 self.midi_fx_override[idx] = None;
+                self.telemetry.pending_midi_fx[idx].store(-1, Ordering::Relaxed);
             }
         }
         let boost = self.midi_fx_override[0].unwrap_or(param_fx[0]);
@@ -470,13 +679,14 @@ impl Plugin for Obsidian7 {
         let dual_voice = self.params.dual_amp_voice.value().into();
         let wah_on = self.params.wah_enabled.value();
         let wah_auto = self.params.wah_auto_engage.value();
-        let cab_enabled = self.params.cab_enabled.value();
-        let dual_cab = cab_enabled && self.params.dual_cab_enabled.value();
         let oversample = self.params.oversample_4x.value();
         let tuner_on = self.telemetry.tuner_enabled.load(Ordering::Relaxed);
         let tuner_mute = self.telemetry.tuner_mute.load(Ordering::Relaxed);
+        if tuner_on != self.last_tuner_on {
+            self.tuner.reset();
+            self.last_tuner_on = tuner_on;
+        }
 
-        let channel_slices = buffer.as_slice();
         let max_chunk = self.block_buf[0].len().max(1);
         let mut offset = 0;
 
@@ -489,6 +699,7 @@ impl Plugin for Obsidian7 {
         let mut any_wah_active = false;
         let mut last_harm_midi = -1_i32;
         let mut last_harm_st = 0.0_f32;
+        let mut non_finite_out = false;
 
         while offset < num_samples {
             let chunk = (num_samples - offset).min(max_chunk);
@@ -542,8 +753,15 @@ impl Plugin for Obsidian7 {
                     dual_blend,
                 };
 
-                for (ch, ch_slice) in channel_slices.iter().take(num_channels).enumerate() {
-                    let dry = ch_slice[offset + i] * in_gain;
+                for (ch, ch_slice) in channel_slices.iter().take(pre_cab_channels).enumerate() {
+                    let raw_in = ch_slice[offset + i];
+                    let safe_in = if raw_in.is_finite() { raw_in } else { 0.0 };
+                    let dry_scaled = safe_in * in_gain;
+                    let dry = if dry_scaled.is_finite() {
+                        dry_scaled
+                    } else {
+                        0.0
+                    };
                     in_peak = in_peak.max(dry.abs());
                     if ch == 0 && tuner_on {
                         // Tap raw clean DI pre-gate and pre-mute for sub-cent tuning precision
@@ -578,7 +796,7 @@ impl Plugin for Obsidian7 {
 
             // Step B: Zero-latency Partitioned FFT Cabinet Convolution (Cab B skipped when off!)
             if cab_enabled {
-                for ch in 0..num_channels {
+                for ch in 0..pre_cab_channels {
                     if dual_cab {
                         self.block_buf_b[ch][..chunk].copy_from_slice(&self.block_buf[ch][..chunk]);
                         self.cabs[ch].process_block_in_place(&mut self.block_buf[ch][..chunk]);
@@ -598,7 +816,8 @@ impl Plugin for Obsidian7 {
                 let chorus_rate = self.params.chorus_rate_hz.smoothed.next();
                 let chorus_depth = self.params.chorus_depth.smoothed.next();
                 let chorus_mix = self.params.chorus_mix.smoothed.next();
-                let delay_ms = delay_subdiv.delay_ms(host_bpm, self.params.delay_time_ms.smoothed.next());
+                let delay_ms =
+                    delay_subdiv.delay_ms(host_bpm, self.params.delay_time_ms.smoothed.next());
                 let delay_fb = self.params.delay_feedback.smoothed.next();
                 let delay_mix = self.params.delay_mix.smoothed.next();
                 let delay_duck = self.params.delay_duck.smoothed.next();
@@ -619,26 +838,38 @@ impl Plugin for Obsidian7 {
                 // Smooth ~15 ms Pre-FX Volume Swell (FCB1010 Pedal B / CC 7):
                 // Fading down lets Delay & Reverb trails ring out naturally!
                 let swell_alpha = 1.0 / (0.015 * self.sample_rate).max(1.0);
-                self.midi_swell_smooth += (self.midi_swell_target - self.midi_swell_smooth) * swell_alpha;
+                self.midi_swell_smooth +=
+                    (self.midi_swell_target - self.midi_swell_smooth) * swell_alpha;
                 // Audio-taper volume curve (`x^2`) feels natural under your foot
                 let swell_gain = self.midi_swell_smooth * self.midi_swell_smooth;
 
                 let mut ch_out = [0.0_f32; 2];
                 let cab_samples = if dual_cab {
                     if num_channels >= 2 {
-                        let (l, _) = mix_dual_cab_stereo(
-                            self.block_buf[0][i],
-                            self.block_buf_b[0][i],
-                            cab_blend,
-                            cab_spread,
-                        );
-                        let (_, r) = mix_dual_cab_stereo(
-                            self.block_buf[1][i],
-                            self.block_buf_b[1][i],
-                            cab_blend,
-                            cab_spread,
-                        );
-                        [l, r]
+                        if self.mono_input {
+                            // 1-in / 2-out mono-to-stereo: fan single Cab A/B pair into stereo L/R
+                            let (l, r) = mix_dual_cab_stereo(
+                                self.block_buf[0][i],
+                                self.block_buf_b[0][i],
+                                cab_blend,
+                                cab_spread,
+                            );
+                            [l, r]
+                        } else {
+                            let (l, _) = mix_dual_cab_stereo(
+                                self.block_buf[0][i],
+                                self.block_buf_b[0][i],
+                                cab_blend,
+                                cab_spread,
+                            );
+                            let (_, r) = mix_dual_cab_stereo(
+                                self.block_buf[1][i],
+                                self.block_buf_b[1][i],
+                                cab_blend,
+                                cab_spread,
+                            );
+                            [l, r]
+                        }
                     } else {
                         let (m, _) = mix_dual_cab_stereo(
                             self.block_buf[0][i],
@@ -648,6 +879,8 @@ impl Plugin for Obsidian7 {
                         );
                         [m, m]
                     }
+                } else if self.mono_input && num_channels >= 2 {
+                    [self.block_buf[0][i], self.block_buf[0][i]]
                 } else {
                     [self.block_buf[0][i], self.block_buf[1][i]]
                 };
@@ -729,13 +962,23 @@ impl Plugin for Obsidian7 {
                 self.tuner_mute_smooth += (tuner_target - self.tuner_mute_smooth) * tuner_alpha;
 
                 for ch in 0..num_channels {
-                    let y = (ch_out[ch] * out_gain * self.tuner_mute_smooth).clamp(-2.0, 2.0);
+                    let raw_out = ch_out[ch] * out_gain * self.tuner_mute_smooth;
+                    let y = if raw_out.is_finite() {
+                        raw_out.clamp(-2.0, 2.0)
+                    } else {
+                        non_finite_out = true;
+                        0.0
+                    };
                     out_peak = out_peak.max(y.abs());
                     channel_slices[ch][offset + i] = y;
                 }
             }
 
             offset += chunk;
+        }
+
+        if non_finite_out {
+            self.reset_dsp_state();
         }
 
         // Update UI telemetry with smooth decay + 2.5 s peak-hold for input calibration
@@ -800,12 +1043,366 @@ impl Plugin for Obsidian7 {
             self.telemetry.tuner_midi.store(-1, Ordering::Relaxed);
             self.telemetry.tuner_cents.store(0.0, Ordering::Relaxed);
         }
+    }
+}
+
+impl Plugin for Obsidian7 {
+    const NAME: &'static str = "Obsidian-7";
+    const VENDOR: &'static str = "Obsidian Audio";
+    const URL: &'static str = "https://github.com/obsidian-audio/obsidian-7";
+    const EMAIL: &'static str = "dev@obsidianaudio.local";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
+
+    // Support stereo (default for DAW tracks), mono-in/stereo-out, and mono
+    const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[
+        AudioIOLayout {
+            main_input_channels: NonZeroU32::new(2),
+            main_output_channels: NonZeroU32::new(2),
+            ..AudioIOLayout::const_default()
+        },
+        AudioIOLayout {
+            main_input_channels: NonZeroU32::new(1),
+            main_output_channels: NonZeroU32::new(2),
+            ..AudioIOLayout::const_default()
+        },
+        AudioIOLayout {
+            main_input_channels: NonZeroU32::new(1),
+            main_output_channels: NonZeroU32::new(1),
+            ..AudioIOLayout::const_default()
+        },
+    ];
+
+    const MIDI_INPUT: MidiConfig = MidiConfig::MidiCCs;
+    const SAMPLE_ACCURATE_AUTOMATION: bool = false;
+
+    type Editor = EguiEditor<ObsidianEguiApp>;
+    type SysExMessage = ();
+    type BackgroundTask = ObsidianTask;
+
+    fn task_executor(&mut self) -> TaskExecutor<Self> {
+        let params = self.params.clone();
+        let telemetry = self.telemetry.clone();
+        let ir_bridge = self.ir_gui_handle.clone();
+        Box::new(move |task| match task {
+            ObsidianTask::SyncCabs => sync_cabs_off_rt(&params, &telemetry, &ir_bridge),
+        })
+    }
+
+    fn filter_state(_state: &mut PluginState) {
+        STATE_RESTORE_EPOCH.fetch_add(1, Ordering::Release);
+    }
+
+    fn params(&self) -> Arc<dyn Params> {
+        self.params.clone()
+    }
+
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        let app = ObsidianEguiApp::new(
+            self.params.clone(),
+            self.telemetry.clone(),
+            self.ir_gui_handle.clone(),
+        );
+        create_egui_editor(
+            self.params.editor_state.clone(),
+            self.repaint_notifier.clone(),
+            EguiNiceSettings::new().with_tile("Obsidian-7 — 7-String Metal Amplifier"),
+            app,
+        )
+    }
+
+    fn activate(
+        &mut self,
+        audio_io_layout: &AudioIOLayout,
+        buffer_config: &BufferConfig,
+        _context: &mut impl ActivateContext<Self>,
+    ) -> bool {
+        let mono_input = audio_io_layout
+            .main_input_channels
+            .map(|n| n.get() == 1)
+            .unwrap_or(false);
+        self.prepare_for_audio(
+            buffer_config.sample_rate,
+            buffer_config.max_buffer_size as usize,
+            mono_input,
+        );
+        true
+    }
+
+    fn reset(&mut self) {
+        self.reset_dsp_state();
+        self.tuner_mute_smooth = 1.0;
+        self.last_tuner_on = false;
+        self.clear_midi_overrides();
+    }
+
+    fn process(
+        &mut self,
+        buffer: &mut Buffer,
+        _aux: &mut AuxiliaryBuffers,
+        context: &mut impl ProcessContext<Self>,
+    ) -> ProcessStatus {
+        // 0. Handle incoming MIDI footswitch & expression pedal events via zero-alloc CompiledMidiMap
+        while let Some(event) = context.next_event() {
+            match event {
+                NoteEvent::MidiCC {
+                    channel, cc, value, ..
+                } => {
+                    if !self.midi_map.accepts_channel(channel) {
+                        continue;
+                    }
+                    if let Some(action) = self.midi_map.cc_action(cc) {
+                        match action {
+                            MidiCcAction::Wah => {
+                                self.midi_wah_pos = Some(self.midi_map.map_wah_norm(value));
+                            }
+                            MidiCcAction::VolumeSwell => {
+                                self.midi_swell_target = self.midi_map.map_swell_norm(value);
+                            }
+                            MidiCcAction::Tuner => {
+                                let state = self.midi_map.is_toggle_on_norm(value);
+                                self.telemetry.tuner_enabled.store(state, Ordering::Relaxed);
+                            }
+                            _ => {
+                                if let Some(idx) = action.fx_slot_index() {
+                                    let state = self.midi_map.is_toggle_on_norm(value);
+                                    self.midi_fx_override[idx] = Some(state);
+                                    self.telemetry.pending_midi_fx[idx]
+                                        .store(if state { 1 } else { 0 }, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                    }
+                }
+                NoteEvent::MidiProgramChange {
+                    channel, program, ..
+                } => {
+                    if !self.midi_map.accepts_channel(channel) {
+                        continue;
+                    }
+                    if let Some(ch) = self.midi_map.program_channel(program) {
+                        self.midi_channel_override = Some(ch);
+                        self.telemetry
+                            .pending_midi_scene
+                            .store(channel_plugin_scene_index(ch), Ordering::Relaxed);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Schedule off-RT cab IR sync whenever DAW automation or host set_state() changes IR state
+        // (works identically with editor closed!)
+        let cur_cab_a: BuiltinCab = self.params.builtin_cab.value().into();
+        let cur_cab_b: BuiltinCab = self.params.builtin_cab_b.value().into();
+        let cur_align = self.params.cab_auto_align.value();
+        let cur_state_epoch = STATE_RESTORE_EPOCH.load(Ordering::Acquire);
+        if cur_cab_a != self.last_seen_cab_a
+            || cur_cab_b != self.last_seen_cab_b
+            || cur_align != self.last_seen_align
+            || cur_state_epoch != self.last_state_epoch
+        {
+            self.last_seen_cab_a = cur_cab_a;
+            self.last_seen_cab_b = cur_cab_b;
+            self.last_seen_align = cur_align;
+            self.last_state_epoch = cur_state_epoch;
+            context.execute_background(ObsidianTask::SyncCabs);
+        }
+
+        // Read DAW host transport BPM (falls back to 120 BPM when standalone/stopped)
+        let host_bpm = context
+            .transport()
+            .tempo
+            .map(|t| (t as f32).clamp(40.0, 260.0))
+            .unwrap_or(120.0);
+        self.telemetry.host_bpm.store(host_bpm, Ordering::Relaxed);
+
+        let channel_slices = buffer.as_slice();
+        self.process_audio_slices(channel_slices, host_bpm);
 
         if self.params.editor_state.is_open() {
             self.repaint_notifier.request_repaint();
         }
 
         ProcessStatus::Normal
+    }
+}
+
+#[cfg(test)]
+mod plugin_tests {
+    use super::*;
+    use nice_plug::params::InternalParamMut;
+    use std::f32::consts::PI;
+
+    fn reset_param_smoothers(params: &ObsidianParams) {
+        params.input_db.smoothed.reset(params.input_db.value());
+        params
+            .gate_thresh_db
+            .smoothed
+            .reset(params.gate_thresh_db.value());
+        params
+            .gate_release_ms
+            .smoothed
+            .reset(params.gate_release_ms.value());
+        params.wah_pos.smoothed.reset(params.wah_pos.value());
+        params.wah_q.smoothed.reset(params.wah_q.value());
+        params.comp_amount.smoothed.reset(params.comp_amount.value());
+        params.comp_mix.smoothed.reset(params.comp_mix.value());
+        params.tight_hz.smoothed.reset(params.tight_hz.value());
+        params.gain.smoothed.reset(params.gain.value());
+        params
+            .dual_amp_blend
+            .smoothed
+            .reset(params.dual_amp_blend.value());
+        params.bass.smoothed.reset(params.bass.value());
+        params.mid.smoothed.reset(params.mid.value());
+        params.treble.smoothed.reset(params.treble.value());
+        params.depth.smoothed.reset(params.depth.value());
+        params.presence.smoothed.reset(params.presence.value());
+        params.mark_eq_80.smoothed.reset(params.mark_eq_80.value());
+        params.mark_eq_240.smoothed.reset(params.mark_eq_240.value());
+        params.mark_eq_750.smoothed.reset(params.mark_eq_750.value());
+        params
+            .mark_eq_2200
+            .smoothed
+            .reset(params.mark_eq_2200.value());
+        params
+            .mark_eq_6600
+            .smoothed
+            .reset(params.mark_eq_6600.value());
+        params.cab_blend.smoothed.reset(params.cab_blend.value());
+        params.cab_spread.smoothed.reset(params.cab_spread.value());
+        params.chug_tamer.smoothed.reset(params.chug_tamer.value());
+        params.output_db.smoothed.reset(params.output_db.value());
+    }
+
+    #[test]
+    fn mono_in_stereo_out_routing_populates_right_channel_and_dual_cab_pan() {
+        let sr = 48_000.0_f32;
+        let mut plugin = Obsidian7::default();
+        reset_param_smoothers(&plugin.params);
+        plugin.prepare_for_audio(sr, 512, true);
+
+        // 1-in / 2-out layout: host fills channel 0 with mono DI and channel 1 with zeros
+        let n = 1024;
+        let mut left: Vec<f32> = (0..n)
+            .map(|i| 0.30 * (2.0 * PI * 110.0 * i as f32 / sr).sin())
+            .collect();
+        let mut right = vec![0.0_f32; n];
+        {
+            let mut slices: [&mut [f32]; 2] = [&mut left, &mut right];
+            plugin.process_audio_slices(&mut slices, 120.0);
+        }
+        let rms_l = (left[256..].iter().map(|s| s * s).sum::<f32>() / (n - 256) as f32).sqrt();
+        let rms_r = (right[256..].iter().map(|s| s * s).sum::<f32>() / (n - 256) as f32).sqrt();
+        assert!(rms_l > 0.02, "Left channel silent: {rms_l}");
+        assert!(rms_r > 0.02, "Right channel silent on 1-in/2-out: {rms_r}");
+        assert!(
+            (rms_l - rms_r).abs() < 1e-4,
+            "Single-cab 1-in/2-out L/R should match: L={rms_l} R={rms_r}"
+        );
+
+        // Dual-Cab with 100% stereo spread on 1-in/2-out: Left=Cab A, Right=Cab B (both active & distinct)
+        unsafe {
+            plugin.params.dual_cab_enabled._internal_set_plain_value(true);
+            plugin.params.cab_blend._internal_set_plain_value(0.5);
+            plugin.params.cab_spread._internal_set_plain_value(1.0);
+            plugin.params.cab_blend.smoothed.reset(0.5);
+            plugin.params.cab_spread.smoothed.reset(1.0);
+        }
+        let mut left2: Vec<f32> = (0..n)
+            .map(|i| 0.30 * (2.0 * PI * 220.0 * i as f32 / sr).sin())
+            .collect();
+        let mut right2 = vec![0.0_f32; n];
+        {
+            let mut slices: [&mut [f32]; 2] = [&mut left2, &mut right2];
+            plugin.process_audio_slices(&mut slices, 120.0);
+        }
+        let rms_l2 = (left2[256..].iter().map(|s| s * s).sum::<f32>() / (n - 256) as f32).sqrt();
+        let rms_r2 = (right2[256..].iter().map(|s| s * s).sum::<f32>() / (n - 256) as f32).sqrt();
+        let diff_lr: f32 = left2[256..]
+            .iter()
+            .zip(&right2[256..])
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        assert!(rms_l2 > 0.02 && rms_r2 > 0.02, "Dual-cab 1-in/2-out silent: L={rms_l2} R={rms_r2}");
+        assert!(diff_lr > 1.0, "Dual-cab stereo spread collapsed L/R on 1-in/2-out: diff={diff_lr}");
+    }
+
+    #[test]
+    fn non_finite_input_is_sanitized_and_output_stays_finite() {
+        let sr = 48_000.0_f32;
+        let mut plugin = Obsidian7::default();
+        reset_param_smoothers(&plugin.params);
+        plugin.prepare_for_audio(sr, 512, false);
+
+        // Inject NaN, +Inf, -Inf then valid sine
+        let mut l = vec![0.0_f32; 512];
+        let mut r = vec![0.0_f32; 512];
+        l[0] = f32::NAN;
+        l[1] = f32::INFINITY;
+        l[2] = f32::NEG_INFINITY;
+        r[0] = f32::NAN;
+        for i in 16..512 {
+            let s = 0.25 * (2.0 * PI * 180.0 * i as f32 / sr).sin();
+            l[i] = s;
+            r[i] = s;
+        }
+        {
+            let mut slices: [&mut [f32]; 2] = [&mut l, &mut r];
+            plugin.process_audio_slices(&mut slices, 120.0);
+        }
+        assert!(l.iter().all(|s| s.is_finite()), "Left emitted NaN/Inf");
+        assert!(r.iter().all(|s| s.is_finite()), "Right emitted NaN/Inf");
+
+        let rms = (l[256..].iter().map(|s| s * s).sum::<f32>() / 256.0).sqrt();
+        assert!(rms > 0.01, "Plugin failed to recover after NaN/Inf input: rms={rms}");
+    }
+
+    #[test]
+    fn cab_b_swap_does_not_trigger_switch_fade_when_dual_cab_is_off() {
+        let sr = 48_000.0_f32;
+        let mut plugin = Obsidian7::default();
+        plugin.prepare_for_audio(sr, 512, true);
+        assert!(!plugin.params.dual_cab_enabled.value());
+
+        let ir_b = synthesize_builtin_ir(BuiltinCab::ShadowDark, sr as f64);
+        plugin.ir_gui_handle.send_ir_b(ir_b, false);
+
+        let mut l = vec![0.0_f32; 64];
+        let mut r = vec![0.0_f32; 64];
+        {
+            let mut slices: [&mut [f32]; 2] = [&mut l, &mut r];
+            plugin.process_audio_slices(&mut slices, 120.0);
+        }
+        assert_eq!(
+            plugin.switch_fade_pos, plugin.switch_fade_len,
+            "Slot-B swap triggered switch fade while Dual Cab is OFF"
+        );
+    }
+
+    #[test]
+    fn reset_and_preset_epoch_clear_midi_overrides() {
+        let sr = 48_000.0_f32;
+        let mut plugin = Obsidian7::default();
+        plugin.prepare_for_audio(sr, 512, false);
+
+        plugin.midi_swell_target = 0.0;
+        plugin.midi_swell_smooth = 0.0;
+        plugin.midi_wah_pos = Some(0.85);
+        plugin.midi_channel_override = Some(AmpChannel::Lead);
+        plugin.telemetry.pending_midi_scene.store(4, Ordering::Relaxed);
+
+        plugin.telemetry.preset_load_epoch.fetch_add(1, Ordering::Release);
+        let mut l = vec![0.0_f32; 64];
+        let mut r = vec![0.0_f32; 64];
+        {
+            let mut slices: [&mut [f32]; 2] = [&mut l, &mut r];
+            plugin.process_audio_slices(&mut slices, 120.0);
+        }
+        assert!((plugin.midi_swell_target - 1.0).abs() < 1e-6);
+        assert_eq!(plugin.midi_wah_pos, None);
+        assert_eq!(plugin.midi_channel_override, None);
+        assert_eq!(plugin.telemetry.pending_midi_scene.load(Ordering::Relaxed), -1);
     }
 }
 
