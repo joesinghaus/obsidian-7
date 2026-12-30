@@ -356,6 +356,222 @@ body.hud-mode .accent-bar { position: fixed; top: 0; left: 0; right: 0; z-index:
   border: 1px solid rgba(60,212,126,0.4);
 }
 
+/* =========================================================================
+   Desktop & Tablet Stage Display Scaling (preserves mobile landscape/portrait)
+   ========================================================================= */
+@media (min-width: 960px) and (min-height: 580px) {
+  .rack-hud {
+    padding: clamp(12px, 1.8vh, 22px) clamp(18px, 2.4vw, 36px);
+    gap: clamp(10px, 1.4vh, 16px);
+    align-items: center;
+    justify-content: center;
+  }
+  .hud-top,
+  .hud-main,
+  .hud-scenes {
+    width: 100%;
+    max-width: 1640px;
+  }
+
+  .hud-top {
+    padding: clamp(8px, 1vh, 12px) clamp(14px, 1.4vw, 20px);
+    gap: 12px;
+    border-radius: 6px;
+  }
+  .hud-brand { gap: 10px; }
+  .hud-brand-name {
+    font-size: clamp(15px, 1.35vw, 20px);
+    letter-spacing: 0.18em;
+  }
+  .hud-top-right { gap: 8px; }
+  .hud-stat-chip {
+    font-size: clamp(11px, 0.85vw, 13px);
+    padding: 5px 10px;
+    border-radius: 3px;
+  }
+  .hud-top-right .pill {
+    font-size: clamp(11px, 0.85vw, 12.5px);
+    padding: 6px 12px;
+  }
+
+  .hud-main {
+    flex: 1 1 auto;
+    max-height: clamp(430px, 56vh, 520px);
+    grid-template-columns: 1.34fr 1fr;
+    gap: clamp(10px, 1.2vw, 16px);
+  }
+  .hud-panel {
+    padding: clamp(14px, 1.8vh, 22px) clamp(16px, 1.6vw, 24px);
+    gap: clamp(10px, 1.4vh, 16px);
+    border-radius: 6px;
+  }
+  .hud-panel::before,
+  .hud-panel::after {
+    top: 8px;
+    width: 6px;
+    height: 6px;
+  }
+  .hud-panel::before { left: 8px; }
+  .hud-panel::after { right: 8px; }
+
+  .hud-song-bar {
+    padding: clamp(8px, 1vh, 12px) clamp(10px, 1vw, 14px);
+    gap: 12px;
+    border-radius: 5px;
+  }
+  .hud-step-btn {
+    width: clamp(34px, 2.8vw, 42px);
+    height: clamp(34px, 2.8vw, 42px);
+    font-size: 15px;
+    border-radius: 4px;
+  }
+  .hud-song-info { gap: 3px; }
+  .hud-song-top {
+    font-size: clamp(11px, 0.85vw, 13px);
+    gap: 12px;
+  }
+  .hud-song-title {
+    font-size: clamp(21px, 2vw, 30px);
+    letter-spacing: 0.06em;
+  }
+
+  .hud-next-strip {
+    padding: clamp(7px, 0.9vh, 10px) 14px;
+    font-size: clamp(11px, 0.9vw, 13.5px);
+    border-radius: 4px;
+  }
+
+  .hud-ch-display {
+    padding: clamp(16px, 2.4vh, 30px) clamp(20px, 2vw, 32px);
+    gap: 18px;
+    border-radius: 5px;
+    border-left-width: 5px;
+  }
+  .hud-ch-name {
+    font-size: clamp(54px, 5vw, 84px);
+    letter-spacing: 0.08em;
+  }
+  .hud-ch-sub { gap: 7px; }
+  .hud-scene-active {
+    font-size: clamp(18px, 1.55vw, 25px);
+    letter-spacing: 0.07em;
+  }
+  .hud-rig-line {
+    font-size: clamp(12px, 1vw, 15px);
+  }
+  .hud-ch-tools {
+    gap: 8px;
+    margin-top: 4px;
+  }
+  .hud-click-btn {
+    padding: 6px 12px;
+    font-size: clamp(11px, 0.85vw, 12.5px);
+    gap: 6px;
+  }
+  .hud-click-dot {
+    width: 8px;
+    height: 8px;
+  }
+
+  .hud-chain { gap: clamp(6px, 0.7vw, 10px); }
+  .hud-led {
+    padding: clamp(10px, 1.25vh, 15px) 6px;
+    gap: 6px;
+    font-size: clamp(10.5px, 0.85vw, 12.5px);
+    border-radius: 4px;
+  }
+  .hud-led .dot {
+    width: 7px;
+    height: 7px;
+  }
+
+  .hud-meters {
+    gap: clamp(9px, 1.3vh, 15px);
+    padding: 4px 0 6px;
+  }
+  .hud-m-row {
+    grid-template-columns: 74px 1fr 82px;
+    gap: 10px;
+    font-size: clamp(11px, 0.9vw, 13px);
+  }
+  .hud-m-track {
+    height: clamp(18px, 2.2vh, 25px);
+    border-radius: 3px;
+  }
+  .hud-m-track::after {
+    background: repeating-linear-gradient(90deg, transparent 0px, transparent 7px, rgba(5,5,8,0.75) 7px, rgba(5,5,8,0.75) 8px);
+  }
+
+  .hud-tone-row {
+    gap: clamp(10px, 1.1vw, 16px);
+    padding-top: clamp(12px, 1.5vh, 18px);
+  }
+  .hud-knobs { gap: clamp(6px, 0.7vw, 10px); }
+  .hud-knob {
+    padding: clamp(8px, 1.1vh, 14px) 8px;
+    gap: 5px;
+    border-radius: 4px;
+  }
+  .hud-knob span {
+    font-size: clamp(10.5px, 0.85vw, 12.5px);
+    letter-spacing: 0.1em;
+  }
+  .hud-knob strong {
+    font-size: clamp(26px, 2.3vw, 36px);
+    line-height: 1.05;
+  }
+
+  .hud-mini-eq {
+    padding: clamp(9px, 1.1vh, 14px) clamp(10px, 1vw, 14px) 8px;
+    gap: 6px;
+    border-radius: 4px;
+  }
+  .hud-mini-eq-hd {
+    font-size: clamp(10px, 0.8vw, 12px);
+  }
+  .hud-mini-eq-bars { gap: 7px; }
+  .hud-eq-col { border-radius: 2px; }
+  .hud-eq-bar { left: 3px; right: 3px; border-radius: 2px; }
+  .hud-mini-eq-lbls {
+    font-size: clamp(9.5px, 0.78vw, 11.5px);
+  }
+
+  .hud-scenes { gap: clamp(8px, 0.8vw, 12px); }
+  .hud-scenes .scene-pad {
+    min-height: clamp(78px, 9.5vh, 106px);
+    padding: clamp(10px, 1.2vh, 14px) 14px clamp(10px, 1.2vh, 14px) 16px;
+    border-radius: 5px;
+  }
+  .hud-scenes .sc-head { font-size: clamp(10px, 0.8vw, 12px); }
+  .hud-scenes .sc-name { font-size: clamp(15px, 1.3vw, 20px); margin-top: 4px; }
+  .hud-scenes .sc-sub { font-size: clamp(10.5px, 0.85vw, 12.5px); margin-top: 4px; }
+
+  .hud-scenes[data-sc-tier="compact"],
+  .hud-scenes[data-sc-tier="scroll"] {
+    gap: 8px;
+  }
+  .hud-scenes[data-sc-tier="compact"] .scene-pad,
+  .hud-scenes[data-sc-tier="scroll"] .scene-pad {
+    min-height: clamp(54px, 6.4vh, 68px);
+    padding: 7px 12px 7px 14px;
+  }
+  .hud-scenes[data-sc-tier="compact"] .sc-head,
+  .hud-scenes[data-sc-tier="scroll"] .sc-head { font-size: 10px; }
+  .hud-scenes[data-sc-tier="compact"] .sc-name,
+  .hud-scenes[data-sc-tier="scroll"] .sc-name { font-size: clamp(13px, 1.05vw, 16px); margin-top: 2px; }
+  .hud-scenes[data-sc-tier="compact"] .sc-sub,
+  .hud-scenes[data-sc-tier="scroll"] .sc-sub { font-size: 10px; margin-top: 2px; }
+  .hud-scenes[data-sc-tier="scroll"] { max-height: clamp(128px, 17vh, 168px); }
+
+  .hud-tuner-overlay {
+    padding: 18px 22px;
+    border-radius: 6px;
+  }
+  .hud-tuner-note-box { padding: 18px 20px; border-radius: 5px; }
+  .hud-tuner-note { font-size: clamp(78px, 7.2vw, 114px); }
+  .hud-tuner-badge { font-size: 13px; padding: 4px 12px; margin-top: 8px; }
+}
+
 /* Responsive Portrait Phone / Narrow Screen HUD Layout */
 @media (orientation: portrait), (max-width: 660px) {
   .rack-hud {
@@ -435,6 +651,7 @@ body.hud-mode .accent-bar { position: fixed; top: 0; left: 0; right: 0; z-index:
   .hud-top { padding: 4px 7px; }
   .hud-main { gap: 4px; }
   .hud-panel { padding: 5px 7px; gap: 4px; }
+  .hud-panel::before, .hud-panel::after { display: none; }
   .hud-song-bar { padding: 3px 6px; gap: 6px; }
   .hud-step-btn { width: 26px; height: 26px; font-size: 11px; }
   .hud-song-title { font-size: 15px; }
