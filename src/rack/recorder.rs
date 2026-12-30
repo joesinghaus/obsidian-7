@@ -324,7 +324,7 @@ impl AudioRecorderController {
         RecorderStatus {
             enabled: self.is_enabled(),
             record_dry_di: cfg.record_dry_di,
-            recording_now: self.recording_now.load(Ordering::Relaxed),
+            recording_now: self.recording_now.load(Ordering::Acquire),
             active_take_secs: self.active_take_secs.load(Ordering::Relaxed),
             dir: cfg.dir.to_string_lossy().to_string(),
             max_gb: cfg.max_gb,
@@ -789,10 +789,16 @@ impl RecorderEngine {
                     }
 
                     let channel = ctrl.channel_tag_snapshot();
+                    ctrl.recording_now.store(true, Ordering::Release);
                     match open_new_take(&cfg.dir, sr, &channel, cfg.record_dry_di, dir_gen) {
                         Ok(mut take) => {
                             self.last_open_err_at = None;
                             ctrl.set_last_error(None);
+                            let active_names = (
+                                take.wet.filename.clone(),
+                                take.di.as_ref().map(|d| d.filename.clone()),
+                            );
+                            ctrl.set_active_files(Some(active_names));
                             let mut write_err = None;
                             while let Some(pf) = self.pre_roll.pop_front() {
                                 if let Err(e) = take.write_frame(pf) {
@@ -806,19 +812,16 @@ impl RecorderEngine {
                                 if let Some(di) = take.di {
                                     di.discard();
                                 }
+                                ctrl.set_active_files(None);
+                                ctrl.recording_now.store(false, Ordering::Release);
                             } else {
-                                let active_names = (
-                                    take.wet.filename.clone(),
-                                    take.di.as_ref().map(|d| d.filename.clone()),
-                                );
-                                ctrl.set_active_files(Some(active_names));
-                                ctrl.recording_now.store(true, Ordering::Release);
                                 ctrl.active_take_secs
                                     .store(take.duration_secs(), Ordering::Relaxed);
                                 self.active = Some(take);
                             }
                         }
                         Err(err) => {
+                            ctrl.recording_now.store(false, Ordering::Release);
                             self.last_open_err_at = Some(Instant::now());
                             ctrl.set_last_error(Some(err));
                         }
@@ -847,6 +850,7 @@ impl RecorderEngine {
         let final_secs = target_frames as f32 / sr as f32;
         let dir = take.dir.clone();
 
+        let mut saved_take = false;
         if final_secs < MIN_TAKE_SECS {
             take.wet.discard();
             if let Some(di) = take.di {
@@ -861,16 +865,18 @@ impl RecorderEngine {
             {
                 ctrl.set_last_error(Some(format!("Failed finalizing DI WAV: {e}")));
             }
-            ctrl.takes_recorded.fetch_add(1, Ordering::Relaxed);
-
             let max_bytes = ctrl.config_snapshot().max_bytes();
             let _ = prune_dir_to_quota(&dir, max_bytes, None, None);
+            saved_take = true;
         }
 
         ctrl.set_active_files(None);
-        ctrl.recording_now.store(false, Ordering::Release);
         ctrl.active_take_secs.store(0.0, Ordering::Relaxed);
         ctrl.refresh_dir_stats(&dir);
+        if saved_take {
+            ctrl.takes_recorded.fetch_add(1, Ordering::Release);
+        }
+        ctrl.recording_now.store(false, Ordering::Release);
     }
 
     fn abort_active(&mut self, ctrl: &AudioRecorderController) {
@@ -1439,7 +1445,7 @@ mod tests {
         push_all(&mut tx, &silence_frames);
 
         let finished = wait_until(Duration::from_secs(5), || {
-            !ctrl.status().recording_now && ctrl.list_takes().len() == 1
+            !ctrl.status().recording_now && ctrl.takes_recorded.load(Ordering::Acquire) >= 1
         });
         assert!(finished, "expected VOX take to auto-split and finalize on silence");
 
@@ -1652,7 +1658,7 @@ mod tests {
         push_all(&mut tx, &tone);
         push_all(&mut tx, &silence);
         assert!(wait_until(Duration::from_secs(5), || {
-            !ctrl.status().recording_now && ctrl.takes_recorded.load(Ordering::Relaxed) >= 1
+            !ctrl.status().recording_now && ctrl.takes_recorded.load(Ordering::Acquire) >= 1
         }));
         let take1 = ctrl.list_takes()[0].clone();
         std::thread::sleep(Duration::from_millis(50));
@@ -1661,7 +1667,7 @@ mod tests {
         push_all(&mut tx, &tone);
         push_all(&mut tx, &silence);
         assert!(wait_until(Duration::from_secs(5), || {
-            !ctrl.status().recording_now && ctrl.takes_recorded.load(Ordering::Relaxed) >= 2
+            !ctrl.status().recording_now && ctrl.takes_recorded.load(Ordering::Acquire) >= 2
         }));
         std::thread::sleep(Duration::from_millis(50));
 
@@ -1669,7 +1675,7 @@ mod tests {
         push_all(&mut tx, &tone);
         push_all(&mut tx, &silence);
         assert!(wait_until(Duration::from_secs(5), || {
-            !ctrl.status().recording_now && ctrl.takes_recorded.load(Ordering::Relaxed) >= 3
+            !ctrl.status().recording_now && ctrl.takes_recorded.load(Ordering::Acquire) >= 3
         }));
 
         let remaining = ctrl.list_takes();
