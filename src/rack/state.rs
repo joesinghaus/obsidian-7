@@ -2,12 +2,15 @@
 //! and lock-free telemetry/IR bridges between the audio thread, MIDI thread,
 //! and the embedded Android PWA WebSocket server.
 
+use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
 use crate::dsp::cab::{
     BuiltinCab, IrSwapPacket, align_ir_to_reference, load_wav_ir, synthesize_builtin_ir,
 };
+use crate::dsp::harmonizer::{HarmInterval, HarmScale};
 use crate::dsp::metronome::MetronomeMeter;
 use crate::midi_map::{
-    CompiledMidiMap, MidiCcAction, MidiMap, channel_name, default_config_dir,
+    CompiledMidiMap, MidiCcAction, MidiMap, atomic_write_bytes, backup_corrupt_json, channel_name,
+    default_config_dir, sibling_tmp_path,
 };
 use crate::preset::{ChannelBank, ObsidianPreset};
 use crate::rack::recorder::AudioRecorderController;
@@ -19,6 +22,7 @@ use crate::rack::telemetry_log::{TelemetryLogController, TelemetryWindow};
 use atomic_float::AtomicF32;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
+use std::io::Write;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{
@@ -26,7 +30,7 @@ use std::sync::atomic::{
 };
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 /// Live rack parameters: flattens the single canonical `ObsidianPreset` tone/FX struct
 /// alongside rack-only FOH/IEM routing, live tempo, and performance controls.
@@ -124,10 +128,26 @@ impl RackParams {
     pub fn clamp_all(&mut self) {
         self.tone.clamp_all();
         self.channel_bank.clamp_all();
-        self.bpm = self.bpm.clamp(40.0, 260.0);
-        self.swell_pedal = self.swell_pedal.clamp(0.0, 1.0);
-        self.foh_trim_db = self.foh_trim_db.clamp(-24.0, 12.0);
-        self.iem_trim_db = self.iem_trim_db.clamp(-24.0, 12.0);
+        self.bpm = if self.bpm.is_finite() {
+            self.bpm.clamp(40.0, 260.0)
+        } else {
+            120.0
+        };
+        self.swell_pedal = if self.swell_pedal.is_finite() {
+            self.swell_pedal.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self.foh_trim_db = if self.foh_trim_db.is_finite() {
+            self.foh_trim_db.clamp(-24.0, 12.0)
+        } else {
+            0.0
+        };
+        self.iem_trim_db = if self.iem_trim_db.is_finite() {
+            self.iem_trim_db.clamp(-24.0, 12.0)
+        } else {
+            0.0
+        };
         self.click_level_db = if self.click_level_db.is_finite() {
             self.click_level_db.clamp(-36.0, 0.0)
         } else {
@@ -136,6 +156,189 @@ impl RackParams {
         self.click_meter = MetronomeMeter::from_str_id(&self.click_meter)
             .as_str()
             .to_string();
+    }
+}
+
+/// Zero-allocation, `Copy` real-time DSP parameter snapshot read by the audio callback.
+///
+/// Contains only POD scalars and pre-parsed enums (zero `String`s / heap pointers) so the
+/// real-time audio thread never calls the global allocator or string-matches enums per block.
+#[derive(Debug, Clone, Copy)]
+pub struct RtRackParams {
+    pub channel: AmpChannel,
+    pub input_db: f32,
+    pub output_db: f32,
+    pub gate_thresh_db: f32,
+    pub gate_release_ms: f32,
+    pub wah_enabled: bool,
+    pub wah_auto_engage: bool,
+    pub wah_pos: f32,
+    pub wah_q: f32,
+    pub comp_enabled: bool,
+    pub comp_amount: f32,
+    pub comp_mix: f32,
+    pub boost: bool,
+    pub boost_mode: BoostMode,
+    pub tight_hz: f32,
+    pub gain: f32,
+    pub dual_amp_enabled: bool,
+    pub dual_amp_voice: DualAmpVoice,
+    pub dual_amp_blend: f32,
+    pub bass: f32,
+    pub mid: f32,
+    pub treble: f32,
+    pub depth: f32,
+    pub presence: f32,
+    pub oversample_4x: bool,
+    pub mark_eq_enabled: bool,
+    pub mark_eq_80: f32,
+    pub mark_eq_240: f32,
+    pub mark_eq_750: f32,
+    pub mark_eq_2200: f32,
+    pub mark_eq_6600: f32,
+    pub cab_enabled: bool,
+    pub dual_cab_enabled: bool,
+    pub cab_blend: f32,
+    pub cab_spread: f32,
+    pub chug_tamer: f32,
+    pub doubler_enabled: bool,
+    pub doubler_spread_ms: f32,
+    pub chorus_enabled: bool,
+    pub chorus_rate_hz: f32,
+    pub chorus_depth: f32,
+    pub chorus_mix: f32,
+    pub delay_enabled: bool,
+    pub delay_time_ms: f32,
+    pub delay_feedback: f32,
+    pub delay_mix: f32,
+    pub delay_duck: f32,
+    pub reverb_enabled: bool,
+    pub reverb_decay: f32,
+    pub reverb_tone_hz: f32,
+    pub reverb_mix: f32,
+    pub reverb_shimmer: f32,
+    pub harm_enabled: bool,
+    pub harm_key: i32,
+    pub harm_scale: HarmScale,
+    pub harm_interval: HarmInterval,
+    pub harm_mix: f32,
+    pub phaser_enabled: bool,
+    pub phaser_rate_hz: f32,
+    pub phaser_depth: f32,
+    pub phaser_feedback: f32,
+    pub phaser_mix: f32,
+    pub trem_enabled: bool,
+    pub trem_rate_hz: f32,
+    pub trem_depth: f32,
+    pub trem_stereo: f32,
+    pub bpm: f32,
+    pub swell_pedal: f32,
+    pub foh_trim_db: f32,
+    pub foh_room_thump: bool,
+    pub foh_mute: bool,
+    pub iem_trim_db: f32,
+    pub iem_room_thump: bool,
+    pub iem_mute: bool,
+    pub tuner_enabled: bool,
+    pub tuner_mute: bool,
+    pub click_enabled: bool,
+    pub click_meter: MetronomeMeter,
+    pub click_level_db: f32,
+    pub demo_loop: bool,
+    pub reamp_captured_di: bool,
+}
+
+impl From<&RackParams> for RtRackParams {
+    fn from(p: &RackParams) -> Self {
+        Self {
+            channel: p.amp_channel(),
+            input_db: p.input_db,
+            output_db: p.output_db,
+            gate_thresh_db: p.gate_thresh_db,
+            gate_release_ms: p.gate_release_ms,
+            wah_enabled: p.wah_enabled,
+            wah_auto_engage: p.wah_auto_engage,
+            wah_pos: p.wah_pos,
+            wah_q: p.wah_q,
+            comp_enabled: p.comp_enabled,
+            comp_amount: p.comp_amount,
+            comp_mix: p.comp_mix,
+            boost: p.boost,
+            boost_mode: p.boost_mode_enum(),
+            tight_hz: p.tight_hz,
+            gain: p.gain,
+            dual_amp_enabled: p.dual_amp_enabled,
+            dual_amp_voice: p.dual_voice_enum(),
+            dual_amp_blend: p.dual_amp_blend,
+            bass: p.bass,
+            mid: p.mid,
+            treble: p.treble,
+            depth: p.depth,
+            presence: p.presence,
+            oversample_4x: p.oversample_4x,
+            mark_eq_enabled: p.mark_eq_enabled,
+            mark_eq_80: p.mark_eq_80,
+            mark_eq_240: p.mark_eq_240,
+            mark_eq_750: p.mark_eq_750,
+            mark_eq_2200: p.mark_eq_2200,
+            mark_eq_6600: p.mark_eq_6600,
+            cab_enabled: p.cab_enabled,
+            dual_cab_enabled: p.dual_cab_enabled,
+            cab_blend: p.cab_blend,
+            cab_spread: p.cab_spread,
+            chug_tamer: p.chug_tamer,
+            doubler_enabled: p.doubler_enabled,
+            doubler_spread_ms: p.doubler_spread_ms,
+            chorus_enabled: p.chorus_enabled,
+            chorus_rate_hz: p.chorus_rate_hz,
+            chorus_depth: p.chorus_depth,
+            chorus_mix: p.chorus_mix,
+            delay_enabled: p.delay_enabled,
+            delay_time_ms: p.effective_delay_ms(),
+            delay_feedback: p.delay_feedback,
+            delay_mix: p.delay_mix,
+            delay_duck: p.delay_duck,
+            reverb_enabled: p.reverb_enabled,
+            reverb_decay: p.reverb_decay,
+            reverb_tone_hz: p.reverb_tone_hz,
+            reverb_mix: p.reverb_mix,
+            reverb_shimmer: p.reverb_shimmer,
+            harm_enabled: p.harm_enabled,
+            harm_key: p.harm_key,
+            harm_scale: p.harm_scale_enum(),
+            harm_interval: p.harm_interval_enum(),
+            harm_mix: p.harm_mix,
+            phaser_enabled: p.phaser_enabled,
+            phaser_rate_hz: p.phaser_rate_hz,
+            phaser_depth: p.phaser_depth,
+            phaser_feedback: p.phaser_feedback,
+            phaser_mix: p.phaser_mix,
+            trem_enabled: p.trem_enabled,
+            trem_rate_hz: p.trem_rate_hz,
+            trem_depth: p.trem_depth,
+            trem_stereo: p.trem_stereo,
+            bpm: p.bpm,
+            swell_pedal: p.swell_pedal,
+            foh_trim_db: p.foh_trim_db,
+            foh_room_thump: p.foh_room_thump,
+            foh_mute: p.foh_mute,
+            iem_trim_db: p.iem_trim_db,
+            iem_room_thump: p.iem_room_thump,
+            iem_mute: p.iem_mute,
+            tuner_enabled: p.tuner_enabled,
+            tuner_mute: p.tuner_mute,
+            click_enabled: p.click_enabled,
+            click_meter: p.click_meter_enum(),
+            click_level_db: p.click_level_db,
+            demo_loop: p.demo_loop,
+            reamp_captured_di: p.reamp_captured_di,
+        }
+    }
+}
+
+impl Default for RtRackParams {
+    fn default() -> Self {
+        Self::from(&RackParams::default())
     }
 }
 
@@ -319,6 +522,11 @@ pub struct RackShared {
     pub telemetry_log_rx: Mutex<Option<rtrb::Consumer<TelemetryWindow>>>,
     pub recorder: Arc<AudioRecorderController>,
     pub ws_tx: broadcast::Sender<String>,
+    /// Graceful shutdown notifier (watched by `obsidian_rack` and WebSocket handlers).
+    pub shutdown_tx: watch::Sender<bool>,
+    /// Lock-free / zero-alloc `Copy` parameter snapshot read by the RT audio callback.
+    rt_params: RwLock<RtRackParams>,
+    midi_expr_last_broadcast_ms: AtomicU64,
 }
 
 impl RackShared {
@@ -377,6 +585,7 @@ impl RackShared {
         let (ir_tx, ir_rx) = rtrb::RingBuffer::new(16);
         let (ir_recycle_tx, ir_recycle_rx) = rtrb::RingBuffer::new(16);
         let (ws_tx, _) = broadcast::channel(64);
+        let (shutdown_tx, _) = watch::channel(false);
 
         let presets_path = config_dir.join("presets.json");
         let setlist_path = config_dir.join("setlist.json");
@@ -400,6 +609,7 @@ impl RackShared {
 
         let recorder = Arc::new(AudioRecorderController::new(record_dir));
         recorder.set_channel_tag(&initial_params.channel);
+        let initial_rt_params = RtRackParams::from(&initial_params);
 
         let shared = Arc::new(Self {
             params: RwLock::new(initial_params),
@@ -431,8 +641,55 @@ impl RackShared {
             telemetry_log_rx: Mutex::new(None),
             recorder,
             ws_tx,
+            shutdown_tx,
+            rt_params: RwLock::new(initial_rt_params),
+            midi_expr_last_broadcast_ms: AtomicU64::new(0),
         });
         (shared, ir_rx, ir_recycle_tx)
+    }
+
+    /// Notify all WebSocket and background tasks that the rack is shutting down.
+    pub fn trigger_shutdown(&self) {
+        let _ = self.shutdown_tx.send(true);
+    }
+
+    /// Publish the current `params` into the zero-alloc `Copy` RT snapshot read by the audio thread.
+    pub fn publish_rt_params(&self) {
+        if let Ok(p) = self.params.read() {
+            let rt = RtRackParams::from(&*p);
+            drop(p);
+            if let Ok(mut slot) = self.rt_params.write() {
+                *slot = rt;
+            }
+        }
+    }
+
+    #[inline]
+    fn publish_rt_params_from(&self, p: &RackParams) {
+        let rt = RtRackParams::from(p);
+        if let Ok(mut slot) = self.rt_params.write() {
+            *slot = rt;
+        }
+    }
+
+    /// Non-blocking, zero-allocation read of the latest `Copy` RT parameter snapshot.
+    /// Returns `None` if a brief 50 ns update is in progress so the audio callback can keep its cached copy.
+    #[inline]
+    pub fn try_read_rt_params(&self) -> Option<RtRackParams> {
+        self.rt_params.try_read().ok().map(|g| *g)
+    }
+
+    /// Blocking read used once during audio stream initialization to seed the callback cache.
+    pub fn rt_params_snapshot(&self) -> RtRackParams {
+        self.rt_params
+            .read()
+            .map(|g| *g)
+            .unwrap_or_else(|_| {
+                self.params
+                    .read()
+                    .map(|p| RtRackParams::from(&*p))
+                    .unwrap_or_default()
+            })
     }
 
     /// Build the boot-time Cab A IR: restores persisted custom `.wav` IR if set & readable,
@@ -476,10 +733,16 @@ impl RackShared {
 
     /// Atomically persist the active rack state to `last_state.json` (power-loss safe).
     pub fn save_last_state(&self) {
-        if let Ok(p) = self.params.read()
-            && let Ok(json) = serde_json::to_string_pretty(&*p)
-        {
-            let _ = atomic_write_file(&self.last_state_path, json.as_bytes());
+        if let Ok(p) = self.params.read() {
+            let rt = RtRackParams::from(&*p);
+            let json = serde_json::to_string_pretty(&*p).ok();
+            drop(p);
+            if let Ok(mut slot) = self.rt_params.write() {
+                *slot = rt;
+            }
+            if let Some(json) = json {
+                let _ = atomic_write_file(&self.last_state_path, json.as_bytes());
+            }
         }
     }
 
@@ -607,22 +870,44 @@ impl RackShared {
         };
 
         let dest = ir_dir.join(&safe_name);
-        atomic_write_file(&dest, bytes).map_err(|e| format!("Failed saving IR file: {e}"))?;
+        // Write and validate in a unique sibling temp file first so uploading a corrupt WAV
+        // with the same filename never clobbers or deletes an existing valid IR.
+        let tmp = sibling_tmp_path(&dest);
+        let write_res = (|| -> std::io::Result<()> {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
+            Ok(())
+        })();
+        if let Err(e) = write_res {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Failed saving temp IR file: {e}"));
+        }
 
         let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
-        let loaded = match load_wav_ir(&dest, sr) {
+        let loaded = match load_wav_ir(&tmp, sr) {
             Ok(l) => l,
             Err(err) => {
-                let _ = std::fs::remove_file(&dest);
+                let _ = std::fs::remove_file(&tmp);
                 return Err(err);
             }
         };
-        let label = loaded.name.clone();
+        if let Err(e) = std::fs::rename(&tmp, &dest) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Failed committing IR file: {e}"));
+        }
+        let label = dest
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Custom IR")
+            .to_string();
         if slot == 0 {
             if let Ok(mut p) = self.params.write() {
                 p.active_ir_name = label.clone();
                 p.custom_ir_path = Some(dest.to_string_lossy().to_string());
             }
+            self.publish_rt_params();
             self.push_ir(loaded.samples);
         } else {
             if let Ok(mut p) = self.params.write() {
@@ -630,6 +915,7 @@ impl RackShared {
                 p.custom_ir_b_path = Some(dest.to_string_lossy().to_string());
                 p.dual_cab_enabled = true;
             }
+            self.publish_rt_params();
             self.push_ir_b(loaded.samples);
         }
         self.save_last_state();
@@ -639,6 +925,7 @@ impl RackShared {
 
     pub fn broadcast_state(&self) {
         let params = self.params.read().map(|p| p.clone()).unwrap_or_default();
+        self.publish_rt_params_from(&params);
         let presets = self
             .presets
             .read()
@@ -772,6 +1059,26 @@ impl RackShared {
         Ok(())
     }
 
+    fn clear_stale_custom_ir_a(&self, cab: BuiltinCab) {
+        if let Ok(mut p) = self.params.write() {
+            p.custom_ir_path = None;
+            p.active_ir_name = cab.name().to_string();
+            let ch = ChannelBank::canonical_channel(&p.tone.channel).to_string();
+            let strip = p.tone.capture_channel_strip();
+            *p.channel_bank.get_mut(&ch) = strip;
+        }
+    }
+
+    fn clear_stale_custom_ir_b(&self, cab_b: BuiltinCab) {
+        if let Ok(mut p) = self.params.write() {
+            p.custom_ir_b_path = None;
+            p.active_ir_b_name = cab_b.name().to_string();
+            let ch = ChannelBank::canonical_channel(&p.tone.channel).to_string();
+            let strip = p.tone.capture_channel_strip();
+            *p.channel_bank.get_mut(&ch) = strip;
+        }
+    }
+
     pub fn load_user_preset(&self, name: &str) -> Result<(), String> {
         let loaded = self
             .presets
@@ -785,25 +1092,54 @@ impl RackShared {
         let custom_ir_b = loaded.custom_ir_b_path.clone();
         let loaded_channel = loaded.tone.channel.clone();
         if let Ok(mut p) = self.params.write() {
+            // Snapshot outgoing channel tweaks into channel_bank before overwriting active tone.
             let mut preserved_bank = p.channel_bank.clone();
+            let prev_ch = ChannelBank::canonical_channel(&p.tone.channel);
+            *preserved_bank.get_mut(prev_ch) = p.tone.capture_channel_strip();
+
+            // Preserve soundcheck FOH/IEM routing, trims, mutes, live swell, click & utility modes.
+            let foh_trim_db = p.foh_trim_db;
+            let foh_room_thump = p.foh_room_thump;
+            let foh_mute = p.foh_mute;
+            let iem_trim_db = p.iem_trim_db;
+            let iem_room_thump = p.iem_room_thump;
+            let iem_mute = p.iem_mute;
+            let swell_pedal = p.swell_pedal;
+            let tuner_mute = p.tuner_mute;
             let click_enabled = p.click_enabled;
             let click_meter = p.click_meter.clone();
             let click_level_db = p.click_level_db;
+            let demo_loop = p.demo_loop;
+            let reamp_captured_di = p.reamp_captured_di;
+
             let mut next = loaded;
+            next.foh_trim_db = foh_trim_db;
+            next.foh_room_thump = foh_room_thump;
+            next.foh_mute = foh_mute;
+            next.iem_trim_db = iem_trim_db;
+            next.iem_room_thump = iem_room_thump;
+            next.iem_mute = iem_mute;
+            next.swell_pedal = swell_pedal;
+            next.tuner_enabled = false;
+            next.tuner_mute = tuner_mute;
             next.click_enabled = click_enabled;
             next.click_meter = click_meter;
             next.click_level_db = click_level_db;
+            next.demo_loop = demo_loop;
+            next.reamp_captured_di = reamp_captured_di;
             next.clamp_all();
             *preserved_bank.get_mut(&next.tone.channel) = next.tone.capture_channel_strip();
             next.channel_bank = preserved_bank;
             *p = next;
         }
+        self.publish_rt_params();
         self.recorder.set_channel_tag(&loaded_channel);
         let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
         if let Some(ref path_str) = custom_ir {
             if let Ok(ir) = load_wav_ir(std::path::Path::new(path_str), sr) {
                 self.push_ir(ir.samples);
             } else {
+                self.clear_stale_custom_ir_a(cab);
                 self.load_builtin_cab(cab);
             }
         } else {
@@ -813,6 +1149,7 @@ impl RackShared {
             if let Ok(ir_b) = load_wav_ir(std::path::Path::new(path_str), sr) {
                 self.push_ir_b(ir_b.samples);
             } else {
+                self.clear_stale_custom_ir_b(cab_b);
                 self.load_builtin_cab_b(cab_b);
             }
         } else {
@@ -894,6 +1231,7 @@ impl RackShared {
                 if let Ok(ir) = load_wav_ir(std::path::Path::new(path_str), sr) {
                     self.push_ir(ir.samples);
                 } else {
+                    self.clear_stale_custom_ir_a(cab_a_enum);
                     self.load_builtin_cab(cab_a_enum);
                 }
             } else {
@@ -905,6 +1243,7 @@ impl RackShared {
                 if let Ok(ir_b) = load_wav_ir(std::path::Path::new(path_str), sr) {
                     self.push_ir_b(ir_b.samples);
                 } else {
+                    self.clear_stale_custom_ir_b(cab_b_enum);
                     self.load_builtin_cab_b(cab_b_enum);
                 }
             } else {
@@ -914,6 +1253,7 @@ impl RackShared {
             self.realign_cab_b();
         }
 
+        self.publish_rt_params();
         self.recorder.set_channel_tag(next);
         self.save_last_state();
         self.broadcast_state();
@@ -928,12 +1268,17 @@ impl RackShared {
         let cab_b = preset.builtin_cab_b_enum();
         let ch_tag = preset.channel.clone();
         if let Ok(mut p) = self.params.write() {
+            let prev_ch = ChannelBank::canonical_channel(&p.tone.channel).to_string();
+            let prev_strip = p.tone.capture_channel_strip();
+            *p.channel_bank.get_mut(&prev_ch) = prev_strip;
+
             p.tone = preset;
             p.clamp_all();
             let strip = p.tone.capture_channel_strip();
             let ch = p.tone.channel.clone();
             *p.channel_bank.get_mut(&ch) = strip;
         }
+        self.publish_rt_params();
         self.recorder.set_channel_tag(&ch_tag);
         self.load_builtin_cab(cab);
         self.load_builtin_cab_b(cab_b);
@@ -959,6 +1304,7 @@ impl RackShared {
             p.click_level_db = -10.0;
             p.clamp_all();
         }
+        self.publish_rt_params();
         self.recorder.set_channel_tag(&ch_tag);
         self.load_builtin_cab(cab);
         self.load_builtin_cab_b(cab_b);
@@ -1032,7 +1378,10 @@ impl RackShared {
             target.harm_key = song_key;
             target.harm_scale = song_scale;
             target.clamp_all();
+            // Snapshot outgoing channel tweaks into channel_bank before installing the recalled scene.
             let mut preserved_bank = p.channel_bank.clone();
+            let prev_ch = ChannelBank::canonical_channel(&p.tone.channel);
+            *preserved_bank.get_mut(prev_ch) = p.tone.capture_channel_strip();
             *preserved_bank.get_mut(&target.tone.channel) = target.tone.capture_channel_strip();
             target.channel_bank = preserved_bank;
             *p = target.clone();
@@ -1045,6 +1394,7 @@ impl RackShared {
                 target.bpm,
             )
         };
+        self.publish_rt_params();
 
         if !keep_live_bpm
             && let Ok(mut tt) = self.tap_tempo.lock()
@@ -1061,6 +1411,7 @@ impl RackShared {
                 if let Ok(ir) = load_wav_ir(std::path::Path::new(path_str), sr) {
                     self.push_ir(ir.samples);
                 } else {
+                    self.clear_stale_custom_ir_a(target.builtin_cab_enum());
                     self.load_builtin_cab(target.builtin_cab_enum());
                 }
             } else {
@@ -1074,6 +1425,7 @@ impl RackShared {
                 if let Ok(ir_b) = load_wav_ir(std::path::Path::new(path_str), sr) {
                     self.push_ir_b(ir_b.samples);
                 } else {
+                    self.clear_stale_custom_ir_b(target.builtin_cab_b_enum());
                     self.load_builtin_cab_b(target.builtin_cab_b_enum());
                 }
             } else {
@@ -1110,9 +1462,12 @@ impl RackShared {
             .map(|sl| (sl.song_mode_enabled, sl.active_song_idx, sl.resolve_midi_pc(program)))
             .ok();
 
-        if let Some((true, prev_song_idx, Some((song_idx, scene_idx)))) = song_mode {
-            let same_song = song_idx == prev_song_idx;
-            let _ = self.recall_song_scene(song_idx, scene_idx, same_song);
+        if let Some((true, prev_song_idx, resolved)) = song_mode {
+            if let Some((song_idx, scene_idx)) = resolved {
+                let same_song = song_idx == prev_song_idx;
+                let _ = self.recall_song_scene(song_idx, scene_idx, same_song);
+            }
+            // In Song Mode, out-of-range scene PCs are strictly ignored (never fall through to Preset Mode).
             return;
         }
 
@@ -1180,7 +1535,7 @@ impl RackShared {
     }
 
     fn try_consume_midi_learn(&self, status: u8, channel_1: u8, data1: u8, data2: Option<u8>) -> bool {
-        let armed = {
+        let (armed, expired) = {
             let mut guard = match self.midi_learn.lock() {
                 Ok(g) => g,
                 Err(_) => return false,
@@ -1188,22 +1543,37 @@ impl RackShared {
             match guard.as_ref() {
                 Some((target, at)) if at.elapsed() <= Duration::from_secs(15) => {
                     let matches = match target {
-                        MidiLearnTarget::Cc { .. } => status == 0xB0 && data2.is_some(),
+                        MidiLearnTarget::Cc { action } => {
+                            if status != 0xB0 {
+                                false
+                            } else if let Some(val) = data2 {
+                                // Ignore pedal-release 0 values for non-expression stomp/trigger CCs.
+                                matches!(action, MidiCcAction::Wah | MidiCcAction::VolumeSwell)
+                                    || val > 0
+                            } else {
+                                false
+                            }
+                        }
                         MidiLearnTarget::Pc { .. } => status == 0xC0,
                     };
                     if matches {
-                        guard.take().map(|(t, _)| t)
+                        (guard.take().map(|(t, _)| t), false)
                     } else {
-                        None
+                        (None, false)
                     }
                 }
                 Some(_) => {
                     *guard = None;
-                    None
+                    (None, true)
                 }
-                None => None,
+                None => (None, false),
             }
         };
+
+        if expired {
+            self.broadcast_state();
+            return false;
+        }
 
         let Some(target) = armed else {
             return false;
@@ -1276,19 +1646,6 @@ impl RackShared {
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
 
-        if status == 0xC0
-            && msg.len() >= 2
-            && self.try_consume_midi_learn(status, channel_1, msg[1] & 0x7F, None)
-        {
-            return;
-        }
-        if status == 0xB0
-            && msg.len() >= 3
-            && self.try_consume_midi_learn(status, channel_1, msg[1] & 0x7F, Some(msg[2] & 0x7F))
-        {
-            return;
-        }
-
         let compiled = self.get_compiled_midi_map();
         if !compiled.accepts_channel(channel) {
             if (status == 0xC0 && msg.len() >= 2) || (status == 0xB0 && msg.len() >= 3) {
@@ -1305,6 +1662,19 @@ impl RackShared {
                     status == 0xB0,
                 );
             }
+            return;
+        }
+
+        if status == 0xC0
+            && msg.len() >= 2
+            && self.try_consume_midi_learn(status, channel_1, msg[1] & 0x7F, None)
+        {
+            return;
+        }
+        if status == 0xB0
+            && msg.len() >= 3
+            && self.try_consume_midi_learn(status, channel_1, msg[1] & 0x7F, Some(msg[2] & 0x7F))
+        {
             return;
         }
 
@@ -1398,6 +1768,7 @@ impl RackShared {
                         if let Ok(mut p) = self.params.write() {
                             p.tuner_enabled = on;
                         }
+                        self.publish_rt_params();
                         self.broadcast_state();
                     }
                     MidiCcAction::ClickToggle => {
@@ -1405,6 +1776,7 @@ impl RackShared {
                             if let Ok(mut p) = self.params.write() {
                                 p.click_enabled = !p.click_enabled;
                             }
+                            self.publish_rt_params();
                             self.broadcast_state();
                         }
                     }
@@ -1412,13 +1784,15 @@ impl RackShared {
                         if let Ok(mut p) = self.params.write() {
                             p.wah_pos = compiled.map_wah_norm(val_norm);
                         }
-                        self.broadcast_state();
+                        self.publish_rt_params();
+                        self.broadcast_state_throttled_expr(ts_ms, val_u7);
                     }
                     MidiCcAction::VolumeSwell => {
                         if let Ok(mut p) = self.params.write() {
                             p.swell_pedal = compiled.map_swell_norm(val_norm);
                         }
-                        self.broadcast_state();
+                        self.publish_rt_params();
+                        self.broadcast_state_throttled_expr(ts_ms, val_u7);
                     }
                     MidiCcAction::Boost
                     | MidiCcAction::MarkEq
@@ -1447,6 +1821,7 @@ impl RackShared {
                                 _ => {}
                             }
                         }
+                        self.publish_rt_params();
                         self.broadcast_state();
                     }
                 }
@@ -1455,12 +1830,26 @@ impl RackShared {
         }
     }
 
+    /// Coalesce continuous Wah / Volume Swell WebSocket state broadcasts to <= 20 Hz (50 ms)
+    /// while always flushing exact pedal endpoints (`0` / `127`) immediately.
+    fn broadcast_state_throttled_expr(&self, ts_ms: u64, val_u7: u8) {
+        let is_endpoint = val_u7 == 0 || val_u7 == 127;
+        let last = self.midi_expr_last_broadcast_ms.load(Ordering::Relaxed);
+        if !is_endpoint && ts_ms.saturating_sub(last) < 50 {
+            return;
+        }
+        self.midi_expr_last_broadcast_ms
+            .store(ts_ms, Ordering::Relaxed);
+        self.broadcast_state();
+    }
+
     /// Register a live Tap Tempo tap (from MIDI CC 64 or PWA TAP button) and apply immediately.
     pub fn trigger_tap_tempo(&self) -> Option<f32> {
         let bpm = self.tap_tempo.lock().ok()?.tap_now()?;
         if let Ok(mut p) = self.params.write() {
             p.bpm = bpm;
         }
+        self.publish_rt_params();
         self.save_last_state();
         self.broadcast_state();
         Some(bpm)
@@ -1704,10 +2093,15 @@ impl RackShared {
 
         if is_active {
             if let Ok(mut p) = self.params.write() {
-                p.bpm = bpm.clamp(40.0, 260.0);
+                p.bpm = if bpm.is_finite() {
+                    bpm.clamp(40.0, 260.0)
+                } else {
+                    120.0
+                };
                 p.harm_key = harm_key.clamp(0, 11);
                 p.harm_scale = harm_scale;
             }
+            self.publish_rt_params();
             self.save_last_state();
         }
         self.broadcast_state();
@@ -1721,12 +2115,18 @@ impl RackShared {
                 return Err("Song index out of range".to_string());
             }
             if from_idx != to_idx {
-                let active_id = sl.songs[sl.active_song_idx].id.clone();
+                let prev_active = sl.active_song_idx;
                 let item = sl.songs.remove(from_idx);
                 sl.songs.insert(to_idx, item);
-                if let Some(new_active) = sl.songs.iter().position(|s| s.id == active_id) {
-                    sl.active_song_idx = new_active;
-                }
+                sl.active_song_idx = if prev_active == from_idx {
+                    to_idx
+                } else if from_idx < prev_active && prev_active <= to_idx {
+                    prev_active - 1
+                } else if to_idx <= prev_active && prev_active < from_idx {
+                    prev_active + 1
+                } else {
+                    prev_active
+                };
                 save_setlist_disk(&self.setlist_path, &sl)?;
             }
         }
@@ -1735,7 +2135,7 @@ impl RackShared {
     }
 
     pub fn delete_song(&self, song_idx: usize) -> Result<(), String> {
-        {
+        let recall_active = {
             let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
             if sl.songs.len() <= 1 {
                 return Err("Setlist must contain at least 1 song".to_string());
@@ -1743,13 +2143,28 @@ impl RackShared {
             if song_idx >= sl.songs.len() {
                 return Err("Song index out of range".to_string());
             }
+            let prev_active = sl.active_song_idx;
             sl.songs.remove(song_idx);
-            if sl.active_song_idx >= sl.songs.len() {
-                sl.active_song_idx = sl.songs.len() - 1;
+            let mut needs_recall = None;
+            if prev_active == song_idx {
+                let next_song = song_idx.min(sl.songs.len() - 1);
+                sl.active_song_idx = next_song;
+                let max_sc = sl.songs[next_song].scenes.len().saturating_sub(1);
+                sl.active_scene_idx = sl.active_scene_idx.min(max_sc);
+                if sl.song_mode_enabled {
+                    needs_recall = Some((sl.active_song_idx, sl.active_scene_idx));
+                }
+            } else if prev_active > song_idx {
+                sl.active_song_idx = prev_active - 1;
             }
             save_setlist_disk(&self.setlist_path, &sl)?;
+            needs_recall
+        };
+        if let Some((s_idx, sc_idx)) = recall_active {
+            let _ = self.recall_song_scene(s_idx, sc_idx, false);
+        } else {
+            self.broadcast_state();
         }
-        self.broadcast_state();
         Ok(())
     }
 
@@ -1768,29 +2183,37 @@ impl RackShared {
 }
 
 fn load_last_state_disk(path: &Path) -> RackParams {
-    if let Ok(txt) = std::fs::read_to_string(path)
-        && let Ok(mut p) = serde_json::from_str::<RackParams>(&txt)
-    {
-        p.clamp_all();
-        return p;
+    if let Ok(txt) = std::fs::read_to_string(path) {
+        match serde_json::from_str::<RackParams>(&txt) {
+            Ok(mut p) => {
+                p.clamp_all();
+                return p;
+            }
+            Err(err) => {
+                backup_corrupt_json(path, "last_state", &err);
+            }
+        }
     }
     RackParams::default()
 }
 
 pub(crate) fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Failed creating dir: {e}"))?;
-    }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| format!("Failed writing temp file: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("Failed atomic rename: {e}"))
+    atomic_write_bytes(path, bytes)
 }
 
 fn load_presets_disk(path: &Path) -> BTreeMap<String, RackParams> {
-    if let Ok(txt) = std::fs::read_to_string(path)
-        && let Ok(map) = serde_json::from_str(&txt)
-    {
-        return map;
+    if let Ok(txt) = std::fs::read_to_string(path) {
+        match serde_json::from_str::<BTreeMap<String, RackParams>>(&txt) {
+            Ok(mut map) => {
+                for p in map.values_mut() {
+                    p.clamp_all();
+                }
+                return map;
+            }
+            Err(err) => {
+                backup_corrupt_json(path, "presets", &err);
+            }
+        }
     }
     // Seed 3 factory rack presets out of the box
     let mut defaults = BTreeMap::new();
@@ -2219,24 +2642,29 @@ mod tests {
 
         {
             let (shared, _rx, _tx) = RackShared::new_in_dir(dir.clone());
-            // Normal incoming unmapped CC appears in monitor
-            shared.handle_midi_message(&[0xB0, 33, 127]);
+            // Normal incoming unmapped CC (70) appears in monitor
+            shared.handle_midi_message(&[0xB0, 70, 127]);
             let evs = shared.recent_midi_events();
             assert_eq!(evs.len(), 1);
             assert_eq!(evs[0].kind, "cc");
-            assert_eq!(evs[0].number, 33);
+            assert_eq!(evs[0].number, 70);
             assert_eq!(evs[0].mapped_action, None);
             assert!(!evs[0].learned);
 
-            // Arm MIDI Learn for Compressor -> next CC (33) intercepts & binds without triggering old state
+            // Arm MIDI Learn for Compressor -> release value 0 is ignored, press 127 binds cleanly
             shared.set_midi_learn(Some(MidiLearnTarget::Cc {
                 action: MidiCcAction::Compressor,
             }));
             assert!(shared.active_midi_learn().is_some());
-            shared.handle_midi_message(&[0xB0, 33, 127]);
+            shared.handle_midi_message(&[0xB0, 70, 0]);
+            assert!(
+                shared.active_midi_learn().is_some(),
+                "Pedal release (value 0) must not trigger non-expression CC Learn"
+            );
+            shared.handle_midi_message(&[0xB0, 70, 127]);
             assert!(shared.active_midi_learn().is_none(), "Learn should auto-disarm after capture");
             assert_eq!(
-                shared.get_midi_map().cc.get(&33),
+                shared.get_midi_map().cc.get(&70),
                 Some(&MidiCcAction::Compressor)
             );
             assert!(
@@ -2244,18 +2672,18 @@ mod tests {
                 "Learn intercept should not misfire the effect during binding"
             );
 
-            // Next stomp on CC 33 now toggles Compressor live!
-            shared.handle_midi_message(&[0xB0, 33, 127]);
+            // Next stomp on CC 70 now toggles Compressor live!
+            shared.handle_midi_message(&[0xB0, 70, 127]);
             assert!(shared.params.read().unwrap().comp_enabled);
             let last_ev = shared.recent_midi_events().pop().unwrap();
             assert_eq!(last_ev.mapped_action.as_deref(), Some("compressor"));
         }
 
-        // Reboot persistence: learned CC 33 -> Compressor persists in midi_map.json
+        // Reboot persistence: learned CC 70 -> Compressor persists in midi_map.json
         {
             let (restarted, _rx, _tx) = RackShared::new_in_dir(dir.clone());
             assert_eq!(
-                restarted.get_midi_map().cc.get(&33),
+                restarted.get_midi_map().cc.get(&70),
                 Some(&MidiCcAction::Compressor)
             );
         }
@@ -2339,6 +2767,282 @@ mod tests {
             assert_eq!(p.click_meter, "4/4");
             assert!((p.click_level_db + 10.0).abs() < 1e-4);
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn song_mode_out_of_range_pc_is_ignored_and_never_falls_through() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_song_pc_oob_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (shared, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+        // Truncate Song 0 to 2 scenes (PC 0 = Rhythm, PC 1 = Lead)
+        shared.delete_scene(0, 3).unwrap();
+        shared.delete_scene(0, 2).unwrap();
+        shared.recall_song_scene(0, 0, false).unwrap();
+        assert_eq!(shared.params.read().unwrap().channel, "rhythm");
+
+        // PC 4 maps to "lead" in Preset Mode, but Song Mode is ON and Song 0 only has 2 scenes!
+        shared.handle_midi_pc(4);
+        assert_eq!(
+            shared.params.read().unwrap().channel,
+            "rhythm",
+            "Out-of-range PC in Song Mode must never fall through to Preset Mode channel switch"
+        );
+        assert_eq!(shared.setlist.read().unwrap().active_scene_idx, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_user_preset_preserves_live_rig_io_and_outgoing_channel_bank() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_user_preset_preserve_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (shared, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+        // Save a Clean preset while demo_loop, tuner_enabled, and different FOH/IEM trims are active
+        {
+            let mut p = shared.params.write().unwrap();
+            p.apply_channel_defaults("clean");
+            p.gain = 0.31;
+            p.foh_trim_db = 6.0;
+            p.foh_mute = false;
+            p.iem_trim_db = -12.0;
+            p.iem_mute = true;
+            p.swell_pedal = 0.15;
+            p.demo_loop = true;
+            p.tuner_enabled = true;
+        }
+        shared.save_user_preset("Saved Clean").unwrap();
+
+        // Dial soundcheck FOH/IEM trims & custom Rhythm tweaks without switching channels first
+        {
+            let mut p = shared.params.write().unwrap();
+            p.apply_channel_defaults("rhythm");
+            p.gain = 0.89;
+            p.foh_trim_db = -7.5;
+            p.foh_mute = true;
+            p.foh_room_thump = true;
+            p.iem_trim_db = 2.5;
+            p.iem_mute = false;
+            p.iem_room_thump = false;
+            p.swell_pedal = 0.72;
+            p.demo_loop = false;
+            p.tuner_enabled = false;
+        }
+
+        // Load user preset -> must preserve live rig I/O and snapshot outgoing Rhythm tweaks
+        shared.load_user_preset("Saved Clean").unwrap();
+        {
+            let p = shared.params.read().unwrap();
+            assert_eq!(p.channel, "clean");
+            assert!((p.gain - 0.31).abs() < 1e-5);
+            assert!((p.foh_trim_db + 7.5).abs() < 1e-5);
+            assert!(p.foh_mute);
+            assert!(p.foh_room_thump);
+            assert!((p.iem_trim_db - 2.5).abs() < 1e-5);
+            assert!(!p.iem_mute);
+            assert!(!p.iem_room_thump);
+            assert!((p.swell_pedal - 0.72).abs() < 1e-5);
+            assert!(!p.demo_loop);
+            assert!(!p.tuner_enabled);
+            assert!(
+                (p.channel_bank.rhythm.gain - 0.89).abs() < 1e-5,
+                "Outgoing Rhythm tweaks must be snapshotted into channel_bank"
+            );
+        }
+
+        // Lock-free RtRackParams snapshot reflects loaded preset immediately
+        let rt = shared.try_read_rt_params().expect("rt_params readable");
+        assert_eq!(rt.channel, AmpChannel::Clean);
+        assert!(rt.foh_mute);
+        assert!((rt.foh_trim_db + 7.5).abs() < 1e-5);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_song_and_move_song_keep_active_indices_valid_and_in_sync() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_delete_move_song_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (shared, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+        // Add extra scenes to Song 0 so it has 6 scenes while Song 1 has 4 scenes
+        shared.add_scene(0, Some("S5".to_string())).unwrap();
+        shared.add_scene(0, Some("S6".to_string())).unwrap();
+        shared.recall_song_scene(0, 5, false).unwrap();
+        assert_eq!(shared.setlist.read().unwrap().active_scene_idx, 5);
+
+        // Delete active Song 0 -> shifts to Song 1 (now idx 0), clamps active_scene_idx to 3, recalls Song 1 BPM (118)
+        shared.delete_song(0).unwrap();
+        {
+            let sl = shared.setlist.read().unwrap();
+            assert_eq!(sl.active_song_idx, 0);
+            assert_eq!(sl.active_scene_idx, 3);
+            assert_eq!(sl.songs[0].name, "Drop-A Crusher");
+        }
+        assert!((shared.params.read().unwrap().bpm - 118.0).abs() < 1e-3);
+
+        // Select Song index 1 (Atmospheric Ballad), then delete Song index 0 -> active_song_idx decrements to 0
+        shared.recall_song_scene(1, 0, false).unwrap();
+        shared.delete_song(0).unwrap();
+        {
+            let sl = shared.setlist.read().unwrap();
+            assert_eq!(sl.active_song_idx, 0);
+            assert_eq!(sl.songs[0].name, "Atmospheric Ballad");
+        }
+
+        // Duplicate IDs in setlist still track active song accurately on move_song
+        shared
+            .add_song("Dup A".to_string(), 130.0, 0, "nat_min".to_string())
+            .unwrap();
+        shared
+            .add_song("Dup B".to_string(), 150.0, 0, "nat_min".to_string())
+            .unwrap();
+        {
+            let mut sl = shared.setlist.write().unwrap();
+            sl.songs[1].id = "dup_id".to_string();
+            sl.songs[2].id = "dup_id".to_string();
+            sl.active_song_idx = 2;
+        }
+        shared.move_song(2, 0).unwrap();
+        {
+            let sl = shared.setlist.read().unwrap();
+            assert_eq!(sl.active_song_idx, 0);
+            assert_eq!(sl.songs[0].name, "Dup B");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn midi_learn_respects_channel_filter_and_expr_broadcasts_are_throttled() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_midi_filter_throttle_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (shared, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+        let mut map = shared.get_midi_map();
+        map.midi_channel = Some(2); // Listen only to MIDI Channel 2 (status 0xB1 / 0xC1)
+        shared.replace_midi_map(map).unwrap();
+
+        shared.set_midi_learn(Some(MidiLearnTarget::Cc {
+            action: MidiCcAction::ClickToggle,
+        }));
+        // Message on Ch 1 (0xB0) must be ignored by MIDI Learn
+        shared.handle_midi_message(&[0xB0, 88, 127]);
+        assert!(shared.active_midi_learn().is_some());
+        assert_ne!(
+            shared.get_midi_map().cc.get(&88),
+            Some(&MidiCcAction::ClickToggle)
+        );
+        // Message on Ch 2 (0xB1) succeeds
+        shared.handle_midi_message(&[0xB1, 88, 127]);
+        assert!(shared.active_midi_learn().is_none());
+        assert_eq!(
+            shared.get_midi_map().cc.get(&88),
+            Some(&MidiCcAction::ClickToggle)
+        );
+
+        // Rapid continuous Wah CC ticks on Ch 2 should update RT params every tick while throttling WS broadcasts
+        let mut ws_rx = shared.ws_tx.subscribe();
+        for v in 1..=60u8 {
+            shared.handle_midi_message(&[0xB1, 4, v]);
+        }
+        let rt = shared.try_read_rt_params().unwrap();
+        assert!((rt.wah_pos - (60.0 / 127.0)).abs() < 1e-3);
+        let mut state_msgs = 0usize;
+        while let Ok(msg) = ws_rx.try_recv() {
+            if msg.contains("\"type\":\"state\"") {
+                state_msgs += 1;
+            }
+        }
+        assert!(
+            state_msgs <= 3,
+            "expected throttled WS state broadcasts during 60 rapid Wah ticks, got {state_msgs}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_ir_upload_preserves_existing_valid_ir_and_corrupt_json_creates_backup() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_corrupt_guard_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Corrupt last_state.json and presets.json should be backed up to .corrupt.bak
+        let ls_path = dir.join("last_state.json");
+        let pr_path = dir.join("presets.json");
+        std::fs::write(&ls_path, b"{ bad state").unwrap();
+        std::fs::write(&pr_path, b"{ bad presets").unwrap();
+
+        let (shared, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+        assert!(dir.join("last_state.json.corrupt.bak").is_file());
+        assert!(dir.join("presets.json.corrupt.bak").is_file());
+
+        // Build a valid tiny WAV IR and upload it
+        let wav_path = dir.join("good_src.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let ir_data = synthesize_builtin_ir(BuiltinCab::ObsidianV30, 48_000.0);
+        {
+            let mut w = hound::WavWriter::create(&wav_path, spec).unwrap();
+            for s in &ir_data {
+                w.write_sample(*s).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        let wav_bytes = std::fs::read(&wav_path).unwrap();
+        let label = shared
+            .load_custom_ir_bytes("KeepMe.wav", &wav_bytes)
+            .expect("initial valid IR upload");
+        assert_eq!(label, "KeepMe");
+        let saved_ir = dir.join("irs").join("KeepMe.wav");
+        assert!(saved_ir.is_file());
+
+        // Uploading corrupt bytes with the SAME filename must fail WITHOUT deleting or overwriting KeepMe.wav
+        assert!(
+            shared
+                .load_custom_ir_bytes("KeepMe.wav", b"not a wav file")
+                .is_err()
+        );
+        assert!(saved_ir.is_file(), "existing valid IR must not be deleted");
+        assert_eq!(std::fs::read(&saved_ir).unwrap(), wav_bytes);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

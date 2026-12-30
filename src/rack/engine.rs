@@ -19,7 +19,7 @@ use crate::dsp::sneap_eq::PostCabPolish;
 use crate::dsp::tuner::ChromaticTuner;
 use crate::dsp::wah::InductorWah;
 use crate::rack::recorder::{RecorderFrame, spawn_recorder_drain};
-use crate::rack::state::{RackParams, RackShared};
+use crate::rack::state::{RackParams, RackShared, RtRackParams};
 use crate::rack::telemetry_log::{
     TELEMETRY_RING_CAPACITY, TelemetryWindow, TelemetryWindowAccum, spawn_telemetry_log_drain,
 };
@@ -29,6 +29,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+/// Fixed maximum sub-block size processed per DSP iteration (zero RT heap reallocations).
+pub const MAX_DSP_SUBBLOCK: usize = 2048;
 
 /// Real-time 1-in -> 4-out (FOH L/R + IEM L/R) Obsidian-7 rack processor.
 pub struct RackDspProcessor {
@@ -55,6 +58,7 @@ pub struct RackDspProcessor {
     raw_in_buf: Vec<f32>,
     pre_cab_buf: Vec<f32>,
     post_cab_buf: Vec<f32>,
+    clean_out_buf: Vec<f32>,
     // Optional built-in demo riff & captured-DI hands-free re-amp looper
     demo_buf: Vec<f32>,
     demo_pos: usize,
@@ -136,11 +140,12 @@ impl RackDspProcessor {
             swell_smooth: 1.0,
             cab_blend_smooth: 0.5,
             cab_spread_smooth: 0.0,
-            block_buf: vec![0.0; 2048],
-            block_buf_b: vec![0.0; 2048],
-            raw_in_buf: vec![0.0; 2048],
-            pre_cab_buf: vec![0.0; 2048],
-            post_cab_buf: vec![0.0; 2048],
+            block_buf: vec![0.0; MAX_DSP_SUBBLOCK],
+            block_buf_b: vec![0.0; MAX_DSP_SUBBLOCK],
+            raw_in_buf: vec![0.0; MAX_DSP_SUBBLOCK],
+            pre_cab_buf: vec![0.0; MAX_DSP_SUBBLOCK],
+            post_cab_buf: vec![0.0; MAX_DSP_SUBBLOCK],
+            clean_out_buf: vec![0.0; MAX_DSP_SUBBLOCK * 2],
             demo_buf,
             demo_pos: 0,
             reamp_pos: 0,
@@ -232,6 +237,7 @@ impl RackDspProcessor {
     }
 
     /// Process `mono_in` into interleaved `out` (`out_channels`: 2 = stereo, 4+ = FOH 1-2 & IEM 3-4).
+    /// Backwards-compatible wrapper accepting `&RackParams` (offline render, tests, stress suite).
     pub fn process_block(
         &mut self,
         mono_in: &[f32],
@@ -240,19 +246,57 @@ impl RackDspProcessor {
         p: &RackParams,
         shared: &RackShared,
     ) {
+        let rt = RtRackParams::from(p);
+        self.process_block_rt(mono_in, out, out_channels, &rt, shared);
+    }
+
+    /// Zero-allocation RT-safe DSP block processor accepting a `Copy` [`RtRackParams`] snapshot.
+    /// Automatically sub-blocks any oversized host buffer into chunks `<= MAX_DSP_SUBBLOCK` (2048).
+    pub fn process_block_rt(
+        &mut self,
+        mono_in: &[f32],
+        out: &mut [f32],
+        out_channels: usize,
+        p: &RtRackParams,
+        shared: &RackShared,
+    ) {
+        if mono_in.is_empty() || out_channels == 0 {
+            return;
+        }
+        let total_frames = mono_in.len().min(out.len() / out_channels);
+        if total_frames == 0 {
+            return;
+        }
+        let mut offset = 0usize;
+        while offset < total_frames {
+            let chunk = (total_frames - offset).min(MAX_DSP_SUBBLOCK);
+            let out_start = offset * out_channels;
+            let out_end = (offset + chunk) * out_channels;
+            self.process_subblock_rt(
+                &mono_in[offset..offset + chunk],
+                &mut out[out_start..out_end],
+                out_channels,
+                p,
+                shared,
+            );
+            offset += chunk;
+        }
+    }
+
+    fn process_subblock_rt(
+        &mut self,
+        mono_in: &[f32],
+        out: &mut [f32],
+        out_channels: usize,
+        p: &RtRackParams,
+        shared: &RackShared,
+    ) {
         let frames = mono_in.len();
         if frames == 0 || out_channels == 0 {
             return;
         }
+        debug_assert!(frames <= MAX_DSP_SUBBLOCK);
         let t0 = Instant::now();
-
-        if self.block_buf.len() < frames {
-            self.block_buf.resize(frames, 0.0);
-            self.block_buf_b.resize(frames, 0.0);
-            self.raw_in_buf.resize(frames, 0.0);
-            self.pre_cab_buf.resize(frames, 0.0);
-            self.post_cab_buf.resize(frames, 0.0);
-        }
 
         let in_gain = db_to_gain(p.input_db);
         let out_gain = db_to_gain(p.output_db);
@@ -267,7 +311,7 @@ impl RackDspProcessor {
             out_gain * db_to_gain(p.iem_trim_db)
         };
 
-        let ch = p.amp_channel();
+        let ch = p.channel;
         if let Some(prev_ch) = self.last_channel
             && prev_ch != ch
         {
@@ -281,7 +325,7 @@ impl RackDspProcessor {
             gain: p.gain,
             tight_hz: p.tight_hz,
             boost: p.boost,
-            boost_mode: p.boost_mode_enum(),
+            boost_mode: p.boost_mode,
             bass: p.bass,
             mid: p.mid,
             treble: p.treble,
@@ -289,7 +333,7 @@ impl RackDspProcessor {
             presence: p.presence,
             oversample: p.oversample_4x,
             dual_amp: p.dual_amp_enabled,
-            dual_voice: p.dual_voice_enum(),
+            dual_voice: p.dual_amp_voice,
             dual_blend: p.dual_amp_blend,
         };
         let geq = [
@@ -316,8 +360,8 @@ impl RackDspProcessor {
         let fx_params = StereoFxParams {
             harm_enabled: p.harm_enabled,
             harm_key: p.harm_key,
-            harm_scale: p.harm_scale_enum(),
-            harm_interval: p.harm_interval_enum(),
+            harm_scale: p.harm_scale,
+            harm_interval: p.harm_interval,
             harm_mix: p.harm_mix,
             phaser_enabled: p.phaser_enabled,
             phaser_rate_hz: p.phaser_rate_hz,
@@ -335,7 +379,7 @@ impl RackDspProcessor {
             chorus_depth: p.chorus_depth,
             chorus_mix: p.chorus_mix,
             delay_enabled: p.delay_enabled,
-            delay_time_ms: p.effective_delay_ms(),
+            delay_time_ms: p.delay_time_ms,
             delay_feedback: p.delay_feedback,
             delay_mix: p.delay_mix,
             delay_duck: p.delay_duck,
@@ -379,9 +423,10 @@ impl RackDspProcessor {
             } else {
                 in_sample
             };
-            self.raw_in_buf[i] = src;
+            let src_clean = if src.is_finite() { src } else { 0.0 };
+            self.raw_in_buf[i] = src_clean;
 
-            let dry_raw = src * in_gain;
+            let dry_raw = src_clean * in_gain;
             let dry = if dry_raw.is_finite() { dry_raw } else { 0.0 };
             in_pk = in_pk.max(dry.abs());
             if p.tuner_enabled {
@@ -442,7 +487,8 @@ impl RackDspProcessor {
             1.0
         };
         let run_split_iem = out_channels >= 4;
-        let click_meter = p.click_meter_enum();
+        let click_meter = p.click_meter;
+        let wet_gain = if run_split_iem { foh_gain } else { iem_gain };
         let rec_enabled = shared.recorder.is_enabled();
         let mut rec_dropped: u64 = 0;
         let mut last_click_beat: u8 = 0;
@@ -525,16 +571,18 @@ impl RackDspProcessor {
             last_harm_st = foh_out.harm_shift_st;
             max_duck = max_duck.max(foh_out.delay_duck_db);
 
-            // Clean, click-free post-FX/limited stereo output (FOH 1-2 & WAV recorder feed)
+            // Clean, click-free post-FX/limited stereo output (FOH 1-2 on 4-ch, clean wet bus on 2-ch)
             let (out_f_l, out_f_r, lim_gr_f, nf) = envelope_safety_limit_stereo(
-                foh_out.left * foh_gain * mute_g,
-                foh_out.right * foh_gain * mute_g,
+                foh_out.left * wet_gain * mute_g,
+                foh_out.right * wet_gain * mute_g,
                 &mut self.foh_lim_env,
                 lim_rel,
             );
             nan_detected |= nf;
             max_lim_gr = max_lim_gr.max(lim_gr_f);
             foh_pk = foh_pk.max(out_f_l.abs().max(out_f_r.abs()));
+            self.clean_out_buf[i * 2] = out_f_l;
+            self.clean_out_buf[i * 2 + 1] = out_f_r;
 
             // Always-on zero-alloc recorder feed: clean click-free wet stereo + input DI dry
             if rec_enabled
@@ -607,15 +655,10 @@ impl RackDspProcessor {
                 }
             } else {
                 // 2-channel stereo fallback (MacBook / stereo interface testing):
-                // mix click into local monitor output post-FX/pre-limiter (excluded from recorder!).
-                let mon_gain = if p.iem_mute {
-                    0.0
-                } else {
-                    out_gain * db_to_gain(p.iem_trim_db)
-                };
+                // mix click into local monitor output post-FX/pre-limiter (excluded from recorder/capture/telemetry!).
                 let (ml, mr, lim_gr_m, nm) = envelope_safety_limit_stereo(
-                    foh_out.left * mon_gain * mute_g + click_iem,
-                    foh_out.right * mon_gain * mute_g + click_iem,
+                    foh_out.left * iem_gain * mute_g + click_iem,
+                    foh_out.right * iem_gain * mute_g + click_iem,
                     &mut self.iem_lim_env,
                     lim_rel,
                 );
@@ -625,6 +668,9 @@ impl RackDspProcessor {
                 out[base] = ml;
                 if out_channels >= 2 {
                     out[base + 1] = mr;
+                }
+                for c in 2..out_channels {
+                    out[base + c] = 0.0;
                 }
             }
         }
@@ -642,16 +688,15 @@ impl RackDspProcessor {
         }
 
         // Optional zero-alloc 4-tap live capture (`POST /api/capture`) for tone debugging:
-        // records aligned `[raw_di, pre_cab, post_cab, out_l, out_r]` frames into pre-allocated capacity.
+        // records aligned click-free `[raw_di, pre_cab, post_cab, out_l, out_r]` frames into pre-allocated capacity.
         let rem = shared.capture_remaining.load(Ordering::Acquire);
         if rem > 0
             && let Ok(mut buf) = shared.capture_buf.try_lock()
         {
             let take = frames.min(rem);
             for i in 0..take {
-                let base = i * out_channels;
-                let ol = out[base];
-                let or_ = if out_channels >= 2 { out[base + 1] } else { ol };
+                let ol = self.clean_out_buf[i * 2];
+                let or_ = self.clean_out_buf[i * 2 + 1];
                 if buf.len() < buf.capacity() {
                     buf.push([
                         self.raw_in_buf[i],
@@ -734,12 +779,17 @@ impl RackDspProcessor {
         if shared.telemetry_log.is_enabled() {
             let xruns = t.xrun_count.load(Ordering::Relaxed);
             let nans = t.nan_recoveries.load(Ordering::Relaxed);
+            let (tlog_out, tlog_ch) = if run_split_iem {
+                (out as &[f32], out_channels)
+            } else {
+                (&self.clean_out_buf[..frames * 2], 2usize)
+            };
             if let Some(win) = self.tlog_accum.record_block(
                 &self.raw_in_buf,
                 &self.pre_cab_buf,
                 &self.post_cab_buf,
-                out,
-                out_channels,
+                tlog_out,
+                tlog_ch,
                 frames,
                 cpu,
                 max_comp_gr,
@@ -790,22 +840,17 @@ impl Drop for RackHardwareHandles {
     }
 }
 
-const PRO_AUDIO_KEYWORDS: &[&str] = &[
+/// Substring keywords that unambiguously identify pro USB audio interfaces.
+const PRO_AUDIO_SUBSTRINGS: &[&str] = &[
     "motu",
-    "m4",
-    "m2",
-    "umc",
     "scarlett",
     "focusrite",
     "audient",
-    "evo",
-    "ssl",
     "pisound",
     "usb audio",
     "usb-audio",
     "presonus",
     "steinberg",
-    "rme",
     "apollo",
     "universal audio",
     "roland",
@@ -819,20 +864,78 @@ const PRO_AUDIO_KEYWORDS: &[&str] = &[
     "behringer",
     "hi-z",
     "interface",
-    "hw:",
 ];
+
+/// Short model/brand tokens that require word/token boundaries (so e.g. `"m4"` matches `"MOTU M4"`
+/// or `"M4"`, never `"WH-1000XM4"` or `"WF-1000XM4"`).
+const PRO_AUDIO_TOKENS: &[&str] = &["m4", "m2", "umc", "evo", "ssl", "rme"];
+
+const UNSAFE_MICS: &[&str] = &[
+    "macbook",
+    "built-in",
+    "internal",
+    "microphone",
+    "iphone",
+    "continuity",
+    "webcam",
+    "facetime",
+    "brio",
+    "airpods",
+    "bluetooth",
+    "hands-free",
+    "headset",
+    "headphone",
+    "earbuds",
+    "buds",
+    "bose",
+    "jabra",
+    "beats",
+    "wh-1000",
+    "wf-1000",
+];
+
+/// Match `token` inside lowercase `haystack` only on non-alphanumeric token boundaries.
+fn contains_token(haystack: &str, token: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let tlen = token.len();
+    if tlen == 0 || bytes.len() < tlen {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(token) {
+        let idx = start + rel;
+        let end = idx + tlen;
+        let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+fn is_unsafe_mic_name(name: &str) -> bool {
+    let l = name.to_lowercase();
+    UNSAFE_MICS.iter().any(|kw| l.contains(kw))
+}
 
 fn is_pro_audio_name(name: &str) -> bool {
     let l = name.to_lowercase();
-    !l.contains("hdmi") && PRO_AUDIO_KEYWORDS.iter().any(|kw| l.contains(kw))
+    if l.contains("hdmi") || is_unsafe_mic_name(&l) {
+        return false;
+    }
+    PRO_AUDIO_SUBSTRINGS.iter().any(|kw| l.contains(kw))
+        || PRO_AUDIO_TOKENS.iter().any(|tok| contains_token(&l, tok))
 }
 
 /// Decide whether an input capture device is safe to open automatically:
 /// - Never opens any capture stream when `--no-input` is set.
 /// - Always allows explicit `--audio-device <hint>` matches.
-/// - Always allows pro USB audio interfaces (MOTU M4, Scarlett, UMC, etc.).
 /// - Blocks built-in laptop/webcam/Continuity mics and Bluetooth headsets (e.g., AirPods,
-///   Blue Moon) so macOS testing never creates speaker feedback or forces Bluetooth HFP voice mode.
+///   WH-1000XM4, Blue Moon) BEFORE pro-audio matching so macOS/Linux testing never creates
+///   speaker feedback or forces Bluetooth HFP voice mode.
+/// - Allows pro USB audio interfaces (MOTU M4, Scarlett, UMC, etc.).
 pub fn is_safe_auto_input_device(
     in_name: &str,
     out_name: &str,
@@ -844,9 +947,12 @@ pub fn is_safe_auto_input_device(
     }
     if let Some(hint) = device_hint {
         let needle = hint.to_lowercase();
-        if in_name.to_lowercase().contains(&needle) {
+        if !needle.is_empty() && in_name.to_lowercase().contains(&needle) {
             return true;
         }
+    }
+    if is_unsafe_mic_name(in_name) {
+        return false;
     }
     if is_pro_audio_name(in_name) {
         return true;
@@ -855,39 +961,8 @@ pub fn is_safe_auto_input_device(
     let in_l = in_name.to_lowercase();
     let out_l = out_name.to_lowercase();
 
-    const UNSAFE_MICS: &[&str] = &[
-        "macbook",
-        "built-in",
-        "internal",
-        "microphone",
-        "iphone",
-        "continuity",
-        "webcam",
-        "facetime",
-        "brio",
-        "airpods",
-        "bluetooth",
-        "hands-free",
-        "headset",
-        "headphone",
-        "earbuds",
-        "buds",
-        "bose",
-        "jabra",
-        "beats",
-        "wh-1000",
-        "wf-1000",
-    ];
-    if UNSAFE_MICS.iter().any(|kw| in_l.contains(kw)) {
-        return false;
-    }
-
     // Same non-interface name for both input and output (typical Bluetooth headset like "Blue Moon")
-    if !in_l.is_empty() && in_l == out_l {
-        return false;
-    }
-
-    true
+    in_l.is_empty() || in_l != out_l
 }
 
 /// Pick the best audio device:
@@ -915,12 +990,24 @@ fn pick_device<I: Iterator<Item = cpal::Device>>(
         }
     }
 
-    for kw in PRO_AUDIO_KEYWORDS {
+    for kw in PRO_AUDIO_SUBSTRINGS {
         if let Some(d) = list.iter().find(|d| {
             d.name()
                 .map(|n| {
                     let l = n.to_lowercase();
-                    l.contains(kw) && !l.contains("hdmi")
+                    !l.contains("hdmi") && !is_unsafe_mic_name(&l) && l.contains(kw)
+                })
+                .unwrap_or(false)
+        }) {
+            return Some((d.clone(), false));
+        }
+    }
+    for tok in PRO_AUDIO_TOKENS {
+        if let Some(d) = list.iter().find(|d| {
+            d.name()
+                .map(|n| {
+                    let l = n.to_lowercase();
+                    !l.contains("hdmi") && !is_unsafe_mic_name(&l) && contains_token(&l, tok)
                 })
                 .unwrap_or(false)
         }) {
@@ -1019,14 +1106,9 @@ pub fn start_hardware(
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
 
     let watchdog = std::thread::spawn(move || {
-        // Take ownership of initial IR queues so first attach reuses them directly;
-        // subsequent hot-plug reconnects cleanly rotate via `shared.swap_ir_channel()`.
+        // Keep initial IR queues available until the first session actually spawns,
+        // without ever rotating `shared.ir_tx` before device/stream open succeeds.
         let mut pending_ir = Some((initial_ir_rx, initial_ir_recycle_tx));
-        let mut next_ir_pair = |shared: &Arc<RackShared>| -> (rtrb::Consumer<IrSwapPacket>, rtrb::Producer<IrSwapPacket>) {
-            pending_ir
-                .take()
-                .unwrap_or_else(|| shared.swap_ir_channel())
-        };
 
         let mut audio: Option<ActiveAudioSession> = None;
         let mut headless_sim: Option<HeadlessSimHandle> = None;
@@ -1080,8 +1162,16 @@ pub fn start_hardware(
                         .sample_rate
                         .store(opts.sample_rate as f32, Ordering::Relaxed);
                     shared.telemetry.output_channels.store(4.0, Ordering::Relaxed);
-                    let (rx, rec_tx) = next_ir_pair(&shared);
-                    headless_sim = Some(spawn_headless_dsp_thread(shared.clone(), rx, rec_tx));
+                    let (rx, rec_tx) = pending_ir
+                        .take()
+                        .unwrap_or_else(|| shared.swap_ir_channel());
+                    headless_sim = Some(spawn_headless_dsp_thread(
+                        shared.clone(),
+                        rx,
+                        rec_tx,
+                        opts.sample_rate,
+                        opts.buffer_size,
+                    ));
                 }
             } else {
                 // Check whether an active audio stream failed, vanished, or stalled
@@ -1128,11 +1218,13 @@ pub fn start_hardware(
 
                 // Attempt to open audio device if none is active
                 if audio.is_none() {
-                    let (rx, rec_tx) = next_ir_pair(&shared);
-                    match open_audio_session(shared.clone(), rx, rec_tx, &opts) {
+                    match open_audio_session(
+                        shared.clone(),
+                        &mut pending_ir,
+                        &mut headless_sim,
+                        &opts,
+                    ) {
                         Ok(sess) => {
-                            // Stop headless fallback cleanly once real hardware takes over
-                            headless_sim = None;
                             let dev_label = shared
                                 .audio_device_name
                                 .read()
@@ -1155,9 +1247,16 @@ pub fn start_hardware(
                                     .sample_rate
                                     .store(opts.sample_rate as f32, Ordering::Relaxed);
                                 shared.telemetry.output_channels.store(4.0, Ordering::Relaxed);
-                                let (hrx, hrec_tx) = shared.swap_ir_channel();
-                                headless_sim =
-                                    Some(spawn_headless_dsp_thread(shared.clone(), hrx, hrec_tx));
+                                let (hrx, hrec_tx) = pending_ir
+                                    .take()
+                                    .unwrap_or_else(|| shared.swap_ir_channel());
+                                headless_sim = Some(spawn_headless_dsp_thread(
+                                    shared.clone(),
+                                    hrx,
+                                    hrec_tx,
+                                    opts.sample_rate,
+                                    opts.buffer_size,
+                                ));
                             }
                         }
                     }
@@ -1226,8 +1325,8 @@ fn any_pro_device_present<I: Iterator<Item = cpal::Device>>(devices: Option<I>) 
 
 fn open_audio_session(
     shared: Arc<RackShared>,
-    mut ir_rx: rtrb::Consumer<IrSwapPacket>,
-    mut ir_recycle_tx: rtrb::Producer<IrSwapPacket>,
+    pending_ir: &mut Option<(rtrb::Consumer<IrSwapPacket>, rtrb::Producer<IrSwapPacket>)>,
+    headless_sim: &mut Option<HeadlessSimHandle>,
     opts: &AudioOptions,
 ) -> Result<ActiveAudioSession, String> {
     // On Linux, pre-check `/proc/asound/cards` before invoking libasound enumeration
@@ -1312,8 +1411,17 @@ fn open_audio_session(
             .supported_input_configs()
             .map(|it| it.collect())
             .unwrap_or_default();
-        let (in_cfg, _, in_ch) =
+        let (in_cfg, in_actual_sr, in_ch) =
             build_low_latency_config(&in_ranges, &in_default, actual_sr, opts.buffer_size);
+        if in_actual_sr != actual_sr {
+            eprintln!(
+                "Warning: skipping audio input '{}' ({} Hz != output {} Hz)",
+                in_dev.name().unwrap_or_default(),
+                in_actual_sr,
+                actual_sr
+            );
+            return None;
+        }
         let in_ch = in_ch.max(1);
         let mut rt_promoted = false;
         in_dev
@@ -1344,14 +1452,26 @@ fn open_audio_session(
             .ok()
     });
 
+    // Build local ring buffers first so a failed `build_output_stream` never severs
+    // `shared.ir_tx` or `shared.telemetry_log_rx` from a running headless fallback.
+    let (local_ir_tx, mut ir_rx) = rtrb::RingBuffer::<IrSwapPacket>::new(16);
+    let (mut ir_recycle_tx, local_ir_recycle_rx) = rtrb::RingBuffer::<IrSwapPacket>::new(16);
+    let (tlog_tx, local_tlog_rx) = rtrb::RingBuffer::<TelemetryWindow>::new(TELEMETRY_RING_CAPACITY);
+
     let init_ir = shared.build_initial_ir(sr as f64);
     let init_ir_b = shared.build_initial_ir_b(sr as f64);
     let mut dsp = RackDspProcessor::new(sr, &init_ir);
     dsp.set_ir_b_realtime(&init_ir_b);
-    dsp.attach_telemetry_log(&shared);
+    dsp.tlog_tx = Some(tlog_tx);
+    dsp.tlog_accum.reset();
+    // Stop headless fallback cleanly right before attaching the recorder consumer & starting real audio;
+    // if `build_output_stream` or `play()` fails below, the watchdog respawns headless cleanly.
+    *headless_sim = None;
     dsp.attach_recorder(&shared);
+
     let shared_out = shared.clone();
-    let mut mono_in = vec![0.0_f32; 2048];
+    let mut mono_in = vec![0.0_f32; MAX_DSP_SUBBLOCK];
+    let mut last_snap = shared.rt_params_snapshot();
     let broken_out = broken.clone();
     let cb_out = callbacks.clone();
     let out_started_out = out_started.clone();
@@ -1373,21 +1493,45 @@ fn open_audio_session(
                     let _ = ir_recycle_tx.push(pkt);
                 }
 
-                let frames = data.len() / out_ch.max(1);
-                if mono_in.len() < frames {
-                    mono_in.resize(frames, 0.0);
-                }
-                for s in &mut mono_in[..frames] {
-                    *s = in_rx.pop().unwrap_or(0.0);
+                // Zero-alloc lock-free Copy parameter snapshot (keeps `last_snap` on brief write contention)
+                if let Some(rt) = shared_out.try_read_rt_params() {
+                    last_snap = rt;
                 }
 
-                let snap = shared_out
-                    .params
-                    .try_read()
-                    .map(|p| p.clone())
-                    .unwrap_or_default();
+                let ch = out_ch.max(1);
+                let total_frames = data.len() / ch;
+                if total_frames == 0 {
+                    return;
+                }
 
-                dsp.process_block(&mono_in[..frames], data, out_ch, &snap, &shared_out);
+                // Bound input->output ring backlog to <= 2 blocks to prevent permanent latency ratchet
+                let max_backlog = total_frames.saturating_mul(2).max(256);
+                let queued = in_rx.slots();
+                if queued > max_backlog {
+                    let drop_n = queued - total_frames;
+                    for _ in 0..drop_n {
+                        let _ = in_rx.pop();
+                    }
+                }
+
+                // Sub-block into fixed <= MAX_DSP_SUBBLOCK chunks (zero RT heap allocations!)
+                let mut offset = 0usize;
+                while offset < total_frames {
+                    let chunk = (total_frames - offset).min(MAX_DSP_SUBBLOCK);
+                    for s in &mut mono_in[..chunk] {
+                        *s = in_rx.pop().unwrap_or(0.0);
+                    }
+                    let out_start = offset * ch;
+                    let out_end = (offset + chunk) * ch;
+                    dsp.process_block_rt(
+                        &mono_in[..chunk],
+                        &mut data[out_start..out_end],
+                        ch,
+                        &last_snap,
+                        &shared_out,
+                    );
+                    offset += chunk;
+                }
             },
             move |err| {
                 eprintln!("Audio output stream error: {err}");
@@ -1396,6 +1540,18 @@ fn open_audio_session(
             None,
         )
         .map_err(|_| "Headless Sim (Audio Stream Unavailable)".to_string())?;
+
+    // Stream built cleanly — commit IR & telemetry ring buffers before starting playback.
+    *pending_ir = None;
+    if let Ok(mut tx) = shared.ir_tx.lock() {
+        *tx = local_ir_tx;
+    }
+    if let Ok(mut rx) = shared.ir_recycle_rx.lock() {
+        *rx = local_ir_recycle_rx;
+    }
+    if let Ok(mut slot) = shared.telemetry_log_rx.lock() {
+        *slot = Some(local_tlog_rx);
+    }
 
     out_stream
         .play()
@@ -1432,17 +1588,20 @@ fn open_audio_session(
     })
 }
 
-/// Runs the real DSP processor at 48 kHz in a background thread when no audio hardware is open.
+/// Runs the real DSP processor at the configured sample rate & block size in a background thread
+/// when no audio hardware is open.
 fn spawn_headless_dsp_thread(
     shared: Arc<RackShared>,
     mut ir_rx: rtrb::Consumer<IrSwapPacket>,
     mut ir_recycle_tx: rtrb::Producer<IrSwapPacket>,
+    sample_rate: u32,
+    buffer_size: u32,
 ) -> HeadlessSimHandle {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_bg = stop.clone();
     let thread = std::thread::spawn(move || {
-        let sr = 48_000.0_f32;
-        let block = 256usize;
+        let sr = sample_rate.clamp(8_000, 384_000) as f32;
+        let block = (buffer_size as usize).clamp(16, MAX_DSP_SUBBLOCK);
         let init_ir = shared.build_initial_ir(sr as f64);
         let init_ir_b = shared.build_initial_ir_b(sr as f64);
         let mut dsp = RackDspProcessor::new(sr, &init_ir);
@@ -1451,6 +1610,7 @@ fn spawn_headless_dsp_thread(
         dsp.attach_recorder(&shared);
         let silence = vec![0.0_f32; block];
         let mut out = vec![0.0_f32; block * 4];
+        let mut last_snap = shared.rt_params_snapshot();
         let period = Duration::from_micros(((block as f64 / sr as f64) * 1e6) as u64);
 
         while !stop_bg.load(Ordering::Relaxed) {
@@ -1459,8 +1619,10 @@ fn spawn_headless_dsp_thread(
                 dsp.apply_ir_packet(&pkt);
                 let _ = ir_recycle_tx.push(pkt);
             }
-            let snap = shared.params.read().map(|p| p.clone()).unwrap_or_default();
-            dsp.process_block(&silence, &mut out, 4, &snap, &shared);
+            if let Some(rt) = shared.try_read_rt_params() {
+                last_snap = rt;
+            }
+            dsp.process_block_rt(&silence, &mut out, 4, &last_snap, &shared);
             if let Some(rem) = period.checked_sub(t0.elapsed()) {
                 std::thread::sleep(rem);
             }
@@ -1499,6 +1661,11 @@ fn midi_subsystem_available() -> bool {
     }
 }
 
+fn is_virtual_midi_port(name: &str) -> bool {
+    let l = name.to_lowercase();
+    l.contains("through") || l.contains("iac")
+}
+
 fn list_midi_port_names() -> Vec<String> {
     let Ok(midi_in) = midir::MidiInput::new("Obsidian-7 MIDI Probe") else {
         return Vec::new();
@@ -1507,6 +1674,7 @@ fn list_midi_port_names() -> Vec<String> {
         .ports()
         .iter()
         .filter_map(|p| midi_in.port_name(p).ok())
+        .filter(|name| !is_virtual_midi_port(name))
         .collect()
 }
 
@@ -1515,30 +1683,43 @@ fn list_midi_port_names() -> Vec<String> {
 fn start_midi_listener(shared: Arc<RackShared>) -> Option<(String, midir::MidiInputConnection<()>)> {
     let midi_in = midir::MidiInput::new("Obsidian-7 Rack MIDI").ok()?;
     let ports = midi_in.ports();
-    if ports.is_empty() {
+    let hw_ports: Vec<_> = ports
+        .into_iter()
+        .filter(|p| {
+            midi_in
+                .port_name(p)
+                .map(|n| !is_virtual_midi_port(&n))
+                .unwrap_or(false)
+        })
+        .collect();
+    if hw_ports.is_empty() {
         return None;
     }
 
-    // Prefer ports mentioning MOTU, FCB, MIDI, or USB; otherwise take first port
-    let port = ports
+    // Prefer real hardware interfaces mentioning MOTU, FCB, Scarlett, Focusrite, Behringer, UMC, MIDI, or USB
+    let port = hw_ports
         .iter()
         .find(|p| {
             midi_in
                 .port_name(p)
                 .map(|n| {
                     let l = n.to_lowercase();
-                    l.contains("motu") || l.contains("fcb") || l.contains("midi") || l.contains("usb")
+                    l.contains("motu")
+                        || l.contains("fcb")
+                        || l.contains("scarlett")
+                        || l.contains("focusrite")
+                        || l.contains("behringer")
+                        || l.contains("umc")
+                        || l.contains("midi")
+                        || l.contains("usb")
                 })
                 .unwrap_or(false)
         })
-        .unwrap_or(&ports[0]);
+        .unwrap_or(&hw_ports[0]);
 
     let port_name = midi_in
         .port_name(port)
         .unwrap_or_else(|_| "MIDI In".to_string());
-    if let Ok(mut n) = shared.midi_device_name.write() {
-        *n = port_name.clone();
-    }
 
     let shared_cb = shared.clone();
     let conn = midi_in
@@ -1551,6 +1732,10 @@ fn start_midi_listener(shared: Arc<RackShared>) -> Option<(String, midir::MidiIn
             (),
         )
         .ok()?;
+    // Only advertise the connected port name AFTER `connect()` succeeds.
+    if let Ok(mut n) = shared.midi_device_name.write() {
+        *n = port_name.clone();
+    }
     Some((port_name, conn))
 }
 
@@ -1718,7 +1903,8 @@ pub(crate) fn build_demo_riff(sr: f32) -> Vec<f32> {
                     reader.samples::<f32>().filter_map(Result::ok).collect()
                 }
                 hound::SampleFormat::Int => {
-                    let max = (1_i64 << (spec.bits_per_sample - 1)) as f32;
+                    let max = ((1_i64 << (spec.bits_per_sample.saturating_sub(1).min(31))) as f32)
+                        .max(1.0);
                     reader
                         .samples::<i32>()
                         .filter_map(Result::ok)
@@ -1728,7 +1914,26 @@ pub(crate) fn build_demo_riff(sr: f32) -> Vec<f32> {
             };
             let frames = raw.len() / ch;
             if frames > 1000 {
-                buf = Some((0..frames).map(|i| raw[i * ch]).collect());
+                let mono: Vec<f32> = (0..frames).map(|i| raw[i * ch]).collect();
+                let src_sr = spec.sample_rate.max(8_000) as f64;
+                let dst_sr = (sr.max(8_000.0)) as f64;
+                let resampled = if (src_sr - dst_sr).abs() > 1.0 {
+                    let ratio = src_sr / dst_sr;
+                    let out_len = ((mono.len() as f64) / ratio).ceil().max(1.0) as usize;
+                    let mut out = Vec::with_capacity(out_len);
+                    for i in 0..out_len {
+                        let pos = i as f64 * ratio;
+                        let idx = pos.floor() as usize;
+                        let frac = (pos - idx as f64) as f32;
+                        let s0 = mono.get(idx).copied().unwrap_or(0.0);
+                        let s1 = mono.get(idx + 1).copied().unwrap_or(s0);
+                        out.push(s0 + (s1 - s0) * frac);
+                    }
+                    out
+                } else {
+                    mono
+                };
+                buf = Some(resampled);
             }
         }
     }
@@ -1797,6 +2002,33 @@ mod tests {
             None,
             false
         ));
+        // Sony WH-1000XM4 / WF-1000XM4 contain "m4" but must be blocked by UNSAFE_MICS + token matching!
+        assert!(!is_safe_auto_input_device(
+            "WH-1000XM4",
+            "WH-1000XM4",
+            None,
+            false
+        ));
+        assert!(!is_safe_auto_input_device(
+            "WF-1000XM4",
+            "WF-1000XM4",
+            None,
+            false
+        ));
+        assert!(!is_pro_audio_name("WH-1000XM4"));
+        // Generic ALSA hw: webcam / built-in mics must NOT bypass UNSAFE_MICS
+        assert!(!is_safe_auto_input_device(
+            "hw:CARD=Webcam,DEV=0",
+            "MacBook Pro Speakers",
+            None,
+            false
+        ));
+        assert!(!is_pro_audio_name("hw:CARD=PCH,DEV=0"));
+        assert!(is_pro_audio_name("MOTU M4"));
+        assert!(is_pro_audio_name("M2"));
+        assert!(is_virtual_midi_port("Midi Through:Midi Through Port-0 14:0"));
+        assert!(is_virtual_midi_port("IAC Driver Bus 1"));
+        assert!(!is_virtual_midi_port("Scarlett 4i4 USB MIDI 1"));
     }
 
     #[test]
@@ -2118,6 +2350,82 @@ mod tests {
             popped += 1;
         }
         assert_eq!(popped, 512);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oversized_buffer_subblocks_without_reallocating_and_zeros_3ch_extra_channel() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_subblock_3ch_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (shared, _rx, _rec) = RackShared::new_in_dir(dir.clone());
+        let sr = 48_000.0_f32;
+        let ir = shared.build_initial_ir(sr as f64);
+        let mut dsp = RackDspProcessor::new(sr, &ir);
+        let params = RackParams {
+            click_enabled: true,
+            foh_mute: true, // In 2-ch/3-ch mode, recorder/capture must follow clean iem bus, NOT foh_mute
+            tone: crate::preset::ObsidianPreset {
+                gate_thresh_db: -80.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        // 4096-frame callback (> MAX_DSP_SUBBLOCK = 2048) on a 3-channel output device
+        let frames = 4096usize;
+        let di: Vec<f32> = (0..frames)
+            .map(|i| 0.25 * (2.0 * PI * 110.0 * i as f32 / sr).sin())
+            .collect();
+        // Pre-fill out with non-zero sentinel to confirm ch 2 (3rd channel) is zeroed!
+        let mut out = vec![0.777_f32; frames * 3];
+        let cap_before = dsp.block_buf.capacity();
+
+        dsp.process_block(&di, &mut out, 3, &params, &shared);
+
+        assert_eq!(
+            dsp.block_buf.capacity(),
+            cap_before,
+            "scratch buffer must not reallocate on >2048 frame callbacks"
+        );
+        for f in 0..frames {
+            assert!(out[f * 3].is_finite());
+            assert!(out[f * 3 + 1].is_finite());
+            assert_eq!(
+                out[f * 3 + 2].to_bits(),
+                0.0_f32.to_bits(),
+                "3rd channel must be zeroed on 3-ch output"
+            );
+        }
+
+        // Verify 2-ch capture_buf stays click-free even when click_enabled = true (fresh DSP with silent input)
+        let mut dsp_2ch = RackDspProcessor::new(sr, &ir);
+        let mut silent_click = params.clone();
+        silent_click.click_enabled = true;
+        silent_click.click_level_db = -3.0;
+        if let Ok(mut b) = shared.capture_buf.lock() {
+            b.clear();
+            b.reserve_exact(512);
+        }
+        shared.capture_remaining.store(512, Ordering::Release);
+        let silence = vec![0.0_f32; 512];
+        let mut out2 = vec![0.0_f32; 512 * 2];
+        dsp_2ch.process_block(&silence, &mut out2, 2, &silent_click, &shared);
+        let mon_pk = out2.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(mon_pk > 0.2, "2-ch monitor out should carry audible click");
+        let captured = shared.capture_buf.lock().unwrap().clone();
+        assert_eq!(captured.len(), 512);
+        for frame in &captured {
+            assert_eq!(frame[3].to_bits(), 0.0_f32.to_bits(), "2-ch capture out_l must exclude click");
+            assert_eq!(frame[4].to_bits(), 0.0_f32.to_bits(), "2-ch capture out_r must exclude click");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

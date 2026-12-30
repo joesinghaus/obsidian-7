@@ -8,6 +8,7 @@
 //! - Switching scenes inside the same song preserves any live **Tap Tempo** BPM override
 //!   and always preserves soundcheck FOH/IEM trims, mutes, and Mix Cut / Room Thump routing.
 
+use crate::midi_map::backup_corrupt_json;
 use crate::rack::state::{RackParams, atomic_write_file};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -33,7 +34,11 @@ pub struct SongEntry {
 
 impl SongEntry {
     pub fn clamp_globals(&mut self) {
-        self.bpm = self.bpm.clamp(40.0, 260.0);
+        self.bpm = if self.bpm.is_finite() {
+            self.bpm.clamp(40.0, 260.0)
+        } else {
+            120.0
+        };
         self.harm_key = self.harm_key.clamp(0, 11);
         if self.scenes.is_empty() {
             let mut p = RackParams::default();
@@ -304,11 +309,16 @@ impl TapTempoTracker {
 }
 
 pub fn load_setlist_disk(path: &Path) -> SetlistState {
-    if let Ok(txt) = std::fs::read_to_string(path)
-        && let Ok(mut sl) = serde_json::from_str::<SetlistState>(&txt)
-    {
-        sl.sanitize();
-        return sl;
+    if let Ok(txt) = std::fs::read_to_string(path) {
+        match serde_json::from_str::<SetlistState>(&txt) {
+            Ok(mut sl) => {
+                sl.sanitize();
+                return sl;
+            }
+            Err(err) => {
+                backup_corrupt_json(path, "setlist", &err);
+            }
+        }
     }
     SetlistState::factory_default()
 }
@@ -370,5 +380,30 @@ mod tests {
         assert_eq!(sl.active_scene_idx, 1);
         assert_eq!(sl.resolve_midi_pc(1), Some((1, 1)));
         assert_eq!(sl.resolve_midi_pc(2), None);
+    }
+
+    #[test]
+    fn corrupt_setlist_json_backs_up_before_falling_back() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_setlist_corrupt_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("setlist.json");
+        std::fs::write(&path, b"{ broken setlist json").unwrap();
+
+        let sl = load_setlist_disk(&path);
+        assert_eq!(sl.songs.len(), 3);
+        let mut bak_os = path.as_os_str().to_os_string();
+        bak_os.push(".corrupt.bak");
+        let bak = std::path::PathBuf::from(bak_os);
+        assert!(bak.is_file(), "expected setlist.json.corrupt.bak");
+        assert_eq!(std::fs::read(&bak).unwrap(), b"{ broken setlist json");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

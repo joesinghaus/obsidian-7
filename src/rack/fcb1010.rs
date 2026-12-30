@@ -478,11 +478,28 @@ pub struct FcbLayoutPreview {
     pub bank1: Vec<FcbPedalSummary>,
 }
 
-fn find_cc(map: &MidiMap, action: MidiCcAction, fallback: u8) -> u8 {
-    map.cc
+fn find_cc(map: &MidiMap, action: MidiCcAction, fallback: u8, used: &mut [bool; 128]) -> u8 {
+    if let Some(cc) = map
+        .cc
         .iter()
         .find_map(|(&cc, &act)| (act == action).then_some(cc))
-        .unwrap_or(fallback)
+    {
+        if (cc as usize) < used.len() {
+            used[cc as usize] = true;
+        }
+        return cc;
+    }
+    let fb = fallback & 0x7F;
+    if !used[fb as usize] {
+        used[fb as usize] = true;
+        return fb;
+    }
+    // Fallback CC is already assigned to another action — pick the first unused CC (1..=119)
+    if let Some(free_cc) = (1..=119u8).find(|&cc| !used[cc as usize]) {
+        used[free_cc as usize] = true;
+        return free_cc;
+    }
+    fb
 }
 
 fn find_pc(map: &MidiMap, channel_name: &str, fallback: u8) -> u8 {
@@ -497,19 +514,26 @@ pub fn build_obsidian_layout(map: &MidiMap, layout: FcbLayout) -> (Fcb1010Config
     let midi_ch_1based = map.midi_channel.unwrap_or(1).clamp(1, 16);
     let ch0 = midi_ch_1based - 1;
 
-    let cc_wah = find_cc(map, MidiCcAction::Wah, 4);
-    let cc_swell = find_cc(map, MidiCcAction::VolumeSwell, 7);
-    let cc_boost = find_cc(map, MidiCcAction::Boost, 20);
-    let cc_mark_eq = find_cc(map, MidiCcAction::MarkEq, 21);
-    let cc_delay = find_cc(map, MidiCcAction::Delay, 24);
-    let cc_reverb = find_cc(map, MidiCcAction::Reverb, 25);
-    let cc_harm = find_cc(map, MidiCcAction::Harmonizer, 28);
-    let cc_phaser = find_cc(map, MidiCcAction::Phaser, 29);
-    let cc_comp = find_cc(map, MidiCcAction::Compressor, 33);
-    let cc_prev_song = find_cc(map, MidiCcAction::PrevSong, 31);
-    let cc_next_song = find_cc(map, MidiCcAction::NextSong, 32);
-    let cc_tap = find_cc(map, MidiCcAction::TapTempo, 64);
-    let cc_tuner = find_cc(map, MidiCcAction::Tuner, 65);
+    let mut used_ccs = [false; 128];
+    for &cc in map.cc.keys() {
+        if (cc as usize) < used_ccs.len() {
+            used_ccs[cc as usize] = true;
+        }
+    }
+
+    let cc_wah = find_cc(map, MidiCcAction::Wah, 4, &mut used_ccs);
+    let cc_swell = find_cc(map, MidiCcAction::VolumeSwell, 7, &mut used_ccs);
+    let cc_boost = find_cc(map, MidiCcAction::Boost, 20, &mut used_ccs);
+    let cc_mark_eq = find_cc(map, MidiCcAction::MarkEq, 21, &mut used_ccs);
+    let cc_delay = find_cc(map, MidiCcAction::Delay, 24, &mut used_ccs);
+    let cc_reverb = find_cc(map, MidiCcAction::Reverb, 25, &mut used_ccs);
+    let cc_harm = find_cc(map, MidiCcAction::Harmonizer, 28, &mut used_ccs);
+    let cc_phaser = find_cc(map, MidiCcAction::Phaser, 29, &mut used_ccs);
+    let cc_comp = find_cc(map, MidiCcAction::Compressor, 33, &mut used_ccs);
+    let cc_prev_song = find_cc(map, MidiCcAction::PrevSong, 31, &mut used_ccs);
+    let cc_next_song = find_cc(map, MidiCcAction::NextSong, 32, &mut used_ccs);
+    let cc_tap = find_cc(map, MidiCcAction::TapTempo, 64, &mut used_ccs);
+    let cc_tuner = find_cc(map, MidiCcAction::Tuner, 65, &mut used_ccs);
 
     let mut cfg = Fcb1010Config::new(ch0, cc_wah, cc_swell);
     let mut bank0 = Vec::with_capacity(10);
@@ -637,28 +661,28 @@ pub fn build_obsidian_layout(map: &MidiMap, layout: FcbLayout) -> (Fcb1010Config
                 &mut cfg,
                 1,
                 7,
-                find_cc(map, MidiCcAction::Tremolo, 30),
+                find_cc(map, MidiCcAction::Tremolo, 30, &mut used_ccs),
                 "Tremolo",
             ));
             bank1.push(set_tog(
                 &mut cfg,
                 1,
                 8,
-                find_cc(map, MidiCcAction::Chorus, 23),
+                find_cc(map, MidiCcAction::Chorus, 23, &mut used_ccs),
                 "Chorus",
             ));
             bank1.push(set_tog(
                 &mut cfg,
                 1,
                 9,
-                find_cc(map, MidiCcAction::Doubler, 22),
+                find_cc(map, MidiCcAction::Doubler, 22, &mut used_ccs),
                 "Doubler",
             ));
             bank1.push(set_tog(
                 &mut cfg,
                 1,
                 10,
-                find_cc(map, MidiCcAction::RoomThump, 26),
+                find_cc(map, MidiCcAction::RoomThump, 26, &mut used_ccs),
                 "Room Thump",
             ));
 
@@ -813,5 +837,25 @@ mod tests {
         assert_eq!(cfg.presets[9].cc1_controller, 55);
         assert_eq!(cfg.presets[0].exp_a_controller, 11);
         assert_eq!(cfg.presets[0].exp_b_controller, 7);
+    }
+
+    #[test]
+    fn default_layout_compressor_cc33_matches_default_map_and_fallback_avoids_collisions() {
+        let def = MidiMap::default();
+        assert_eq!(def.cc.get(&33), Some(&MidiCcAction::Compressor));
+        let (cfg_def, _) = build_obsidian_layout(&def, FcbLayout::StageAllInOne);
+        // Bank 01 Pedal 7 (index 16) = Compressor -> CC 33
+        assert_eq!(cfg_def.presets[16].cc1_controller, 33);
+
+        // If Compressor is unmapped and CC 33 is bound to ClickToggle, Compressor must NOT reuse CC 33!
+        let mut custom = MidiMap::default();
+        custom.cc.insert(33, MidiCcAction::ClickToggle);
+        let (cfg_custom, _) = build_obsidian_layout(&custom, FcbLayout::StageAllInOne);
+        let comp_cc = cfg_custom.presets[16].cc1_controller;
+        assert_ne!(comp_cc, 33, "fallback CC must not collide with mapped ClickToggle");
+        assert!(
+            !custom.cc.contains_key(&comp_cc),
+            "fallback CC {comp_cc} should not collide with any existing mapped CC"
+        );
     }
 }
