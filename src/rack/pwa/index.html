@@ -37,16 +37,10 @@
         </div>
         <span class="hud-stat-chip warn" id="hud-ro-badge" style="display:none;">RO GIG</span>
         <span class="hud-stat-chip err" id="hud-alert-badge" style="display:none;">ALERT</span>
-        <span class="hud-stat-chip rec-hud-chip" id="hud-rec-badge" style="display:none;"></span>
       </div>
       <div class="hud-top-right">
         <span class="hud-stat-chip" id="hud-dsp-chip">DSP --%</span>
         <span class="hud-stat-chip ok" id="hud-health-chip">--°C • 0 XRUN</span>
-        <button class="pill hud-click-btn" id="hud-btn-click" onclick="toggleBool('click_enabled')" title="Toggle IEM Click (Outs 3–4 only)">
-          <span class="hud-click-dot" id="hud-click-dot"></span>
-          <span class="hud-click-word">CLICK</span>
-          <span class="hud-click-meter" id="hud-click-meter"></span>
-        </button>
         <button class="pill" id="hud-btn-tuner" style="padding:4px 9px;font-size:10px;" onclick="toggleBool('tuner_enabled')">TUNER</button>
         <button class="pill fx-on" style="padding:4px 9px;font-size:10px;" onclick="toggleHudMode(false)">CONTROLS</button>
       </div>
@@ -77,6 +71,14 @@
           <div class="hud-ch-sub">
             <div class="hud-scene-active" id="hud-scene-name">SCENE 1 • MAIN RIFF</div>
             <div class="hud-rig-line" id="hud-cab-line">4x12 V30 • 808 BOOST</div>
+            <div class="hud-ch-tools">
+              <span class="hud-stat-chip rec-hud-chip" id="hud-rec-badge" style="display:none;"></span>
+              <button class="pill hud-click-btn" id="hud-btn-click" onclick="toggleBool('click_enabled')" title="Toggle IEM Click (Outs 3–4 only)">
+                <span class="hud-click-dot" id="hud-click-dot"></span>
+                <span class="hud-click-word">CLICK</span>
+                <span class="hud-click-meter" id="hud-click-meter"></span>
+              </button>
+            </div>
           </div>
         </div>
 
