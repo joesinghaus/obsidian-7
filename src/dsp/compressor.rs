@@ -11,6 +11,7 @@
 //! - **Click-free 5 ms enable/bypass ramp** and zero-allocation real-time operation (`0%` extra
 //!   CPU when bypassed and settled).
 
+use crate::dsp::flush_denormal_f32;
 use std::f32::consts::PI;
 
 pub struct PreAmpCompressor {
@@ -81,14 +82,16 @@ impl PreAmpCompressor {
         let target = if enabled { 1.0 } else { 0.0 };
         if !enabled && self.enable_smooth < 1e-5 {
             self.enable_smooth = 0.0;
-            self.env *= self.rel_coeff;
+            self.env = flush_denormal_f32(self.env * self.rel_coeff);
             return (input, 0.0);
         }
-        self.enable_smooth += (target - self.enable_smooth) * self.enable_alpha;
+        self.enable_smooth = flush_denormal_f32(
+            self.enable_smooth + (target - self.enable_smooth) * self.enable_alpha,
+        );
 
         // 1. 90 Hz sidechain HPF so 7-string low-B fundamentals don't over-duck high strings
-        let sc = self.sc_hpf_alpha * (self.sc_prev_out + input - self.sc_prev_in);
-        self.sc_prev_in = input;
+        let sc = flush_denormal_f32(self.sc_hpf_alpha * (self.sc_prev_out + input - self.sc_prev_in));
+        self.sc_prev_in = flush_denormal_f32(input);
         self.sc_prev_out = sc;
 
         // 2. Smooth peak/RMS hybrid envelope follower
@@ -98,7 +101,7 @@ impl PreAmpCompressor {
         } else {
             self.rel_coeff
         };
-        self.env = coeff * self.env + (1.0 - coeff) * det;
+        self.env = flush_denormal_f32(coeff * self.env + (1.0 - coeff) * det);
 
         // 3. Soft-knee gain computer in dB
         let amt = amount.clamp(0.0, 1.0);

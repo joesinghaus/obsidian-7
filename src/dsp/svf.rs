@@ -4,6 +4,7 @@
 //! frequencies (down to 55 Hz 7-string Bb/B fundamentals) and complete
 //! stability during fast parameter modulation.
 
+use crate::dsp::flush_denormal_f64;
 use std::f64::consts::PI;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,8 +174,8 @@ impl TptSvf {
         let v3 = v0 - self.ic2eq;
         let v1 = self.a1 * self.ic1eq + self.a2 * v3;
         let v2 = self.ic2eq + self.a2 * self.ic1eq + self.a3 * v3;
-        self.ic1eq = 2.0 * v1 - self.ic1eq;
-        self.ic2eq = 2.0 * v2 - self.ic2eq;
+        self.ic1eq = flush_denormal_f64(2.0 * v1 - self.ic1eq);
+        self.ic2eq = flush_denormal_f64(2.0 * v2 - self.ic2eq);
         (self.m0 * v0 + self.m1 * v1 + self.m2 * v2) as f32
     }
 }
@@ -199,8 +200,9 @@ impl OnePoleHp {
     }
 
     pub fn set_cutoff(&mut self, sample_rate: f64, cutoff_hz: f64) {
-        let fc = cutoff_hz.clamp(2.0, sample_rate * 0.45);
-        self.coeff = (-2.0 * PI * fc / sample_rate.max(8000.0)).exp();
+        let sr = sample_rate.max(8000.0);
+        let fc = cutoff_hz.clamp(2.0, sr * 0.45);
+        self.coeff = (-2.0 * PI * fc / sr).exp();
     }
 
     pub fn reset(&mut self) {
@@ -211,8 +213,10 @@ impl OnePoleHp {
     #[inline(always)]
     pub fn process(&mut self, x: f32) -> f32 {
         let x = x as f64;
-        let y = 0.5 * (1.0 + self.coeff) * (x - self.prev_in) + self.coeff * self.prev_out;
-        self.prev_in = x;
+        let y = flush_denormal_f64(
+            0.5 * (1.0 + self.coeff) * (x - self.prev_in) + self.coeff * self.prev_out,
+        );
+        self.prev_in = flush_denormal_f64(x);
         self.prev_out = y;
         y as f32
     }
@@ -236,9 +240,10 @@ impl OnePoleLp {
     }
 
     pub fn set_cutoff(&mut self, sample_rate: f64, cutoff_hz: f64) {
-        let fc = cutoff_hz.clamp(20.0, sample_rate * 0.45);
+        let sr = sample_rate.max(8000.0);
+        let fc = cutoff_hz.clamp(20.0, sr * 0.45);
         let rc = 1.0 / (2.0 * PI * fc);
-        let dt = 1.0 / sample_rate.max(8000.0);
+        let dt = 1.0 / sr;
         self.alpha = dt / (rc + dt);
     }
 
@@ -248,7 +253,65 @@ impl OnePoleLp {
 
     #[inline(always)]
     pub fn process(&mut self, x: f32) -> f32 {
-        self.state += self.alpha * (x as f64 - self.state);
+        self.state = flush_denormal_f64(self.state + self.alpha * (x as f64 - self.state));
         self.state as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dsp::amp::{AmpControl, MetalAmp};
+    use crate::dsp::compressor::PreAmpCompressor;
+    use crate::dsp::gate::NoiseGate;
+    use crate::dsp::oversampler::Oversampler4x;
+    use crate::dsp::phaser::StereoPhaser;
+    use crate::dsp::reverb::StudioReverb;
+
+    #[test]
+    fn recursive_filters_and_dsp_stages_flush_to_zero_without_subnormals() {
+        let sr = 48_000.0;
+        let mut svf = TptSvf::new(sr, SvfMode::Bell, 720.0, 1.0, 6.0);
+        let mut hp = OnePoleHp::new(sr, 80.0);
+        let mut lp = OnePoleLp::new(sr, 3500.0);
+        let mut os = Oversampler4x::new();
+        let mut rev = StudioReverb::new(sr as f32);
+        let mut ph = StereoPhaser::new(sr as f32);
+        let mut gate = NoiseGate::new(sr as f32);
+        let mut comp = PreAmpCompressor::new(sr as f32);
+        let mut amp = MetalAmp::new(sr);
+        let ctrl = AmpControl::default();
+
+        // Excite with a tiny impulse that would otherwise decay into subnormals
+        let _ = svf.process(1e-18);
+        let _ = hp.process(1e-18);
+        let _ = lp.process(1e-18);
+        let _ = os.process_sample(1e-18, |s| s);
+        let _ = rev.process(1e-18, 1e-18, true, 0.75, 4200.0, 0.4, 0.0);
+        let _ = ph.process(1e-18, 1e-18, true, 0.5, 0.7, 0.5, 0.5);
+        let _ = gate.process(1e-18, -56.0, 50.0);
+        let _ = comp.process(1e-18, true, 0.5, 0.7);
+        let _ = amp.process(1e-18, &ctrl);
+
+        // Run silence and assert zero subnormal outputs remain
+        for _ in 0..20_000 {
+            let y1 = svf.process(0.0);
+            let y2 = hp.process(0.0);
+            let y3 = lp.process(0.0);
+            let y4 = os.process_sample(0.0, |s| s);
+            let (rl, rr) = rev.process(0.0, 0.0, true, 0.75, 4200.0, 0.4, 0.0);
+            let (pl, pr) = ph.process(0.0, 0.0, true, 0.5, 0.7, 0.5, 0.5);
+            let (gy, _) = gate.process(0.0, -56.0, 50.0);
+            let (cy, _) = comp.process(0.0, true, 0.5, 0.7);
+            let ay = amp.process(0.0, &ctrl);
+            for y in [y1, y2, y3, y4, rl, rr, pl, pr, gy, cy, ay] {
+                assert!(!y.is_subnormal(), "subnormal float emitted: {y:e}");
+                assert!(y.is_finite());
+            }
+        }
+        assert_eq!(svf.ic1eq, 0.0);
+        assert_eq!(svf.ic2eq, 0.0);
+        assert_eq!(hp.prev_out, 0.0);
+        assert_eq!(lp.state, 0.0);
     }
 }

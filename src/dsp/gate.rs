@@ -4,6 +4,7 @@
 //! with hysteresis, ultra-fast attack (0.5 ms), hold time, and smooth exponential
 //! release so staccato chugs lock down silently without chattering on sustain.
 
+use crate::dsp::flush_denormal_f32;
 use crate::dsp::svf::{SvfMode, TptSvf};
 
 #[derive(Debug, Clone)]
@@ -68,7 +69,7 @@ impl NoiseGate {
         if det > self.env {
             self.env = det_attack * self.env + (1.0 - det_attack) * det;
         } else {
-            self.env = det_release * self.env + (1.0 - det_release) * det;
+            self.env = flush_denormal_f32(det_release * self.env + (1.0 - det_release) * det);
         }
 
         let open_thresh = 10.0_f32.powf(threshold_db / 20.0);
@@ -96,7 +97,7 @@ impl NoiseGate {
             (-1.0 / (rel_sec * self.sample_rate)).exp()
         };
 
-        self.gain = coeff * self.gain + (1.0 - coeff) * target_gain;
+        self.gain = flush_denormal_f32(coeff * self.gain + (1.0 - coeff) * target_gain);
         (input * self.gain, self.gain)
     }
 }

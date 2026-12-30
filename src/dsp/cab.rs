@@ -162,9 +162,12 @@ fn add_diffuse_reflections(
 fn apply_tail_fade(ir: &mut [f32], fade_samples: usize) {
     let len = ir.len();
     let fade = fade_samples.min(len);
+    if fade == 0 {
+        return;
+    }
     for (i, slot) in ir[len - fade..].iter_mut().enumerate() {
         let t = (fade - 1 - i) as f32 / fade as f32;
-        *slot *= 0.5 * (1.0 - (std::f32::consts::PI * (1.0 - t)).cos());
+        *slot *= 0.5 * (1.0 - (std::f32::consts::PI * t).cos());
     }
 }
 
@@ -175,6 +178,13 @@ fn apply_tail_fade(ir: &mut [f32], fade_samples: usize) {
 /// cabinet reflections so raw amp gain immediately sounds mix-ready.
 pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
     let sr = sample_rate.max(8000.0);
+    let sr_scale = sr / 48_000.0;
+    let electric_len = ((BUILTIN_IR_LEN as f64 * sr_scale).round() as usize)
+        .clamp(512, MAX_IR_SAMPLES);
+    let acoustic_len = ((ACOUSTIC_IR_LEN as f64 * sr_scale).round() as usize)
+        .clamp(1024, MAX_IR_SAMPLES);
+    let electric_fade = ((128.0 * sr_scale).round() as usize).clamp(32, electric_len / 2);
+    let acoustic_fade = ((256.0 * sr_scale).round() as usize).clamp(64, acoustic_len / 2);
 
     match cab {
         // Physical modal + wood-chamber impulse response synthesizer for AcousticDread:
@@ -182,7 +192,7 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
         // with authentic decaying body modes (Helmholtz A0, spruce top T(1,1), back plate, X-brace wood
         // modes) and warm diffuse hollow-box early reflections — zero metallic comb-filter buzz!
         BuiltinCab::AcousticDread => {
-            let mut ir = vec![0.0_f32; ACOUSTIC_IR_LEN];
+            let mut ir = vec![0.0_f32; acoustic_len];
             ir[0] = 1.0;
 
             // 1. Direct string/saddle + condenser mic voicing filter chain
@@ -219,7 +229,7 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
 
             // 3. Subtle diffuse internal cavity & near-field studio wood reflections (1.4-28 ms)
             add_diffuse_reflections(&mut ir, sr, 0x5A17_D28E, 0.0014, 0.032, 0.010, 0.016, 650.0, 6200.0);
-            apply_tail_fade(&mut ir, 256);
+            apply_tail_fade(&mut ir, acoustic_fade);
             normalize_ir(&mut ir);
             ir
         }
@@ -239,7 +249,7 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
                 (0.00660, -0.012),
             ];
             let (mut mic57, mut mic421) =
-                build_dual_mic_impulses(BUILTIN_IR_LEN, sr, 0.000035, cab_refl, 0.80);
+                build_dual_mic_impulses(electric_len, sr, 0.000035, cab_refl, 0.80);
 
             let mut f57 = [
                 TptSvf::new(sr, SvfMode::HighPass, 68.0, 0.82, 0.0),
@@ -291,7 +301,7 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
                 TptSvf::new(sr, SvfMode::LowPass, 7000.0, 0.707, 0.0),
             ];
             apply_filter_chain(&mut ir, &mut post_cab);
-            apply_tail_fade(&mut ir, 128);
+            apply_tail_fade(&mut ir, electric_fade);
             normalize_ir(&mut ir);
             ir
         }
@@ -311,7 +321,7 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
                 (0.00690, -0.011),
             ];
             let (mut mic121, mut mic57) =
-                build_dual_mic_impulses(BUILTIN_IR_LEN, sr, 0.000042, cab_refl, 0.82);
+                build_dual_mic_impulses(electric_len, sr, 0.000042, cab_refl, 0.82);
 
             let mut f121 = [
                 TptSvf::new(sr, SvfMode::HighPass, 62.0, 0.80, 0.0),
@@ -362,7 +372,7 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
                 TptSvf::new(sr, SvfMode::LowPass, 6800.0, 0.707, 0.0),
             ];
             apply_filter_chain(&mut ir, &mut post_cab);
-            apply_tail_fade(&mut ir, 128);
+            apply_tail_fade(&mut ir, electric_fade);
             normalize_ir(&mut ir);
             ir
         }
@@ -380,7 +390,7 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
                 (0.00695, -0.012),
             ];
             let (mut mic184, mut mic160) =
-                build_dual_mic_impulses(BUILTIN_IR_LEN, sr, 0.000038, cab_refl, 0.84);
+                build_dual_mic_impulses(electric_len, sr, 0.000038, cab_refl, 0.84);
 
             let mut f184 = [
                 TptSvf::new(sr, SvfMode::HighPass, 66.0, 0.80, 0.0),
@@ -431,7 +441,7 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
                 TptSvf::new(sr, SvfMode::LowPass, 7200.0, 0.707, 0.0),
             ];
             apply_filter_chain(&mut ir, &mut post_cab);
-            apply_tail_fade(&mut ir, 128);
+            apply_tail_fade(&mut ir, electric_fade);
             normalize_ir(&mut ir);
             ir
         }
@@ -449,7 +459,7 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
                 (0.00840, -0.016),
             ];
             let (mut mic87, mut mic121) =
-                build_dual_mic_impulses(BUILTIN_IR_LEN, sr, 0.000045, cab_refl, 0.85);
+                build_dual_mic_impulses(electric_len, sr, 0.000045, cab_refl, 0.85);
 
             let mut f87 = [
                 TptSvf::new(sr, SvfMode::HighPass, 78.0, 0.78, 0.0),
@@ -497,7 +507,7 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
                 TptSvf::new(sr, SvfMode::LowPass, 9500.0, 0.707, 0.0),
             ];
             apply_filter_chain(&mut ir, &mut post_cab);
-            apply_tail_fade(&mut ir, 128);
+            apply_tail_fade(&mut ir, electric_fade);
             normalize_ir(&mut ir);
             ir
         }
@@ -507,6 +517,11 @@ pub fn synthesize_builtin_ir(cab: BuiltinCab, sample_rate: f64) -> Vec<f32> {
 /// Normalize an IR by its energy (L2 norm) so swapping cabinets keeps consistent volume
 /// with generous digital headroom (never clipping the output bus).
 pub fn normalize_ir(ir: &mut [f32]) {
+    for s in ir.iter_mut() {
+        if !s.is_finite() {
+            *s = 0.0;
+        }
+    }
     let energy: f64 = ir.iter().map(|&s| (s as f64) * (s as f64)).sum();
     let norm = energy.sqrt();
     if norm > 1e-9 {
@@ -588,40 +603,68 @@ pub fn load_wav_ir(path: &Path, target_sr: f64) -> Result<LoadedIr, String> {
     let spec = reader.spec();
     let channels = spec.channels.max(1) as usize;
     let src_sr = spec.sample_rate.max(8000) as f64;
+    let target_sr = if target_sr.is_finite() {
+        target_sr.max(8000.0)
+    } else {
+        48_000.0
+    };
+
+    // Cap decoded samples read from disk so corrupt or multi-minute WAV files cannot OOM
+    let ratio = src_sr / target_sr;
+    let max_src_frames = ((MAX_IR_SAMPLES as f64 * ratio).ceil() as usize)
+        .saturating_add(4)
+        .min(MAX_IR_SAMPLES * 8);
+    let max_interleaved = max_src_frames.saturating_mul(channels);
 
     let interleaved: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => reader
-            .samples::<f32>()
-            .map(|s| s.unwrap_or(0.0))
-            .collect(),
+        hound::SampleFormat::Float => {
+            let mut out = Vec::with_capacity(max_interleaved.min(MAX_IR_SAMPLES * 2));
+            for sample in reader.samples::<f32>().take(max_interleaved) {
+                let v = sample.map_err(|e| format!("Invalid float WAV sample: {e}"))?;
+                if !v.is_finite() {
+                    return Err("WAV IR contains non-finite (NaN/Inf) samples".to_string());
+                }
+                out.push(v);
+            }
+            out
+        }
         hound::SampleFormat::Int => {
             let max_val = ((1_i64 << (spec.bits_per_sample.saturating_sub(1).min(31))) as f32)
                 .max(1.0);
-            reader
-                .samples::<i32>()
-                .map(|s| s.unwrap_or(0) as f32 / max_val)
-                .collect()
+            let mut out = Vec::with_capacity(max_interleaved.min(MAX_IR_SAMPLES * 2));
+            for sample in reader.samples::<i32>().take(max_interleaved) {
+                let v = sample.map_err(|e| format!("Invalid PCM WAV sample: {e}"))?;
+                out.push(v as f32 / max_val);
+            }
+            out
         }
     };
 
-    if interleaved.is_empty() {
-        return Err("WAV file contains no audio samples".to_string());
-    }
-
-    // Downmix to mono
+    // Downmix to mono (also catches truncated multi-channel files where len < channels)
     let frame_count = interleaved.len() / channels;
+    if frame_count == 0 {
+        return Err("WAV file contains no complete audio frames".to_string());
+    }
     let mut mono = Vec::with_capacity(frame_count);
+    let mut peak = 0.0_f32;
     for frame in 0..frame_count {
         let mut sum = 0.0_f32;
         for ch in 0..channels {
             sum += interleaved[frame * channels + ch];
         }
-        mono.push(sum / channels as f32);
+        let s = sum / channels as f32;
+        if !s.is_finite() {
+            return Err("WAV IR contains non-finite (NaN/Inf) samples".to_string());
+        }
+        peak = peak.max(s.abs());
+        mono.push(s);
+    }
+    if peak <= 1e-9 {
+        return Err("WAV IR is silent (all zero samples)".to_string());
     }
 
     // Resample via linear interpolation if file sample rate differs from host sample rate
     let mut resampled = if (src_sr - target_sr).abs() > 1.0 {
-        let ratio = src_sr / target_sr;
         let out_len = ((mono.len() as f64) / ratio).ceil() as usize;
         let out_len = out_len.min(MAX_IR_SAMPLES);
         let mut out = Vec::with_capacity(out_len);
@@ -640,6 +683,10 @@ pub fn load_wav_ir(path: &Path, target_sr: f64) -> Result<LoadedIr, String> {
         }
         mono
     };
+
+    if resampled.is_empty() || resampled.iter().all(|s| s.abs() <= 1e-9) {
+        return Err("WAV IR is empty or silent after resampling".to_string());
+    }
 
     normalize_ir(&mut resampled);
 
@@ -731,5 +778,92 @@ impl CabConvolver {
             }
             offset += chunk;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tail_fade_fades_monotonically_from_one_to_zero() {
+        let mut buf = vec![1.0_f32; 256];
+        apply_tail_fade(&mut buf, 128);
+
+        // Pre-fade region untouched
+        assert_eq!(buf[0], 1.0);
+        assert_eq!(buf[127], 1.0);
+        // Start of fade stays continuous near 1.0 (not notched to 0.0!)
+        assert!(buf[128] > 0.99, "tail fade inverted at start: {}", buf[128]);
+        // End of fade reaches exact 0.0 (no hard truncation step!)
+        assert!(buf[255].abs() < 1e-6, "tail fade did not end at 0.0: {}", buf[255]);
+        // Monotonically non-increasing across the fade window
+        for i in 128..255 {
+            assert!(
+                buf[i] >= buf[i + 1] - 1e-6,
+                "tail fade non-monotonic at {i}: {} -> {}",
+                buf[i],
+                buf[i + 1]
+            );
+        }
+    }
+
+    #[test]
+    fn builtin_ir_lengths_scale_proportionally_with_sample_rate() {
+        assert_eq!(synthesize_builtin_ir(BuiltinCab::ObsidianV30, 48_000.0).len(), 2048);
+        assert_eq!(synthesize_builtin_ir(BuiltinCab::ObsidianV30, 96_000.0).len(), 4096);
+        assert_eq!(synthesize_builtin_ir(BuiltinCab::ObsidianV30, 192_000.0).len(), 8192);
+        assert_eq!(synthesize_builtin_ir(BuiltinCab::AcousticDread, 48_000.0).len(), 4096);
+        assert_eq!(synthesize_builtin_ir(BuiltinCab::AcousticDread, 96_000.0).len(), 8192);
+        assert_eq!(
+            synthesize_builtin_ir(BuiltinCab::AcousticDread, 192_000.0).len(),
+            MAX_IR_SAMPLES
+        );
+    }
+
+    #[test]
+    fn load_wav_ir_rejects_nan_inf_silent_and_truncated_files() {
+        let dir = std::env::temp_dir().join("obsidian7_cab_ir_guard_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let write_f32_wav = |name: &str, channels: u16, samples: &[f32]| {
+            let p = dir.join(name);
+            let spec = hound::WavSpec {
+                channels,
+                sample_rate: 48_000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            };
+            let mut w = hound::WavWriter::create(&p, spec).unwrap();
+            for &s in samples {
+                w.write_sample(s).unwrap();
+            }
+            w.finalize().unwrap();
+            p
+        };
+
+        let p_nan = write_f32_wav("nan.wav", 1, &[0.5, f32::NAN, 0.1]);
+        assert!(load_wav_ir(&p_nan, 48_000.0).is_err(), "NaN WAV must be rejected");
+
+        let p_inf = write_f32_wav("inf.wav", 1, &[0.5, f32::INFINITY, 0.1]);
+        assert!(load_wav_ir(&p_inf, 48_000.0).is_err(), "Inf WAV must be rejected");
+
+        let p_zero = write_f32_wav("zero.wav", 1, &[0.0; 64]);
+        assert!(load_wav_ir(&p_zero, 48_000.0).is_err(), "All-zero WAV must be rejected");
+
+        let p_empty = write_f32_wav("empty.wav", 1, &[]);
+        assert!(load_wav_ir(&p_empty, 48_000.0).is_err(), "Empty WAV must be rejected");
+
+        // Truncated stereo WAV: write valid stereo file then truncate data payload to 4 bytes (< 1 stereo frame)
+        let p_trunc = write_f32_wav("trunc_stereo.wav", 2, &[0.5, 0.5]);
+        let raw = std::fs::read(&p_trunc).unwrap();
+        std::fs::write(&p_trunc, &raw[..raw.len() - 4]).unwrap();
+        assert!(
+            load_wav_ir(&p_trunc, 48_000.0).is_err(),
+            "Truncated stereo WAV with <2 samples must be rejected"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -7,6 +7,7 @@
 //! - Subtle complementary mic-angle tonal tilt (L vs R)
 //! - Dual all-pass phase decorrelation on R to improve mono compatibility
 
+use crate::dsp::flush_denormal_f32;
 use crate::dsp::svf::{SvfMode, TptSvf};
 use std::f32::consts::TAU;
 
@@ -37,8 +38,8 @@ impl FirstOrderAllPass {
 
     #[inline(always)]
     fn process(&mut self, x: f32) -> f32 {
-        let y = self.a * x + self.x1 - self.a * self.y1;
-        self.x1 = x;
+        let y = flush_denormal_f32(self.a * x + self.x1 - self.a * self.y1);
+        self.x1 = flush_denormal_f32(x);
         self.y1 = y;
         y
     }
@@ -60,6 +61,7 @@ pub struct StereoDoubler {
     ap2: FirstOrderAllPass,
     // Click-free engagement crossfade
     mix: f32,
+    buffers_cleared: bool,
 }
 
 impl StereoDoubler {
@@ -78,6 +80,7 @@ impl StereoDoubler {
             ap1: FirstOrderAllPass::new(sr, 420.0),
             ap2: FirstOrderAllPass::new(sr, 1850.0),
             mix: 0.0,
+            buffers_cleared: true,
         }
     }
 
@@ -94,6 +97,7 @@ impl StereoDoubler {
         self.tilt_r.set_sample_rate(sr as f64);
         self.ap1.set_freq(sr, 420.0);
         self.ap2.set_freq(sr, 1850.0);
+        self.buffers_cleared = true;
     }
 
     pub fn reset(&mut self) {
@@ -105,6 +109,7 @@ impl StereoDoubler {
         self.ap1.reset();
         self.ap2.reset();
         self.mix = 0.0;
+        self.buffers_cleared = true;
     }
 
     #[inline(always)]
@@ -136,10 +141,22 @@ impl StereoDoubler {
             self.mix -= ramp;
         }
 
-        // True zero-cost bypass when fully off
+        // True zero-cost bypass when fully off (clear stale delay ring once on idle entry)
         if self.mix <= 1e-5 {
+            if !self.buffers_cleared {
+                self.buf_l.fill(0.0);
+                self.buf_r.fill(0.0);
+                self.write_pos = 0;
+                self.tilt_l.reset();
+                self.tilt_r.reset();
+                self.ap1.reset();
+                self.ap2.reset();
+                self.mix = 0.0;
+                self.buffers_cleared = true;
+            }
             return (left, right);
         }
+        self.buffers_cleared = false;
 
         // Advance incommensurate slow LFOs for human pick-timing & micro-pitch drift
         self.phase_l = (self.phase_l + TAU * 0.37 / self.sample_rate) % TAU;
@@ -167,5 +184,31 @@ impl StereoDoubler {
         let out_l = left * (1.0 - self.mix) + wet_l * self.mix;
         let out_r = right * (1.0 - self.mix) + wet_r * self.mix;
         (out_l, out_r)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doubler_clears_stale_buffer_on_idle_bypass() {
+        let sr = 48_000.0_f32;
+        let mut d = StereoDoubler::new(sr);
+        for n in 0..4096 {
+            let x = 0.5 * (TAU * 330.0 * n as f32 / sr).sin();
+            d.process(x, x, true, 20.0);
+        }
+        // Bypass until fully settled (> 15 ms)
+        for _ in 0..2048 {
+            d.process(0.0, 0.0, false, 20.0);
+        }
+        // Re-enable in silence -> zero stale audio may leak
+        let mut leak = 0.0_f32;
+        for _ in 0..2048 {
+            let (yl, yr) = d.process(0.0, 0.0, true, 20.0);
+            leak = leak.max(yl.abs().max(yr.abs()));
+        }
+        assert!(leak < 1e-6, "stale audio leaked on doubler re-enable: {leak}");
     }
 }

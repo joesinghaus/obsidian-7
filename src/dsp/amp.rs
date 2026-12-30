@@ -11,6 +11,7 @@
 //! - **Optimized Real-Time Path**: All `exp()` envelope coefficients are precomputed on
 //!   sample-rate changes and SVF `tan()` coefficients only update when controls actually move.
 
+use crate::dsp::flush_denormal_f32;
 use crate::dsp::oversampler::Oversampler4x;
 use crate::dsp::svf::{OnePoleHp, OnePoleLp, SvfMode, TptSvf};
 
@@ -334,7 +335,7 @@ pub struct MetalAmp {
     b_dc: OnePoleHp,
     b_env: f32,
     b_grid_env: f32,
-    b_clean_delay: [f32; 24],
+    b_clean_delay: [f32; 96],
     b_clean_wr: usize,
     dual_split_a: OnePoleLp,
     dual_split_b: OnePoleLp,
@@ -454,7 +455,7 @@ impl MetalAmp {
             b_dc: OnePoleHp::new(os_sr, 25.0),
             b_env: 0.0,
             b_grid_env: 0.0,
-            b_clean_delay: [0.0; 24],
+            b_clean_delay: [0.0; 96],
             b_clean_wr: 0,
             dual_split_a: OnePoleLp::new(os_sr, 1400.0),
             dual_split_b: OnePoleLp::new(os_sr, 1400.0),
@@ -636,7 +637,7 @@ impl MetalAmp {
         self.b_dc.reset();
         self.b_env = 0.0;
         self.b_grid_env = 0.0;
-        self.b_clean_delay = [0.0; 24];
+        self.b_clean_delay = [0.0; 96];
         self.b_clean_wr = 0;
         self.dual_split_a.reset();
         self.dual_split_b.reset();
@@ -661,7 +662,7 @@ impl MetalAmp {
 
         // Switchable Pre-Amp Boost Pedal (OD808 | Grind 33 | TC Pre)
         let target_boost = if ctrl.boost { 1.0 } else { 0.0 };
-        self.boost_mix += (target_boost - self.boost_mix) * 0.004;
+        self.boost_mix = flush_denormal_f32(self.boost_mix + (target_boost - self.boost_mix) * 0.004);
         if self.boost_mix > 0.0005 {
             let b = self.boost_low_shelf.process(x);
             let b = self.boost_mid.process(b);
@@ -686,9 +687,9 @@ impl MetalAmp {
                     // Gentle op-amp slew-rate limiting softens ice-pick spikes before
                     // hard-knee symmetrical silicon diode clipping + warm 3.15 kHz Filter rolloff.
                     let target = b * 3.8;
-                    let max_step = (2600.0 / self.os_sr as f32).clamp(0.012, 0.25);
+                    let max_step = (2600.0 / self.os_sr as f32).clamp(0.002, 0.25);
                     let delta = (target - self.boost_slew).clamp(-max_step, max_step);
-                    self.boost_slew += delta;
+                    self.boost_slew = flush_denormal_f32(self.boost_slew + delta);
                     let a = self.boost_slew.abs();
                     let clipped = self.boost_slew / (1.0 + 0.28 * a + 0.95 * a * a).sqrt();
                     self.boost_lp.process(clipped) * 1.38
@@ -711,7 +712,7 @@ impl MetalAmp {
         } else {
             0.0
         };
-        self.dual_mix += (target_dual - self.dual_mix) * 0.003;
+        self.dual_mix = flush_denormal_f32(self.dual_mix + (target_dual - self.dual_mix) * 0.003);
         if self.dual_mix > 0.0005 {
             let b_out = self.process_amp_b(raw, x, ctrl.gain, ctrl.dual_voice);
             // Frequency-aware complementary blend (zero-phase exact reconstruction `lo + hi == x`):
@@ -754,7 +755,9 @@ impl MetalAmp {
                 if abs_in > self.b_env {
                     self.b_env = self.clean_att * self.b_env + (1.0 - self.clean_att) * abs_in;
                 } else {
-                    self.b_env = self.clean_rel * self.b_env + (1.0 - self.clean_rel) * abs_in;
+                    self.b_env = flush_denormal_f32(
+                        self.clean_rel * self.b_env + (1.0 - self.clean_rel) * abs_in,
+                    );
                 }
                 let sustain_lift = 1.50 / (1.0 + self.b_env * 1.25);
                 let pot = 0.65 + g * 1.62 + g * g * 0.85;
@@ -764,8 +767,9 @@ impl MetalAmp {
                     self.b_grid_env =
                         self.grid_att * self.b_grid_env + (1.0 - self.grid_att) * pos;
                 } else {
-                    self.b_grid_env =
-                        self.grid_rel_rhythm * self.b_grid_env + (1.0 - self.grid_rel_rhythm) * pos;
+                    self.b_grid_env = flush_denormal_f32(
+                        self.grid_rel_rhythm * self.b_grid_env + (1.0 - self.grid_rel_rhythm) * pos,
+                    );
                 }
                 let dyn_bias = (self.b_grid_env * 0.36).min(0.22);
 
@@ -794,7 +798,9 @@ impl MetalAmp {
                 if abs_in > self.b_env {
                     self.b_env = self.clean_att * self.b_env + (1.0 - self.clean_att) * abs_in;
                 } else {
-                    self.b_env = self.clean_rel * self.b_env + (1.0 - self.clean_rel) * abs_in;
+                    self.b_env = flush_denormal_f32(
+                        self.clean_rel * self.b_env + (1.0 - self.clean_rel) * abs_in,
+                    );
                 }
                 let sustain_lift = 1.50 / (1.0 + self.b_env * 1.25);
                 let pot = 0.68 + g * 1.62 + g * g * 0.85;
@@ -826,7 +832,9 @@ impl MetalAmp {
                 if abs_in > self.b_env {
                     self.b_env = self.ac_fast_att * self.b_env + (1.0 - self.ac_fast_att) * abs_in;
                 } else {
-                    self.b_env = self.ac_comp_rel * self.b_env + (1.0 - self.ac_comp_rel) * abs_in;
+                    self.b_env = flush_denormal_f32(
+                        self.ac_comp_rel * self.b_env + (1.0 - self.ac_comp_rel) * abs_in,
+                    );
                 }
                 let comp_gain = 1.0 / (1.0 + self.b_env * 24.0);
                 let leveled = raw * comp_gain * 24.0;
@@ -844,10 +852,10 @@ impl MetalAmp {
                     .process(self.b_post_eq.process(self.b_adaa_s1.alg_clip((b + sheen) * 2.15, 0.55)))
                     * 0.86;
 
-                // Time-align clean path to Amp A's ~16-sample (@ 4x OS) / 4-sample (@ 1x) group delay
+                // Time-align clean path to Amp A's ~16-sample (@ 192 kHz OS) / 4-sample (@ 48 kHz 1x) group delay
                 let len = self.b_clean_delay.len();
                 self.b_clean_delay[self.b_clean_wr] = out;
-                let delay = if self.last_oversample { 16 } else { 4 };
+                let delay = ((16.0 * (self.os_sr / 192_000.0)).round() as usize).clamp(1, len - 1);
                 let rd = (self.b_clean_wr + len - delay) % len;
                 self.b_clean_wr = (self.b_clean_wr + 1) % len;
                 self.b_clean_delay[rd]
@@ -860,7 +868,9 @@ impl MetalAmp {
                 if abs_in > self.b_env {
                     self.b_env = self.clean_att * self.b_env + (1.0 - self.clean_att) * abs_in;
                 } else {
-                    self.b_env = self.clean_rel * self.b_env + (1.0 - self.clean_rel) * abs_in;
+                    self.b_env = flush_denormal_f32(
+                        self.clean_rel * self.b_env + (1.0 - self.clean_rel) * abs_in,
+                    );
                 }
                 let sustain_lift = 1.45 / (1.0 + self.b_env * 1.25);
                 let pot = 0.66 + g * 1.58 + g * g * 0.80;
@@ -893,7 +903,9 @@ impl MetalAmp {
         if abs_x > self.clean_env {
             self.clean_env = self.ac_comp_att * self.clean_env + (1.0 - self.ac_comp_att) * abs_x;
         } else {
-            self.clean_env = self.ac_comp_rel * self.clean_env + (1.0 - self.ac_comp_rel) * abs_x;
+            self.clean_env = flush_denormal_f32(
+                self.ac_comp_rel * self.clean_env + (1.0 - self.ac_comp_rel) * abs_x,
+            );
         }
         let comp = 1.0 / (1.0 + self.clean_env * 16.0 + self.clean_env * self.clean_env * 28.0);
 
@@ -902,15 +914,17 @@ impl MetalAmp {
             self.ac_fast_env =
                 self.ac_fast_att * self.ac_fast_env + (1.0 - self.ac_fast_att) * abs_x;
         } else {
-            self.ac_fast_env =
-                self.ac_env_rel * self.ac_fast_env + (1.0 - self.ac_env_rel) * abs_x;
+            self.ac_fast_env = flush_denormal_f32(
+                self.ac_env_rel * self.ac_fast_env + (1.0 - self.ac_env_rel) * abs_x,
+            );
         }
         if abs_x > self.ac_slow_env {
             self.ac_slow_env =
                 self.ac_slow_att * self.ac_slow_env + (1.0 - self.ac_slow_att) * abs_x;
         } else {
-            self.ac_slow_env =
-                self.ac_env_rel * self.ac_slow_env + (1.0 - self.ac_env_rel) * abs_x;
+            self.ac_slow_env = flush_denormal_f32(
+                self.ac_env_rel * self.ac_slow_env + (1.0 - self.ac_env_rel) * abs_x,
+            );
         }
         let raw_trans = (self.ac_fast_env - self.ac_slow_env).max(0.0) * 3.4;
         let transient = raw_trans / (1.0 + raw_trans); // Smooth ceiling (< 1.0)
@@ -954,7 +968,9 @@ impl MetalAmp {
         if abs_x > self.clean_env {
             self.clean_env = self.ac_fast_att * self.clean_env + (1.0 - self.ac_fast_att) * abs_x;
         } else {
-            self.clean_env = self.ac_comp_rel * self.clean_env + (1.0 - self.ac_comp_rel) * abs_x;
+            self.clean_env = flush_denormal_f32(
+                self.ac_comp_rel * self.clean_env + (1.0 - self.ac_comp_rel) * abs_x,
+            );
         }
         let comp_gain = 1.0 / (1.0 + self.clean_env * 10.5);
 
@@ -980,8 +996,9 @@ impl MetalAmp {
         if pos > self.grid_env {
             self.grid_env = self.grid_att * self.grid_env + (1.0 - self.grid_att) * pos;
         } else {
-            self.grid_env =
-                self.grid_rel_lead * self.grid_env + (1.0 - self.grid_rel_lead) * pos;
+            self.grid_env = flush_denormal_f32(
+                self.grid_rel_lead * self.grid_env + (1.0 - self.grid_rel_lead) * pos,
+            );
         }
         let dyn_bias = (self.grid_env * 0.34).min(0.22);
 
@@ -1016,7 +1033,9 @@ impl MetalAmp {
         if abs_in > self.clean_env {
             self.clean_env = self.clean_att * self.clean_env + (1.0 - self.clean_att) * abs_in;
         } else {
-            self.clean_env = self.clean_rel * self.clean_env + (1.0 - self.clean_rel) * abs_in;
+            self.clean_env = flush_denormal_f32(
+                self.clean_rel * self.clean_env + (1.0 - self.clean_rel) * abs_in,
+            );
         }
         let sustain_lift = 1.50 / (1.0 + self.clean_env * 1.25);
 
@@ -1026,8 +1045,9 @@ impl MetalAmp {
         if pos > self.grid_env {
             self.grid_env = self.grid_att * self.grid_env + (1.0 - self.grid_att) * pos;
         } else {
-            self.grid_env =
-                self.grid_rel_rhythm * self.grid_env + (1.0 - self.grid_rel_rhythm) * pos;
+            self.grid_env = flush_denormal_f32(
+                self.grid_rel_rhythm * self.grid_env + (1.0 - self.grid_rel_rhythm) * pos,
+            );
         }
         let dyn_bias = (self.grid_env * 0.42).min(0.26);
 
@@ -1064,7 +1084,9 @@ impl MetalAmp {
         if abs_in > self.clean_env {
             self.clean_env = self.lead_att * self.clean_env + (1.0 - self.lead_att) * abs_in;
         } else {
-            self.clean_env = self.lead_rel * self.clean_env + (1.0 - self.lead_rel) * abs_in;
+            self.clean_env = flush_denormal_f32(
+                self.lead_rel * self.clean_env + (1.0 - self.lead_rel) * abs_in,
+            );
         }
         let sustain_lift = 2.65 / (1.0 + self.clean_env * 3.40);
 
@@ -1074,8 +1096,9 @@ impl MetalAmp {
         if pos > self.grid_env {
             self.grid_env = self.grid_att * self.grid_env + (1.0 - self.grid_att) * pos;
         } else {
-            self.grid_env =
-                self.grid_rel_lead * self.grid_env + (1.0 - self.grid_rel_lead) * pos;
+            self.grid_env = flush_denormal_f32(
+                self.grid_rel_lead * self.grid_env + (1.0 - self.grid_rel_lead) * pos,
+            );
         }
         let dyn_bias = (self.grid_env * 0.45).min(0.24);
 
@@ -1169,7 +1192,7 @@ impl MetalAmp {
             self.b_adaa_s2.reset();
             self.b_adaa_s3.reset();
             self.b_adaa_s4.reset();
-            self.b_clean_delay = [0.0; 24];
+            self.b_clean_delay = [0.0; 96];
             self.b_clean_wr = 0;
             match ctrl.dual_voice {
                 DualAmpVoice::Grind5150 => {
@@ -1242,6 +1265,27 @@ impl MetalAmp {
             self.adaa_s4.reset();
             self.adaa_lead_bloom.reset();
             self.adaa_power.reset();
+            if self.cache_valid && ctrl.channel != self.c_channel {
+                // Reset shared envelopes, flux, and boost/dual crossfade states so switching
+                // between channels with incompatible internal scales (e.g. boosted Rhythm ->
+                // Acoustic or Acoustic -> Crunch) never pumps compressors or causes -11..-33 dB dips.
+                self.clean_env = 0.0;
+                self.sag_env = 0.0;
+                self.grid_env = 0.0;
+                self.ac_fast_env = 0.0;
+                self.ac_slow_env = 0.0;
+                self.cr_flux_state = 0.0;
+                self.boost_slew = 0.0;
+                self.oversampler.reset();
+                self.tight_hpf.reset();
+                self.stage4_dc.reset();
+                self.boost_mix = if ctrl.boost { 1.0 } else { 0.0 };
+                self.dual_mix = if ctrl.dual_amp && ctrl.channel.supports_preamp_blend() {
+                    ctrl.dual_blend.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+            }
             match ctrl.channel {
                 AmpChannel::Rhythm => {
                     self.stage1_bright
@@ -1292,15 +1336,11 @@ impl MetalAmp {
                     self.power_lp.set_cutoff(self.base_sr, 5450.0);
                 }
                 AmpChannel::Clean => {
-                    self.power_low_body
-                        .set_params(SvfMode::Bell, 420.0, 0.85, -2.5);
+                    // `power_low_body` is bypassed for Clean in `process()`
                     self.power_lp.set_cutoff(self.base_sr, 12000.0);
                 }
                 AmpChannel::Acoustic => {
-                    // Clear magnetic-pickup 580 Hz mid hump and keep studio condenser air wide open
-                    self.power_low_body
-                        .set_params(SvfMode::Bell, 580.0, 0.72, -3.5);
-                    self.power_lp.set_cutoff(self.base_sr, 18000.0);
+                    // Both `power_low_body` and `power_lp` are bypassed for linear studio Acoustic headroom
                 }
             }
             self.c_channel = ctrl.channel;
@@ -1357,7 +1397,7 @@ impl MetalAmp {
             if abs_c > self.sag_env {
                 self.sag_env = abs_c;
             } else {
-                self.sag_env *= self.sag_rel;
+                self.sag_env = flush_denormal_f32(self.sag_env * self.sag_rel);
             }
             const CEIL: f32 = 5.2;
             if self.sag_env > CEIL {
@@ -1386,7 +1426,9 @@ impl MetalAmp {
             if abs_x > self.sag_env {
                 self.sag_env = self.sag_att * self.sag_env + (1.0 - self.sag_att) * abs_x;
             } else {
-                self.sag_env = self.sag_rel * self.sag_env + (1.0 - self.sag_rel) * abs_x;
+                self.sag_env = flush_denormal_f32(
+                    self.sag_rel * self.sag_env + (1.0 - self.sag_rel) * abs_x,
+                );
             }
             let rail = 1.0 / (1.0 + self.sag_env * sag_depth);
 
@@ -1406,8 +1448,9 @@ impl MetalAmp {
                 let high = pt - low;
                 let flux_in = low * 1.30 + self.cr_flux_state * 0.14;
                 let flux_sat = flux_in / (1.0 + 0.72 * flux_in * flux_in).sqrt();
-                self.cr_flux_state =
-                    self.cr_flux_state * self.cr_flux_alpha + flux_sat * (1.0 - self.cr_flux_alpha);
+                self.cr_flux_state = flush_denormal_f32(
+                    self.cr_flux_state * self.cr_flux_alpha + flux_sat * (1.0 - self.cr_flux_alpha),
+                );
                 // Calibrated to match Rhythm/Lead headroom with zero bus clipping even when boosted
                 ((flux_sat * 0.80 + self.cr_flux_state * 0.12) + high) * 0.72
             } else if ctrl.channel == AmpChannel::Lead {
@@ -1433,7 +1476,12 @@ impl MetalAmp {
     #[inline(always)]
     pub fn process(&mut self, input: f32, ctrl: &AmpControl) -> f32 {
         self.coeff_tick = self.coeff_tick.wrapping_add(1);
-        if (self.coeff_tick & 7 == 0) || !self.cache_valid || ctrl.oversample != self.last_oversample
+        if (self.coeff_tick & 7 == 0)
+            || !self.cache_valid
+            || ctrl.oversample != self.last_oversample
+            || ctrl.channel != self.c_channel
+            || ctrl.boost_mode != self.c_boost_mode
+            || ctrl.dual_voice != self.c_dual_voice
         {
             self.update_controls(ctrl);
         }
@@ -1480,5 +1528,108 @@ impl MetalAmp {
             _ => 0.44,
         };
         x * out_trim
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::TAU;
+
+    #[test]
+    fn channel_switch_resets_envelopes_without_volume_collapse() {
+        let sr = 48_000.0;
+        let mut amp = MetalAmp::new(sr);
+        let mut amp_fresh = MetalAmp::new(sr);
+
+        let rhythm = AmpControl {
+            channel: AmpChannel::Rhythm,
+            gain: 0.70,
+            boost: true,
+            ..AmpControl::default()
+        };
+        let acoustic = AmpControl {
+            channel: AmpChannel::Acoustic,
+            gain: 0.50,
+            boost: false,
+            ..AmpControl::default()
+        };
+
+        // Hammer Rhythm with hot boosted DI so clean_env saturates high
+        for n in 0..4096 {
+            let x = 0.50 * (TAU * 110.0 * n as f32 / sr as f32).sin();
+            let _ = amp.process(x, &rhythm);
+        }
+
+        // Switch immediately (non-multiple-of-8 tick too!) to Acoustic and compare
+        // first 512 samples RMS against a fresh Acoustic instance.
+        let mut sq_switched = 0.0_f64;
+        let mut sq_fresh = 0.0_f64;
+        for n in 0..512 {
+            let x = 0.15 * (TAU * 330.0 * n as f32 / sr as f32).sin();
+            let ys = amp.process(x, &acoustic);
+            let yf = amp_fresh.process(x, &acoustic);
+            assert!(ys.is_finite());
+            sq_switched += (ys as f64) * (ys as f64);
+            sq_fresh += (yf as f64) * (yf as f64);
+        }
+        let delta_db = 10.0 * (sq_switched / sq_fresh.max(1e-12)).log10();
+        assert!(
+            delta_db > -3.0,
+            "Rhythm -> Acoustic switch caused envelope-collapse dip: {delta_db:.2} dB"
+        );
+
+        // Also test Acoustic (high sag_env) -> Crunch switch
+        let crunch = AmpControl {
+            channel: AmpChannel::Crunch,
+            gain: 0.56,
+            boost: false,
+            ..AmpControl::default()
+        };
+        for n in 0..2048 {
+            let x = 0.60 * (TAU * 220.0 * n as f32 / sr as f32).sin();
+            let _ = amp.process(x, &acoustic);
+        }
+        let mut amp_crunch_fresh = MetalAmp::new(sr);
+        let mut sq_c_sw = 0.0_f64;
+        let mut sq_c_fr = 0.0_f64;
+        for n in 0..512 {
+            let x = 0.15 * (TAU * 220.0 * n as f32 / sr as f32).sin();
+            let ys = amp.process(x, &crunch);
+            let yf = amp_crunch_fresh.process(x, &crunch);
+            assert!(ys.is_finite());
+            sq_c_sw += (ys as f64) * (ys as f64);
+            sq_c_fr += (yf as f64) * (yf as f64);
+        }
+        let c_delta_db = 10.0 * (sq_c_sw / sq_c_fr.max(1e-12)).log10();
+        assert!(
+            c_delta_db > -3.0,
+            "Acoustic -> Crunch switch caused sag_env collapse dip: {c_delta_db:.2} dB"
+        );
+    }
+
+    #[test]
+    fn high_sample_rate_rat_fuzz_and_clean_clarity_stay_finite_and_consistent() {
+        for &sr in &[48_000.0_f64, 96_000.0, 192_000.0] {
+            let mut amp = MetalAmp::new(sr);
+            let ctrl = AmpControl {
+                channel: AmpChannel::Rhythm,
+                boost: true,
+                boost_mode: BoostMode::RatFuzz,
+                dual_amp: true,
+                dual_voice: DualAmpVoice::CleanClarity,
+                dual_blend: 0.45,
+                oversample: true,
+                ..AmpControl::default()
+            };
+            let mut energy = 0.0_f64;
+            for n in 0..2048 {
+                let x = 0.25 * (TAU * 164.81 * n as f32 / sr as f32).sin();
+                let y = amp.process(x, &ctrl);
+                assert!(y.is_finite(), "Non-finite output at {sr} Hz");
+                energy += (y as f64) * (y as f64);
+            }
+            assert!(energy > 0.01, "Silent output at {sr} Hz");
+        }
     }
 }

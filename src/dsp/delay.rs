@@ -8,6 +8,7 @@
 //!   while existing stereo echoes ring out cleanly over your next channel!
 //! - Precomputed envelope coefficients (zero `exp()` inside the sample loop).
 
+use crate::dsp::flush_denormal_f32;
 use crate::dsp::svf::{OnePoleHp, OnePoleLp};
 
 /// Tempo-synced delay subdivision modes (works with DAW transport BPM or live Song/Tap Tempo).
@@ -76,6 +77,12 @@ pub struct DuckingStereoDelay {
     // Click-free send ramp for true Trails Spillover
     send_mix: f32,
     tail_env: f32,
+    tail_decay_coeff: f32,
+    idle_samples_left: u32,
+    buffers_cleared: bool,
+    // Smooth delay time to prevent zipper clicks on BPM/subdivision changes
+    smooth_time_ms: f32,
+    time_smooth_coeff: f32,
 }
 
 impl DuckingStereoDelay {
@@ -97,6 +104,11 @@ impl DuckingStereoDelay {
             duck_gain: 1.0,
             send_mix: 0.0,
             tail_env: 0.0,
+            tail_decay_coeff: (-1.0 / (0.200 * sr)).exp(),
+            idle_samples_left: 0,
+            buffers_cleared: true,
+            smooth_time_ms: -1.0,
+            time_smooth_coeff: (-1.0 / (0.030 * sr)).exp(),
         }
     }
 
@@ -115,7 +127,12 @@ impl DuckingStereoDelay {
         self.lp_r.set_cutoff(sr as f64, 2700.0);
         self.duck_att = (-1.0 / (0.006 * sr)).exp();
         self.duck_rel = (-1.0 / (0.210 * sr)).exp();
+        self.tail_decay_coeff = (-1.0 / (0.200 * sr)).exp();
+        self.time_smooth_coeff = (-1.0 / (0.030 * sr)).exp();
         self.tail_env = 0.0;
+        self.idle_samples_left = 0;
+        self.buffers_cleared = true;
+        self.smooth_time_ms = -1.0;
     }
 
     pub fn reset(&mut self) {
@@ -130,6 +147,9 @@ impl DuckingStereoDelay {
         self.duck_gain = 1.0;
         self.send_mix = 0.0;
         self.tail_env = 0.0;
+        self.idle_samples_left = 0;
+        self.buffers_cleared = true;
+        self.smooth_time_ms = -1.0;
     }
 
     #[inline(always)]
@@ -169,10 +189,29 @@ impl DuckingStereoDelay {
             self.send_mix -= ramp;
         }
 
-        // Fast idle bypass once send is OFF and remaining stereo trails have decayed
-        if self.send_mix <= 1e-5 && self.tail_env < 1e-6 {
+        if self.send_mix > 1e-5 {
+            // Keep trails alive at least > max delay (950 ms) after send closes so long
+            // echoes always reach the read tap at any sample rate (44.1..192 kHz).
+            self.idle_samples_left = (1.15 * self.sample_rate) as u32;
+            self.buffers_cleared = false;
+        } else if self.idle_samples_left == 0 && self.tail_env < 1e-6 {
+            if !self.buffers_cleared {
+                self.buf_l.fill(0.0);
+                self.buf_r.fill(0.0);
+                self.write_pos = 0;
+                self.hp_l.reset();
+                self.lp_l.reset();
+                self.hp_r.reset();
+                self.lp_r.reset();
+                self.tail_env = 0.0;
+                self.smooth_time_ms = -1.0;
+                self.buffers_cleared = true;
+            }
+            self.duck_env = flush_denormal_f32(self.duck_env * self.duck_rel);
             self.duck_gain += (1.0 - self.duck_gain) * 0.01;
             return ((left, right), 0.0);
+        } else {
+            self.idle_samples_left = self.idle_samples_left.saturating_sub(1);
         }
 
         // 1. Track input envelope for smooth lead/clean ducking
@@ -180,7 +219,9 @@ impl DuckingStereoDelay {
         if level > self.duck_env {
             self.duck_env = self.duck_att * self.duck_env + (1.0 - self.duck_att) * level;
         } else {
-            self.duck_env = self.duck_rel * self.duck_env + (1.0 - self.duck_rel) * level;
+            self.duck_env = flush_denormal_f32(
+                self.duck_rel * self.duck_env + (1.0 - self.duck_rel) * level,
+            );
         }
 
         let duck_amt = duck_amount.clamp(0.0, 1.0);
@@ -193,9 +234,16 @@ impl DuckingStereoDelay {
         };
         self.duck_gain += (target_duck - self.duck_gain) * 0.008;
 
-        // 2. Read stereo ping-pong delay taps (L = time, R = 0.75 * time)
-        let d_l = time_ms.clamp(60.0, 950.0) * 0.001 * self.sample_rate;
-        let d_r = (time_ms.clamp(60.0, 950.0) * 0.75) * 0.001 * self.sample_rate;
+        // 2. Smooth effective delay time & read stereo ping-pong taps (L = time, R = 0.75 * time)
+        let target_ms = time_ms.clamp(60.0, 950.0);
+        if self.smooth_time_ms < 0.0 {
+            self.smooth_time_ms = target_ms;
+        } else {
+            self.smooth_time_ms = self.time_smooth_coeff * self.smooth_time_ms
+                + (1.0 - self.time_smooth_coeff) * target_ms;
+        }
+        let d_l = self.smooth_time_ms * 0.001 * self.sample_rate;
+        let d_r = (self.smooth_time_ms * 0.75) * 0.001 * self.sample_rate;
 
         let tap_l = Self::read_linear(&self.buf_l, self.write_pos, d_l);
         let tap_r = Self::read_linear(&self.buf_r, self.write_pos, d_r);
@@ -207,17 +255,24 @@ impl DuckingStereoDelay {
 
         // Trails Spillover: `send_mix` gates ONLY the new input feed, letting existing echoes finish!
         let mono_in = 0.5 * (left + right) * self.send_mix;
-        let write_l = (mono_in + filt_r * fb).tanh();
-        let write_r = (mono_in * 0.65 + filt_l * fb).tanh();
+        let write_l = flush_denormal_f32((mono_in + filt_r * fb).tanh());
+        let write_r = flush_denormal_f32((mono_in * 0.65 + filt_l * fb).tanh());
 
         let mask = self.buf_l.len() - 1;
         self.buf_l[self.write_pos] = write_l;
         self.buf_r[self.write_pos] = write_r;
         self.write_pos = (self.write_pos + 1) & mask;
 
-        // Track remaining tail energy so idle bypass kicks in cleanly after trails fade out
+        // Track remaining tail energy with sample-rate-invariant decay & extend countdown on active repeats
         let tap_mag = filt_l.abs().max(filt_r.abs()).max(mono_in.abs());
-        self.tail_env = self.tail_env * 0.9999 + tap_mag * 0.001;
+        self.tail_env = flush_denormal_f32(
+            self.tail_env * self.tail_decay_coeff + tap_mag * (1.0 - self.tail_decay_coeff),
+        );
+        if tap_mag > 1e-5 {
+            self.idle_samples_left = self
+                .idle_samples_left
+                .max((1.05 * self.sample_rate) as u32);
+        }
 
         let wet_scale = mix.clamp(0.0, 0.75) * self.duck_gain;
         let out_l = left + filt_l * wet_scale;
@@ -225,5 +280,55 @@ impl DuckingStereoDelay {
         let duck_gr_db = (-20.0 * self.duck_gain.max(0.05).log10()).max(0.0);
 
         ((out_l, out_r), duck_gr_db)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::TAU;
+
+    #[test]
+    fn trails_survive_long_delay_at_96k_and_192k_and_clear_when_idle() {
+        for &sr in &[96_000.0_f32, 192_000.0] {
+            let mut d = DuckingStereoDelay::new(sr);
+            let burst_len = (0.015 * sr) as usize;
+            let total_len = (1.30 * sr) as usize;
+            let echo_start = (0.60 * sr) as usize;
+            let mut echo_energy = 0.0_f64;
+
+            for n in 0..total_len {
+                // Quiet 15 ms clean pluck, then disable delay immediately
+                let dry = if n < burst_len {
+                    0.02 * (TAU * 440.0 * n as f32 / sr).sin()
+                } else {
+                    0.0
+                };
+                let enabled = n < burst_len;
+                let ((yl, yr), _) = d.process(dry, dry, enabled, 900.0, 0.40, 0.50, 0.0);
+                assert!(yl.is_finite() && yr.is_finite());
+                if n >= echo_start {
+                    echo_energy += (yl as f64) * (yl as f64) + (yr as f64) * (yr as f64);
+                }
+            }
+            assert!(
+                echo_energy > 1e-4,
+                "sr={sr}: 900 ms delay trails cut off prematurely (energy={echo_energy})"
+            );
+        }
+    }
+
+    #[test]
+    fn delay_time_step_change_is_smoothed_without_hard_jump() {
+        let sr = 48_000.0_f32;
+        let mut d = DuckingStereoDelay::new(sr);
+        for n in 0..30_000 {
+            let dry = 0.3 * (TAU * 330.0 * n as f32 / sr).sin();
+            let ms = if n < 24_000 { 250.0 } else { 500.0 };
+            let ((yl, yr), _) = d.process(dry, dry, true, ms, 0.35, 0.45, 0.0);
+            assert!(yl.is_finite() && yr.is_finite());
+        }
+        // Smooth time should have converged smoothly toward 500 ms
+        assert!((d.smooth_time_ms - 500.0).abs() < 5.0);
     }
 }

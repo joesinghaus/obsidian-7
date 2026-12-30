@@ -11,6 +11,8 @@
 //! - Upsampling `x[n]` outputs `[B(x[n]), A(x[n])]` (`y[2n]` earlier, `y[2n+1]` later).
 //! - Downsampling `[x[2n], x[2n+1]]` computes `0.5 * (A(x[2n]) + B(x[2n+1]))`.
 
+use crate::dsp::flush_denormal_f64;
+
 /// First-order polyphase all-pass cell: `y[n] = a * (x[n] - y[n-1]) + x[n-1]`.
 #[derive(Debug, Clone, Copy, Default)]
 struct AllPassCell {
@@ -35,8 +37,8 @@ impl AllPassCell {
 
     #[inline(always)]
     fn process(&mut self, x: f64) -> f64 {
-        let y = self.coeff * (x - self.y_prev) + self.x_prev;
-        self.x_prev = x;
+        let y = flush_denormal_f64(self.coeff * (x - self.y_prev) + self.x_prev);
+        self.x_prev = flush_denormal_f64(x);
         self.y_prev = y;
         y
     }

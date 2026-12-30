@@ -18,11 +18,11 @@ use std::f32::consts::PI;
 
 const BUF_LEN: usize = 8192;
 const BUF_MASK: usize = BUF_LEN - 1;
-/// Decimated YIN ring buffer (at 12 kHz, 512 samples = 42.6 ms, covering down to 55 Hz).
-const YIN_DECIM: usize = 4;
+/// Decimated YIN ring buffer (scaled to ~12 kHz across 44.1..192 kHz, covering down to 50 Hz Drop-A/G#).
+const YIN_TARGET_SR: f32 = 12_000.0;
 const YIN_WIN: usize = 256;
-const YIN_MAX_LAG: usize = 210; // ~57 Hz at 12 kHz (below 7-string low B1 = 61.74 Hz)
-const YIN_MIN_LAG: usize = 8;   // ~1500 Hz at 12 kHz
+const YIN_MAX_LAG: usize = 240; // ~50 Hz at 12 kHz (covers Drop-A 55 Hz & 7-string low B1 61.74 Hz)
+const YIN_MIN_LAG: usize = 6;   // ~2000 Hz at 12 kHz
 const YIN_HOP: usize = 96;      // ~8 ms analysis cadence at 12 kHz
 const YIN_BUF_LEN: usize = YIN_WIN + YIN_MAX_LAG + 4;
 
@@ -114,6 +114,7 @@ pub struct DiatonicHarmonizer {
 
     // Clean-DI pitch tracker state
     side_lp: OnePoleLp,
+    yin_decim: usize,
     decim_cnt: usize,
     yin_buf: Vec<f32>,
     yin_write: usize,
@@ -135,6 +136,7 @@ pub struct DiatonicHarmonizer {
     phase: f32,
     window_samples: f32,
     wet_smooth: f32,
+    buffers_cleared: bool,
 }
 
 impl DiatonicHarmonizer {
@@ -142,6 +144,7 @@ impl DiatonicHarmonizer {
         let mut h = Self {
             sr: sample_rate.max(8000.0),
             side_lp: OnePoleLp::new(sample_rate.max(8000.0) as f64, 1100.0),
+            yin_decim: 4,
             decim_cnt: 0,
             yin_buf: vec![0.0; YIN_BUF_LEN],
             yin_write: 0,
@@ -159,6 +162,7 @@ impl DiatonicHarmonizer {
             phase: 0.0,
             window_samples: 1824.0, // ~38 ms @ 48 kHz
             wet_smooth: 0.0,
+            buffers_cleared: true,
         };
         h.set_sample_rate(sample_rate);
         h
@@ -166,6 +170,8 @@ impl DiatonicHarmonizer {
 
     pub fn set_sample_rate(&mut self, sample_rate: f32) {
         self.sr = sample_rate.max(8000.0);
+        self.yin_decim = (self.sr / YIN_TARGET_SR).round().max(1.0) as usize;
+        self.decim_cnt = 0;
         self.side_lp.set_cutoff(self.sr as f64, 1100.0);
         // 38 ms Hann window gives smooth single-note harmony with low perceived latency
         self.window_samples = (self.sr * 0.038).clamp(512.0, 2800.0);
@@ -185,6 +191,7 @@ impl DiatonicHarmonizer {
         self.write_pos = 0;
         self.phase = 0.0;
         self.wet_smooth = 0.0;
+        self.buffers_cleared = true;
     }
 
     /// Feed one sample from the clean gated DI so pitch tracking stays laser-accurate
@@ -193,7 +200,7 @@ impl DiatonicHarmonizer {
     pub fn analyze_di(&mut self, di_sample: f32) {
         let lp = self.side_lp.process(di_sample);
         self.decim_cnt += 1;
-        if self.decim_cnt < YIN_DECIM {
+        if self.decim_cnt < self.yin_decim {
             return;
         }
         self.decim_cnt = 0;
@@ -226,8 +233,9 @@ impl DiatonicHarmonizer {
             return;
         }
 
-        let max_lag = YIN_MAX_LAG.min((self.sr / (YIN_DECIM as f32 * 55.0)) as usize);
-        let min_lag = YIN_MIN_LAG;
+        let decim_sr = self.sr / self.yin_decim as f32;
+        let max_lag = YIN_MAX_LAG.min((decim_sr / 48.0).ceil() as usize);
+        let min_lag = ((decim_sr / 1500.0).floor() as usize).max(YIN_MIN_LAG);
         self.yin_diff[0] = 1.0;
 
         let mut running_sum = 0.0_f32;
@@ -287,8 +295,8 @@ impl DiatonicHarmonizer {
             best_tau as f32
         };
 
-        let freq = (self.sr / YIN_DECIM as f32) / tau_f.max(1.0);
-        if !(55.0..=1500.0).contains(&freq) {
+        let freq = decim_sr / tau_f.max(1.0);
+        if !(48.0..=1500.0).contains(&freq) {
             return;
         }
 
@@ -337,12 +345,20 @@ impl DiatonicHarmonizer {
         self.wet_smooth += (target_wet - self.wet_smooth) * 0.0025;
 
         if self.wet_smooth < 1e-4 && !enabled {
+            if !self.buffers_cleared {
+                self.buf_l.fill(0.0);
+                self.buf_r.fill(0.0);
+                self.write_pos = 0;
+                self.wet_smooth = 0.0;
+                self.buffers_cleared = true;
+            }
             return (
                 (in_l, in_r),
                 if self.has_pitch { self.last_midi_note } else { -1 },
                 0.0,
             );
         }
+        self.buffers_cleared = false;
 
         // Update target semitone shift from locked DI note + key/scale/interval
         let note_for_calc = if self.has_pitch {
@@ -390,5 +406,63 @@ impl DiatonicHarmonizer {
             if self.has_pitch { self.last_midi_note } else { -1 },
             self.target_semitones,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::TAU;
+
+    #[test]
+    fn harmonizer_tracks_low_7string_strings_at_48k_88k_96k_192k_and_clears_on_bypass() {
+        for &sr in &[48_000.0_f32, 88_200.0, 96_000.0, 192_000.0] {
+            let mut h = DiatonicHarmonizer::new(sr);
+            let samples = (sr * 0.25) as usize;
+            let mut detected = -1;
+            // Drop-A (A1 = 55.0 Hz, MIDI 33) & 7-string Low B1 (61.74 Hz, MIDI 35)
+            for &(freq, expected_midi) in &[(55.0_f32, 33), (61.7354, 35)] {
+                h.reset();
+                for n in 0..samples {
+                    let s = 0.35 * (TAU * freq * n as f32 / sr).sin();
+                    h.analyze_di(s);
+                    let ((yl, yr), m, _) = h.process(
+                        s,
+                        s,
+                        true,
+                        9,
+                        HarmScale::NaturalMinor,
+                        HarmInterval::ThirdUp,
+                        0.5,
+                    );
+                    assert!(yl.is_finite() && yr.is_finite());
+                    detected = m;
+                }
+                assert_eq!(
+                    detected, expected_midi,
+                    "sr={sr} freq={freq}: expected MIDI {expected_midi}, got {detected}"
+                );
+            }
+        }
+
+        // Verify disabling clears stale delay ring so re-enabling in silence leaks zero audio
+        let sr = 48_000.0_f32;
+        let mut h = DiatonicHarmonizer::new(sr);
+        for n in 0..6000 {
+            let s = 0.4 * (TAU * 440.0 * n as f32 / sr).sin();
+            h.process(s, s, true, 9, HarmScale::NaturalMinor, HarmInterval::ThirdUp, 0.8);
+        }
+        // Let wet_smooth ramp fully down into idle bypass
+        for _ in 0..8000 {
+            h.process(0.0, 0.0, false, 9, HarmScale::NaturalMinor, HarmInterval::ThirdUp, 0.8);
+        }
+        // Re-enable with exact silence -> must output exact silence (no stale buffer replay)
+        let mut leak = 0.0_f32;
+        for _ in 0..2048 {
+            let ((yl, yr), _, _) =
+                h.process(0.0, 0.0, true, 9, HarmScale::NaturalMinor, HarmInterval::ThirdUp, 0.8);
+            leak = leak.max(yl.abs().max(yr.abs()));
+        }
+        assert!(leak < 1e-6, "stale audio leaked on harmonizer re-enable: {leak}");
     }
 }

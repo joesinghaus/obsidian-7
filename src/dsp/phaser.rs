@@ -4,6 +4,7 @@
 //! quadrature LFO spread for wide, chewy prog-metal sweeps on cleans and leads.
 //! Zero allocations, ~0.15% of 1 Raspberry Pi 5 core.
 
+use crate::dsp::flush_denormal_f32;
 use std::f32::consts::TAU;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -14,8 +15,8 @@ struct Allpass1 {
 impl Allpass1 {
     #[inline(always)]
     fn process(&mut self, x: f32, a: f32) -> f32 {
-        let y = -a * x + self.z1;
-        self.z1 = x + a * y;
+        let y = flush_denormal_f32(-a * x + self.z1);
+        self.z1 = flush_denormal_f32(x + a * y);
         y
     }
 
@@ -86,11 +87,11 @@ impl StereoPhaser {
         mix: f32,
     ) -> (f32, f32) {
         let target_mix = if enabled { mix.clamp(0.0, 1.0) } else { 0.0 };
-        self.mix_smooth += (target_mix - self.mix_smooth) * 0.0025;
+        self.mix_smooth = flush_denormal_f32(self.mix_smooth + (target_mix - self.mix_smooth) * 0.0025);
 
         if self.mix_smooth < 1e-4 && !enabled {
-            self.fb_l *= 0.99;
-            self.fb_r *= 0.99;
+            self.fb_l = flush_denormal_f32(self.fb_l * 0.99);
+            self.fb_r = flush_denormal_f32(self.fb_r * 0.99);
             return (in_l, in_r);
         }
 
@@ -123,8 +124,8 @@ impl StereoPhaser {
             xr = self.ap_r[i].process(xr, ar);
         }
         // Soft-clip feedback path gently to preserve warm analog resonance
-        self.fb_l = xl / (1.0 + 0.25 * xl * xl).sqrt();
-        self.fb_r = xr / (1.0 + 0.25 * xr * xr).sqrt();
+        self.fb_l = flush_denormal_f32(xl / (1.0 + 0.25 * xl * xl).sqrt());
+        self.fb_r = flush_denormal_f32(xr / (1.0 + 0.25 * xr * xr).sqrt());
 
         // Mix=0.5 gives deepest classic phase-cancellation notches; Mix=1.0 gives vibrato-like wet
         let m = self.mix_smooth;

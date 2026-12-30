@@ -7,6 +7,7 @@
 //! - **True Trails Spillover**: turning reverb OFF fades the *input send* to zero
 //!   while existing reflections decay naturally over the next channel!
 
+use crate::dsp::flush_denormal_f32;
 use crate::dsp::svf::{OnePoleHp, OnePoleLp};
 use std::f32::consts::{PI, TAU};
 
@@ -37,13 +38,13 @@ impl Allpass {
     #[inline(always)]
     fn process(&mut self, x: f32) -> f32 {
         let delayed = self.buf[self.idx];
-        let v = x - delayed * self.gain;
+        let v = flush_denormal_f32(x - delayed * self.gain);
         self.buf[self.idx] = v;
         self.idx += 1;
         if self.idx >= self.buf.len() {
             self.idx = 0;
         }
-        delayed + v * self.gain
+        flush_denormal_f32(delayed + v * self.gain)
     }
 }
 
@@ -141,6 +142,7 @@ impl StudioReverb {
         let sr = sample_rate.max(8000.0);
         let scale = sr / 29_761.0; // Dattorro's original reference sample rate
         let sc = |n: usize| ((n as f32 * scale).round() as usize).max(4);
+        let mod_margin = (12.0 * scale).ceil() as usize;
 
         Self {
             sr,
@@ -156,13 +158,13 @@ impl StudioReverb {
             ],
 
             ap_l1: Allpass::new(sc(672), 0.70),
-            d_l1: DelayLine::new(sc(4453) + 32),
+            d_l1: DelayLine::new(sc(4453) + mod_margin),
             damp_l: OnePoleLp::new(sr as f64, 4200.0),
             ap_l2: Allpass::new(sc(1800), 0.50),
             d_l2: DelayLine::new(sc(3720) + 16),
 
             ap_r1: Allpass::new(sc(908), 0.70),
-            d_r1: DelayLine::new(sc(4217) + 32),
+            d_r1: DelayLine::new(sc(4217) + mod_margin),
             damp_r: OnePoleLp::new(sr as f64, 4200.0),
             ap_r2: Allpass::new(sc(2656), 0.50),
             d_r2: DelayLine::new(sc(3163) + 16),
@@ -322,7 +324,7 @@ impl StudioReverb {
         xl = self.damp_l.process(xl) * dec;
         xl = self.ap_l2.process(xl);
         self.d_l2.push(xl);
-        self.tank_l = self.d_l2.read_back((3720.0 * self.scale) as usize);
+        self.tank_l = flush_denormal_f32(self.d_l2.read_back((3720.0 * self.scale) as usize));
 
         // Right tank branch
         let mut xr = diff + self.tank_l * dec + shim_r;
@@ -332,7 +334,7 @@ impl StudioReverb {
         xr = self.damp_r.process(xr) * dec;
         xr = self.ap_r2.process(xr);
         self.d_r2.push(xr);
-        self.tank_r = self.d_r2.read_back((3163.0 * self.scale) as usize);
+        self.tank_r = flush_denormal_f32(self.d_r2.read_back((3163.0 * self.scale) as usize));
 
         // Classic decorrelated Dattorro multi-tap stereo output
         let s = self.scale;
@@ -354,5 +356,48 @@ impl StudioReverb {
 
         let wet_gain = mix.clamp(0.0, 0.75) * 0.72;
         (in_l + out_l * wet_gain, in_r + out_r * wet_gain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reverb_modulation_headroom_and_stability_at_96k_and_192k() {
+        for &sr in &[96_000.0_f32, 192_000.0] {
+            let mut rev = StudioReverb::new(sr);
+            let max_lfo = 8.0 * rev.scale;
+            let req_l1 = (4453.0 * rev.scale + max_lfo).ceil() as usize;
+            let req_r1 = (4217.0 * rev.scale + max_lfo).ceil() as usize;
+            assert!(
+                rev.d_l1.buf.len() > req_l1 + 1,
+                "sr={sr}: d_l1 headroom too small ({} <= {req_l1})",
+                rev.d_l1.buf.len()
+            );
+            assert!(
+                rev.d_r1.buf.len() > req_r1 + 1,
+                "sr={sr}: d_r1 headroom too small ({} <= {req_r1})",
+                rev.d_r1.buf.len()
+            );
+
+            let burst = (0.04 * sr) as usize;
+            let total = (0.45 * sr) as usize;
+            let tail_start = (0.12 * sr) as usize;
+            let mut energy = 0.0_f64;
+            for n in 0..total {
+                let x = if n < burst {
+                    0.3 * (TAU * 440.0 * n as f32 / sr).sin()
+                } else {
+                    0.0
+                };
+                let (yl, yr) = rev.process(x, x, true, 0.75, 4500.0, 0.40, 0.50);
+                assert!(yl.is_finite() && yr.is_finite());
+                if n >= tail_start {
+                    energy += (yl as f64) * (yl as f64) + (yr as f64) * (yr as f64);
+                }
+            }
+            assert!(energy > 0.01, "sr={sr}: reverb produced silent tail");
+        }
     }
 }
