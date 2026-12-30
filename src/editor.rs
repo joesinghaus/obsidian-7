@@ -1,6 +1,7 @@
 //! Custom dark-metal boutique amplifier head & 2-tab rack GUI built with `egui` and `nice-plug-egui`.
 
 use crate::dsp::cab::{BuiltinCab, load_wav_ir, synthesize_builtin_ir};
+use crate::dsp::delay::DelaySubdivision;
 use crate::params::{
     BoostModeParam, CabPresetParam, ChannelParam, DelaySyncParam, DualVoiceParam,
     HarmIntervalParam, HarmScaleParam, IrSwapGuiHandle, KEY_NAMES, ObsidianParams, SharedTelemetry,
@@ -18,6 +19,7 @@ use std::f32::consts::PI;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RackTab {
@@ -26,14 +28,25 @@ enum RackTab {
     HarmPhaser,
 }
 
+enum DialogResult {
+    LoadIrA(Option<PathBuf>),
+    LoadIrB(Option<PathBuf>),
+    LoadPreset(Option<PathBuf>),
+    SavePresetStatus(Option<String>),
+}
+
 pub struct ObsidianEguiApp {
     params: Arc<ObsidianParams>,
     telemetry: Arc<SharedTelemetry>,
     ir_bridge: Arc<IrSwapGuiHandle>,
     gui_ctx: Option<GuiContext>,
+    last_ui_channel: ChannelParam,
     last_cab_preset: CabPresetParam,
     last_cab_b_preset: CabPresetParam,
     last_cab_auto_align: bool,
+    dragging_cab_blend: bool,
+    dragging_cab_spread: bool,
+    dialog_rx: Option<Receiver<DialogResult>>,
     active_tab: RackTab,
 }
 
@@ -43,6 +56,7 @@ impl ObsidianEguiApp {
         telemetry: Arc<SharedTelemetry>,
         ir_bridge: Arc<IrSwapGuiHandle>,
     ) -> Self {
+        let last_ui_channel = params.channel.value();
         let last_cab_preset = params.builtin_cab.value();
         let last_cab_b_preset = params.builtin_cab_b.value();
         let last_cab_auto_align = params.cab_auto_align.value();
@@ -51,9 +65,13 @@ impl ObsidianEguiApp {
             telemetry,
             ir_bridge,
             gui_ctx: None,
+            last_ui_channel,
             last_cab_preset,
             last_cab_b_preset,
             last_cab_auto_align,
+            dragging_cab_blend: false,
+            dragging_cab_spread: false,
+            dialog_rx: None,
             active_tab: RackTab::EqCab,
         }
     }
@@ -83,25 +101,96 @@ impl ObsidianEguiApp {
         }
     }
 
+    fn read_ir_labels(&self) -> (String, String) {
+        let ir_a = self
+            .telemetry
+            .active_ir_label
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_else(|_| BuiltinCab::from(self.params.builtin_cab.value()).name().to_string());
+        let ir_b = self
+            .telemetry
+            .active_ir_b_label
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_else(|_| {
+                BuiltinCab::from(self.params.builtin_cab_b.value())
+                    .name()
+                    .to_string()
+            });
+        (ir_a, ir_b)
+    }
+
+    fn update_loaded_meta(&self) {
+        let sr_hz = self
+            .telemetry
+            .sample_rate
+            .load(Ordering::Relaxed)
+            .max(8000.0)
+            .round() as u32;
+        let cab_a: BuiltinCab = self.params.builtin_cab.value().into();
+        let cab_b: BuiltinCab = self.params.builtin_cab_b.value().into();
+        let custom_a = self
+            .params
+            .custom_ir_path
+            .lock()
+            .ok()
+            .and_then(|p| p.clone());
+        let custom_b = self
+            .params
+            .custom_ir_b_path
+            .lock()
+            .ok()
+            .and_then(|p| p.clone());
+        let auto_align = self.params.cab_auto_align.value();
+        if let Ok(mut meta) = self.ir_bridge.loaded_meta.lock() {
+            meta.sample_rate_hz = sr_hz;
+            meta.cab_a_preset = Some(cab_a);
+            meta.cab_a_custom = custom_a;
+            meta.cab_b_preset = Some(cab_b);
+            meta.cab_b_custom = custom_b;
+            meta.auto_align = auto_align;
+            meta.initialized = true;
+        }
+    }
+
+    fn snapshot_current_channel_into_bank(&self, channel_override: Option<ChannelParam>) {
+        let ch = channel_override.unwrap_or_else(|| self.params.channel.value());
+        let ch_id = Self::channel_id(ch);
+        let (ir_label, ir_b_label) = self.read_ir_labels();
+        let strip = ObsidianPreset::from_vst_params(&self.params, &ir_label, &ir_b_label, None)
+            .capture_channel_strip();
+        if let Ok(mut bank) = self.params.channel_bank.lock() {
+            *bank.get_mut(ch_id) = strip;
+        }
+    }
+
     /// Switch amp channel with per-channel Amp + EQ & Cab memory:
     /// saves the outgoing channel's strip into `channel_bank`, recalls the target channel's
     /// strip, preserves shared rig switches & all FX pedals, and hot-swaps only changed cab IRs.
     fn switch_channel(&mut self, setter: &ParamSetter, target_ch: ChannelParam) {
         let prev_ch = self.params.channel.value();
         if prev_ch == target_ch {
+            self.last_ui_channel = target_ch;
             return;
         }
+        self.apply_channel_transition(setter, prev_ch, target_ch, true);
+    }
+
+    fn apply_channel_transition(
+        &mut self,
+        setter: &ParamSetter,
+        prev_ch: ChannelParam,
+        target_ch: ChannelParam,
+        write_channel_param: bool,
+    ) {
         let prev_id = Self::channel_id(prev_ch);
         let next_id = Self::channel_id(target_ch);
 
-        let ir_label = self
-            .telemetry
-            .active_ir_label
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or_default();
+        let (ir_label, ir_b_label) = self.read_ir_labels();
         let prev_strip =
-            ObsidianPreset::from_vst_params(&self.params, &ir_label, None).capture_channel_strip();
+            ObsidianPreset::from_vst_params(&self.params, &ir_label, &ir_b_label, None)
+                .capture_channel_strip();
 
         let next_strip = {
             let Ok(mut bank) = self.params.channel_bank.lock() else {
@@ -111,7 +200,10 @@ impl ObsidianEguiApp {
             bank.get(next_id).clone()
         };
 
-        self.set_param(setter, &self.params.channel, target_ch);
+        if write_channel_param {
+            self.set_param(setter, &self.params.channel, target_ch);
+        }
+        self.last_ui_channel = target_ch;
         next_strip.apply_to_vst_params(&self.params, setter);
 
         let cab_preset = next_strip.cab_preset_param();
@@ -122,38 +214,134 @@ impl ObsidianEguiApp {
 
         let cab_a_changed = next_strip.builtin_cab != prev_strip.builtin_cab
             || next_strip.custom_ir_path != prev_strip.custom_ir_path;
-        if cab_a_changed {
-            let custom_a_ok = next_strip
-                .custom_ir_path
-                .as_ref()
-                .map(|p| PathBuf::from(p).is_file())
-                .unwrap_or(false);
-            if custom_a_ok {
-                if let Some(ir_p) = next_strip.custom_ir_path {
-                    self.load_ir_from_path(PathBuf::from(ir_p));
-                }
-            } else {
-                self.apply_builtin_cab(cab_preset);
-            }
-        }
-
         let cab_b_changed = next_strip.builtin_cab_b != prev_strip.builtin_cab_b
             || next_strip.custom_ir_b_path != prev_strip.custom_ir_b_path;
-        if cab_b_changed {
-            let custom_b_ok = next_strip
-                .custom_ir_b_path
-                .as_ref()
-                .map(|p| PathBuf::from(p).is_file())
-                .unwrap_or(false);
-            if custom_b_ok {
-                if let Some(ir_p) = next_strip.custom_ir_b_path {
-                    self.load_ir_b_from_path(PathBuf::from(ir_p));
+
+        if cab_a_changed && cab_b_changed {
+            self.load_or_fallback_both_cabs(
+                cab_preset,
+                next_strip.custom_ir_path,
+                cab_b_preset,
+                next_strip.custom_ir_b_path,
+                next_strip.cab_auto_align,
+            );
+        } else {
+            if cab_a_changed {
+                let loaded_custom = next_strip
+                    .custom_ir_path
+                    .as_ref()
+                    .filter(|p| PathBuf::from(p).is_file())
+                    .map(|ir_p| self.load_ir_from_path(PathBuf::from(ir_p)))
+                    .unwrap_or(false);
+                if !loaded_custom {
+                    self.apply_builtin_cab(cab_preset);
                 }
-            } else {
-                self.apply_builtin_cab_b(cab_b_preset);
             }
-        } else if next_strip.cab_auto_align != prev_strip.cab_auto_align {
-            self.ir_bridge.realign_b(next_strip.cab_auto_align);
+
+            if cab_b_changed {
+                let loaded_custom_b = next_strip
+                    .custom_ir_b_path
+                    .as_ref()
+                    .filter(|p| PathBuf::from(p).is_file())
+                    .map(|ir_p| self.load_ir_b_from_path(PathBuf::from(ir_p)))
+                    .unwrap_or(false);
+                if !loaded_custom_b {
+                    self.apply_builtin_cab_b(cab_b_preset);
+                }
+            } else if next_strip.cab_auto_align != prev_strip.cab_auto_align {
+                self.ir_bridge.realign_b(next_strip.cab_auto_align);
+                self.update_loaded_meta();
+            }
+        }
+    }
+
+    fn load_or_fallback_both_cabs(
+        &self,
+        cab_a_preset: CabPresetParam,
+        custom_a_path: Option<String>,
+        cab_b_preset: CabPresetParam,
+        custom_b_path: Option<String>,
+        auto_align: bool,
+    ) {
+        let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
+        let mut err_note: Option<String> = None;
+
+        let ir_a = if let Some(ref p) = custom_a_path
+            && PathBuf::from(p).is_file()
+        {
+            match load_wav_ir(&PathBuf::from(p), sr) {
+                Ok(loaded) => {
+                    if let Ok(mut saved) = self.params.custom_ir_path.lock() {
+                        *saved = loaded.path;
+                    }
+                    if let Ok(mut label) = self.telemetry.active_ir_label.lock() {
+                        *label = loaded.name;
+                    }
+                    Some(loaded.samples)
+                }
+                Err(err) => {
+                    err_note = Some(format!("Cab A fallback: {err}"));
+                    None
+                }
+            }
+        } else {
+            if custom_a_path.is_some() {
+                err_note = Some("Cab A custom IR missing; using built-in".to_string());
+            }
+            None
+        };
+        let ir_a = ir_a.unwrap_or_else(|| {
+            let cab: BuiltinCab = cab_a_preset.into();
+            if let Ok(mut path) = self.params.custom_ir_path.lock() {
+                *path = None;
+            }
+            if let Ok(mut label) = self.telemetry.active_ir_label.lock() {
+                *label = cab.name().to_string();
+            }
+            synthesize_builtin_ir(cab, sr)
+        });
+
+        let ir_b = if let Some(ref p) = custom_b_path
+            && PathBuf::from(p).is_file()
+        {
+            match load_wav_ir(&PathBuf::from(p), sr) {
+                Ok(loaded) => {
+                    if let Ok(mut saved) = self.params.custom_ir_b_path.lock() {
+                        *saved = loaded.path;
+                    }
+                    if let Ok(mut label) = self.telemetry.active_ir_b_label.lock() {
+                        *label = loaded.name;
+                    }
+                    Some(loaded.samples)
+                }
+                Err(err) => {
+                    err_note = Some(format!("Cab B fallback: {err}"));
+                    None
+                }
+            }
+        } else {
+            if custom_b_path.is_some() && err_note.is_none() {
+                err_note = Some("Cab B custom IR missing; using built-in".to_string());
+            }
+            None
+        };
+        let ir_b = ir_b.unwrap_or_else(|| {
+            let cab: BuiltinCab = cab_b_preset.into();
+            if let Ok(mut path) = self.params.custom_ir_b_path.lock() {
+                *path = None;
+            }
+            if let Ok(mut label) = self.telemetry.active_ir_b_label.lock() {
+                *label = cab.name().to_string();
+            }
+            synthesize_builtin_ir(cab, sr)
+        });
+
+        self.ir_bridge.send_both_irs(ir_a, ir_b, auto_align);
+        self.update_loaded_meta();
+        if let Some(msg) = err_note
+            && let Ok(mut status) = self.telemetry.ir_status_msg.lock()
+        {
+            *status = msg;
         }
     }
 
@@ -183,6 +371,7 @@ impl ObsidianEguiApp {
         if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
             *status = "Built-in studio cab A active".to_string();
         }
+        self.update_loaded_meta();
     }
 
     fn apply_builtin_cab_b(&self, preset: CabPresetParam) {
@@ -201,30 +390,40 @@ impl ObsidianEguiApp {
         if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
             *status = "Built-in studio cab B active".to_string();
         }
+        self.update_loaded_meta();
     }
 
-    fn browse_and_load_wav_ir(&self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Load Cab A Impulse Response (.wav)")
-            .add_filter("WAV Impulse Response", &["wav", "WAV"])
-            .pick_file()
-        {
-            self.load_ir_from_path(path);
+    fn browse_and_load_wav_ir(&mut self) {
+        if self.dialog_rx.is_some() {
+            return;
         }
+        let (tx, rx) = mpsc::channel();
+        self.dialog_rx = Some(rx);
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Load Cab A Impulse Response (.wav)")
+                .add_filter("WAV Impulse Response", &["wav", "WAV"])
+                .pick_file();
+            let _ = tx.send(DialogResult::LoadIrA(picked));
+        });
     }
 
-    fn browse_and_load_wav_ir_b(&self, setter: &ParamSetter) {
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Load Cab B Impulse Response (.wav)")
-            .add_filter("WAV Impulse Response", &["wav", "WAV"])
-            .pick_file()
-        {
-            self.set_param(setter, &self.params.dual_cab_enabled, true);
-            self.load_ir_b_from_path(path);
+    fn browse_and_load_wav_ir_b(&mut self) {
+        if self.dialog_rx.is_some() {
+            return;
         }
+        let (tx, rx) = mpsc::channel();
+        self.dialog_rx = Some(rx);
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Load Cab B Impulse Response (.wav)")
+                .add_filter("WAV Impulse Response", &["wav", "WAV"])
+                .pick_file();
+            let _ = tx.send(DialogResult::LoadIrB(picked));
+        });
     }
 
-    fn load_ir_from_path(&self, path: PathBuf) {
+    fn load_ir_from_path(&self, path: PathBuf) -> bool {
         let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
         match load_wav_ir(&path, sr) {
             Ok(loaded) => {
@@ -239,16 +438,19 @@ impl ObsidianEguiApp {
                 if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
                     *status = "Custom Cab A .WAV IR loaded".to_string();
                 }
+                self.update_loaded_meta();
+                true
             }
             Err(err) => {
                 if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
                     *status = err;
                 }
+                false
             }
         }
     }
 
-    fn load_ir_b_from_path(&self, path: PathBuf) {
+    fn load_ir_b_from_path(&self, path: PathBuf) -> bool {
         let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
         match load_wav_ir(&path, sr) {
             Ok(loaded) => {
@@ -263,16 +465,22 @@ impl ObsidianEguiApp {
                 if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
                     *status = "Custom Cab B .WAV IR loaded".to_string();
                 }
+                self.update_loaded_meta();
+                true
             }
             Err(err) => {
                 if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
                     *status = err;
                 }
+                false
             }
         }
     }
 
-    fn save_preset_dialog(&self) {
+    fn save_preset_dialog(&mut self) {
+        if self.dialog_rx.is_some() {
+            return;
+        }
         let ch_name = match self.params.channel.value() {
             ChannelParam::Acoustic => "Acoustic",
             ChannelParam::Clean => "Clean",
@@ -281,116 +489,154 @@ impl ObsidianEguiApp {
             ChannelParam::Lead => "Lead",
         };
         let default_file = format!("Obsidian7_{ch_name}.json");
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Save Obsidian-7 Preset (.json — compatible with Pi 5 Rack PWA)")
-            .add_filter("Obsidian-7 Preset JSON", &["json", "JSON"])
-            .set_file_name(&default_file)
-            .save_file()
-        {
-            let preset_name = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(|s| s.to_string());
-            let ir_label = self
-                .telemetry
-                .active_ir_label
-                .lock()
-                .map(|s| s.clone())
-                .unwrap_or_else(|_| BuiltinCab::ObsidianV30.name().to_string());
-            let preset = ObsidianPreset::from_vst_params(&self.params, &ir_label, preset_name.clone());
-            match preset.to_json_pretty() {
-                Ok(json) => match std::fs::write(&path, json) {
-                    Ok(()) => {
-                        if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
-                            *status = format!(
-                                "Saved preset: {}",
-                                preset_name.as_deref().unwrap_or("preset")
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
-                            *status = format!("Preset save failed: {e}");
-                        }
-                    }
-                },
-                Err(e) => {
-                    if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
-                        *status = e;
-                    }
+        let (ir_label, ir_b_label) = self.read_ir_labels();
+        let snapshot = ObsidianPreset::from_vst_params(&self.params, &ir_label, &ir_b_label, None);
+        let (tx, rx) = mpsc::channel();
+        self.dialog_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Save Obsidian-7 Preset (.json — compatible with Pi 5 Rack PWA)")
+                .add_filter("Obsidian-7 Preset JSON", &["json", "JSON"])
+                .set_file_name(&default_file)
+                .save_file();
+            let status_msg = picked.map(|path| {
+                let preset_name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_string());
+                let mut preset = snapshot;
+                preset.name = preset_name.clone();
+                match preset.to_json_pretty() {
+                    Ok(json) => match std::fs::write(&path, json) {
+                        Ok(()) => format!(
+                            "Saved preset: {}",
+                            preset_name.as_deref().unwrap_or("preset")
+                        ),
+                        Err(e) => format!("Preset save failed: {e}"),
+                    },
+                    Err(e) => e,
                 }
-            }
+            });
+            let _ = tx.send(DialogResult::SavePresetStatus(status_msg));
+        });
+    }
+
+    fn load_preset_dialog(&mut self) {
+        if self.dialog_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.dialog_rx = Some(rx);
+        std::thread::spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Load Obsidian-7 Preset (.json from VST or Pi 5 Rack PWA)")
+                .add_filter("Obsidian-7 Preset JSON", &["json", "JSON"])
+                .pick_file();
+            let _ = tx.send(DialogResult::LoadPreset(picked));
+        });
+    }
+
+    fn apply_loaded_preset(&mut self, setter: &ParamSetter, preset: ObsidianPreset, status_label: String) {
+        // Save outgoing channel's unsaved edits before switching to another channel via preset
+        let prev_ch = self.params.channel.value();
+        if Self::channel_id(prev_ch) != preset.channel {
+            self.snapshot_current_channel_into_bank(Some(prev_ch));
+        }
+
+        preset.apply_to_vst_params(&self.params, setter);
+        self.telemetry
+            .preset_load_epoch
+            .fetch_add(1, Ordering::Release);
+
+        let target_ch = preset.channel_param();
+        self.last_ui_channel = target_ch;
+        let cab_preset = preset.cab_preset_param();
+        self.last_cab_preset = cab_preset;
+        let cab_b_preset = preset.cab_b_preset_param();
+        self.last_cab_b_preset = cab_b_preset;
+        self.last_cab_auto_align = preset.cab_auto_align;
+
+        // Restore custom .wav IRs if valid locally; otherwise fall back cleanly to built-in cabs
+        self.load_or_fallback_both_cabs(
+            cab_preset,
+            preset.custom_ir_path.clone(),
+            cab_b_preset,
+            preset.custom_ir_b_path.clone(),
+            preset.cab_auto_align,
+        );
+
+        // Persist into channel_bank AFTER resolving any missing custom IR fallback so no dangling paths remain
+        self.snapshot_current_channel_into_bank(Some(target_ch));
+
+        if let Ok(mut status) = self.telemetry.ir_status_msg.lock()
+            && !status.contains("fallback")
+            && !status.contains("missing")
+        {
+            *status = status_label;
         }
     }
 
-    fn load_preset_dialog(&mut self, setter: &ParamSetter) {
-        if let Some(path) = rfd::FileDialog::new()
-            .set_title("Load Obsidian-7 Preset (.json from VST or Pi 5 Rack PWA)")
-            .add_filter("Obsidian-7 Preset JSON", &["json", "JSON"])
-            .pick_file()
-        {
-            let file_stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("preset")
-                .to_string();
-            match std::fs::read_to_string(&path) {
-                Ok(txt) => match ObsidianPreset::from_json(&txt) {
-                    Ok(preset) => {
-                        preset.apply_to_vst_params(&self.params, setter);
-                        if let Ok(mut bank) = self.params.channel_bank.lock() {
-                            *bank.get_mut(&preset.channel) = preset.capture_channel_strip();
+    fn poll_file_dialog(&mut self, setter: &ParamSetter) {
+        let Some(rx) = self.dialog_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.dialog_rx = None;
+                match result {
+                    DialogResult::LoadIrA(Some(path)) => {
+                        let _ = self.load_ir_from_path(path);
+                    }
+                    DialogResult::LoadIrB(Some(path)) => {
+                        if self.load_ir_b_from_path(path) {
+                            self.set_param(setter, &self.params.dual_cab_enabled, true);
                         }
-                        let cab_preset = preset.cab_preset_param();
-                        self.last_cab_preset = cab_preset;
-                        let cab_b_preset = preset.cab_b_preset_param();
-                        self.last_cab_b_preset = cab_b_preset;
-                        self.last_cab_auto_align = preset.cab_auto_align;
-
-                        // Restore custom .wav IRs if they exist locally; otherwise load built-in cabs
-                        let custom_exists = preset
-                            .custom_ir_path
-                            .as_ref()
-                            .map(|p| PathBuf::from(p).is_file())
-                            .unwrap_or(false);
-                        if custom_exists {
-                            if let Some(ir_p) = preset.custom_ir_path {
-                                self.load_ir_from_path(PathBuf::from(ir_p));
+                    }
+                    DialogResult::LoadPreset(Some(path)) => {
+                        let file_stem = path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("preset")
+                            .to_string();
+                        match std::fs::read_to_string(&path) {
+                            Ok(txt) => match ObsidianPreset::from_json(&txt) {
+                                Ok(preset) => {
+                                    let label = preset.name.clone().unwrap_or(file_stem);
+                                    self.apply_loaded_preset(
+                                        setter,
+                                        preset,
+                                        format!("Loaded preset: {label}"),
+                                    );
+                                }
+                                Err(e) => {
+                                    if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                                        *status = e;
+                                    }
+                                }
+                            },
+                            Err(e) => {
+                                if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
+                                    *status = format!("Could not read preset: {e}");
+                                }
                             }
-                        } else {
-                            self.apply_builtin_cab(cab_preset);
                         }
-
-                        let custom_b_exists = preset
-                            .custom_ir_b_path
-                            .as_ref()
-                            .map(|p| PathBuf::from(p).is_file())
-                            .unwrap_or(false);
-                        if custom_b_exists {
-                            if let Some(ir_p) = preset.custom_ir_b_path {
-                                self.load_ir_b_from_path(PathBuf::from(ir_p));
-                            }
-                        } else {
-                            self.apply_builtin_cab_b(cab_b_preset);
-                        }
-
+                    }
+                    DialogResult::SavePresetStatus(Some(msg)) => {
                         if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
-                            let label = preset.name.as_deref().unwrap_or(&file_stem);
-                            *status = format!("Loaded preset: {label}");
+                            *status = msg;
                         }
                     }
-                    Err(e) => {
-                        if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
-                            *status = e;
-                        }
-                    }
-                },
-                Err(e) => {
-                    if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
-                        *status = format!("Could not read preset: {e}");
-                    }
+                    DialogResult::LoadIrA(None)
+                    | DialogResult::LoadIrB(None)
+                    | DialogResult::LoadPreset(None)
+                    | DialogResult::SavePresetStatus(None) => {}
                 }
             }
+            Err(TryRecvError::Disconnected) => {
+                self.dialog_rx = None;
+            }
+            Err(TryRecvError::Empty) => {}
         }
     }
 }
@@ -420,20 +666,11 @@ impl ObsidianEguiApp {
         };
         let setter = gui_ctx.param_setter();
 
-        // Sync MIDI Program Change scene requests (PC 0-4) from the audio thread
-        let midi_scene = self.telemetry.pending_midi_scene.swap(-1, Ordering::Relaxed);
-        if (0..=4).contains(&midi_scene) {
-            let ch = match midi_scene {
-                0 => ChannelParam::Acoustic,
-                1 => ChannelParam::Clean,
-                2 => ChannelParam::Crunch,
-                3 => ChannelParam::Rhythm,
-                _ => ChannelParam::Lead,
-            };
-            self.switch_channel(&setter, ch);
-        }
+        // Poll any completed background file dialog without blocking UI painting
+        self.poll_file_dialog(&setter);
 
-        // Sync FCB1010 top-row Stompbox CCs (CC 20-26, 28=Harm, 29=Phaser, 30=Trem) into DAW params
+        // Sync FCB1010 top-row Stompbox CCs BEFORE MIDI Program Change scene switches so
+        // pre-PC FX toggles are captured on the outgoing channel rather than clobbering the new one.
         let fx_params: [&BoolParam; 11] = [
             &self.params.boost,
             &self.params.mark_eq_enabled,
@@ -452,6 +689,26 @@ impl ObsidianEguiApp {
             if v == 0 || v == 1 {
                 self.set_param(&setter, *p, v == 1);
             }
+        }
+
+        // Sync MIDI Program Change scene requests (PC 0-4) from the audio thread
+        let midi_scene = self.telemetry.pending_midi_scene.swap(-1, Ordering::Relaxed);
+        if (0..=4).contains(&midi_scene) {
+            let ch = match midi_scene {
+                0 => ChannelParam::Acoustic,
+                1 => ChannelParam::Clean,
+                2 => ChannelParam::Crunch,
+                3 => ChannelParam::Rhythm,
+                _ => ChannelParam::Lead,
+            };
+            self.switch_channel(&setter, ch);
+        }
+
+        // Detect external DAW automation changing `params.channel` and recall per-channel memory cleanly
+        let current_ch = self.params.channel.value();
+        if current_ch != self.last_ui_channel {
+            let prev_ch = self.last_ui_channel;
+            self.apply_channel_transition(&setter, prev_ch, current_ch, false);
         }
 
         let accent = self.channel_accent();
@@ -489,6 +746,7 @@ impl ObsidianEguiApp {
         if current_align != self.last_cab_auto_align {
             self.last_cab_auto_align = current_align;
             self.ir_bridge.realign_b(current_align);
+            self.update_loaded_meta();
         }
 
         let bg_rect = ui.max_rect();
@@ -1099,7 +1357,7 @@ impl ObsidianEguiApp {
                                 .store(!tuner_on, Ordering::Relaxed);
                         }
                         if mini_pill(ui, "LOAD", false, Color32::from_rgb(120, 185, 255)) {
-                            self.load_preset_dialog(&setter);
+                            self.load_preset_dialog();
                         }
                         if mini_pill(ui, "SAVE", false, Color32::from_rgb(90, 220, 145)) {
                             self.save_preset_dialog();
@@ -1117,23 +1375,11 @@ impl ObsidianEguiApp {
                                     if ui.selectable_label(false, label).clicked()
                                         && let Some(preset) = ObsidianPreset::factory_preset(id)
                                     {
-                                        preset.apply_to_vst_params(&self.params, &setter);
-                                        if let Ok(mut bank) = self.params.channel_bank.lock() {
-                                            *bank.get_mut(&preset.channel) =
-                                                preset.capture_channel_strip();
-                                        }
-                                        let cab_preset = preset.cab_preset_param();
-                                        let cab_b_preset = preset.cab_b_preset_param();
-                                        self.last_cab_preset = cab_preset;
-                                        self.last_cab_b_preset = cab_b_preset;
-                                        self.last_cab_auto_align = preset.cab_auto_align;
-                                        self.apply_builtin_cab(cab_preset);
-                                        self.apply_builtin_cab_b(cab_b_preset);
-                                        if let Ok(mut status) =
-                                            self.telemetry.ir_status_msg.lock()
-                                        {
-                                            *status = format!("Factory preset: {label}");
-                                        }
+                                        self.apply_loaded_preset(
+                                            &setter,
+                                            preset,
+                                            format!("Factory preset: {label}"),
+                                        );
                                     }
                                 }
                             });
@@ -1464,7 +1710,7 @@ impl ObsidianEguiApp {
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if sized_pill(ui, "Load IR B...", 76.0, false, cab_b_accent) {
-                                self.browse_and_load_wav_ir_b(setter);
+                                self.browse_and_load_wav_ir_b();
                             }
                         });
                     });
@@ -1483,14 +1729,35 @@ impl ObsidianEguiApp {
                                 }),
                         );
                         ui.spacing_mut().slider_width = 128.0;
-                        if ui
-                            .add_enabled(
-                                dual_cab_on,
-                                egui::Slider::new(&mut blend, 0.0..=1.0).show_value(false),
-                            )
-                            .changed()
+                        let blend_resp = ui.add_enabled(
+                            dual_cab_on,
+                            egui::Slider::new(&mut blend, 0.0..=1.0).show_value(false),
+                        );
+                        if blend_resp.drag_started() {
+                            self.dragging_cab_blend = true;
+                            setter.begin_set_parameter(&self.params.cab_blend);
+                        }
+                        if blend_resp.changed() {
+                            if self.dragging_cab_blend {
+                                setter.set_parameter(&self.params.cab_blend, blend);
+                            } else {
+                                self.set_param(setter, &self.params.cab_blend, blend);
+                            }
+                        }
+                        if blend_resp.drag_stopped() && self.dragging_cab_blend {
+                            self.dragging_cab_blend = false;
+                            setter.end_set_parameter(&self.params.cab_blend);
+                        }
+                        if blend_resp.double_clicked()
+                            || (blend_resp.clicked()
+                                && ui.input(|i| i.modifiers.command || i.modifiers.ctrl))
                         {
-                            self.set_param(setter, &self.params.cab_blend, blend);
+                            setter.begin_set_parameter(&self.params.cab_blend);
+                            setter.set_parameter_normalized(
+                                &self.params.cab_blend,
+                                self.params.cab_blend.default_normalized_value(),
+                            );
+                            setter.end_set_parameter(&self.params.cab_blend);
                         }
 
                         ui.add_space(12.0);
@@ -1505,29 +1772,58 @@ impl ObsidianEguiApp {
                                     Color32::from_rgb(96, 102, 118)
                                 }),
                         );
-                        if ui
-                            .add_enabled(
-                                dual_cab_on,
-                                egui::Slider::new(&mut spread, 0.0..=1.0).show_value(false),
-                            )
-                            .changed()
+                        let spread_resp = ui.add_enabled(
+                            dual_cab_on,
+                            egui::Slider::new(&mut spread, 0.0..=1.0).show_value(false),
+                        );
+                        if spread_resp.drag_started() {
+                            self.dragging_cab_spread = true;
+                            setter.begin_set_parameter(&self.params.cab_spread);
+                        }
+                        if spread_resp.changed() {
+                            if self.dragging_cab_spread {
+                                setter.set_parameter(&self.params.cab_spread, spread);
+                            } else {
+                                self.set_param(setter, &self.params.cab_spread, spread);
+                            }
+                        }
+                        if spread_resp.drag_stopped() && self.dragging_cab_spread {
+                            self.dragging_cab_spread = false;
+                            setter.end_set_parameter(&self.params.cab_spread);
+                        }
+                        if spread_resp.double_clicked()
+                            || (spread_resp.clicked()
+                                && ui.input(|i| i.modifiers.command || i.modifiers.ctrl))
                         {
-                            self.set_param(setter, &self.params.cab_spread, spread);
+                            setter.begin_set_parameter(&self.params.cab_spread);
+                            setter.set_parameter_normalized(
+                                &self.params.cab_spread,
+                                self.params.cab_spread.default_normalized_value(),
+                            );
+                            setter.end_set_parameter(&self.params.cab_spread);
                         }
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let align_on = self.params.cab_auto_align.value();
-                            if sized_pill(
-                                ui,
-                                "ALIGN",
-                                46.0,
-                                align_on && dual_cab_on,
-                                Color32::from_rgb(100, 215, 145),
-                            ) {
-                                self.set_param(setter, &self.params.cab_auto_align, !align_on);
-                                self.last_cab_auto_align = !align_on;
-                                self.ir_bridge.realign_b(!align_on);
-                            }
+                            ui.add_enabled_ui(dual_cab_on, |ui| {
+                                if sized_pill(
+                                    ui,
+                                    "ALIGN",
+                                    46.0,
+                                    align_on && dual_cab_on,
+                                    Color32::from_rgb(100, 215, 145),
+                                ) && dual_cab_on
+                                {
+                                    self.set_param(
+                                        setter,
+                                        &self.params.cab_auto_align,
+                                        !align_on,
+                                    );
+                                    self.last_cab_auto_align = !align_on;
+                                    self.ir_bridge.realign_b(!align_on);
+                                    self.update_loaded_meta();
+                                }
+                            });
                         });
                     });
 
@@ -1543,10 +1839,32 @@ impl ObsidianEguiApp {
                         .lock()
                         .map(|s| s.clone())
                         .unwrap_or_default();
+                    let status_msg = self
+                        .telemetry
+                        .ir_status_msg
+                        .lock()
+                        .map(|s| s.clone())
+                        .unwrap_or_default();
+                    let status_is_err = {
+                        let lo = status_msg.to_ascii_lowercase();
+                        lo.contains("could not")
+                            || lo.contains("failed")
+                            || lo.contains("invalid")
+                            || lo.contains("error")
+                            || lo.contains("fallback")
+                            || lo.contains("missing")
+                    };
 
                     egui::Frame::NONE
                         .fill(Color32::from_rgb(10, 11, 15))
-                        .stroke(Stroke::new(1.0, Color32::from_rgb(40, 42, 52)))
+                        .stroke(Stroke::new(
+                            1.0,
+                            if status_is_err {
+                                Color32::from_rgb(220, 120, 62)
+                            } else {
+                                Color32::from_rgb(40, 42, 52)
+                            },
+                        ))
                         .corner_radius(CornerRadius::same(3))
                         .inner_margin(egui::Margin::symmetric(8, 3))
                         .show(ui, |ui| {
@@ -1578,6 +1896,28 @@ impl ObsidianEguiApp {
                                             .strong()
                                             .color(Color32::from_rgb(205, 228, 248)),
                                     );
+                                }
+                                if !status_msg.is_empty() {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let short_status = if status_msg.chars().count() > 28 {
+                                            let mut s: String =
+                                                status_msg.chars().take(26).collect();
+                                            s.push_str("..");
+                                            s
+                                        } else {
+                                            status_msg.clone()
+                                        };
+                                        let lbl = ui.label(
+                                            egui::RichText::new(short_status)
+                                                .font(FontId::proportional(8.8))
+                                                .color(if status_is_err {
+                                                    Color32::from_rgb(255, 148, 86)
+                                                } else {
+                                                    Color32::from_rgb(134, 142, 160)
+                                                }),
+                                        );
+                                        lbl.on_hover_text(status_msg);
+                                    });
                                 }
                             });
                         });
@@ -1793,7 +2133,24 @@ impl ObsidianEguiApp {
                             });
                         });
                         ui.add_space(34.0);
-                        draw_knob(ui, &self.params.delay_time_ms, setter, "TIME", 46.0, dly_col);
+                        if dly_sync == DelaySyncParam::Free {
+                            draw_knob(ui, &self.params.delay_time_ms, setter, "TIME", 46.0, dly_col);
+                        } else {
+                            let synced_ms = DelaySubdivision::from(dly_sync)
+                                .delay_ms(host_bpm, self.params.delay_time_ms.value());
+                            let synced_norm = self
+                                .params
+                                .delay_time_ms
+                                .preview_normalized(synced_ms.clamp(80.0, 900.0));
+                            draw_dimmed_display_knob(
+                                ui,
+                                "SYNC",
+                                &format!("{synced_ms:.0} ms"),
+                                synced_norm,
+                                46.0,
+                                dly_col,
+                            );
+                        }
                         ui.add_space(26.0);
                         draw_knob(ui, &self.params.delay_feedback, setter, "FDBK", 46.0, dly_col);
                         ui.add_space(26.0);
@@ -3115,6 +3472,77 @@ fn paint_arc(
     painter.add(egui::Shape::line(points, stroke));
 }
 
+/// Dimmed read-only knob used when BPM Sync overrides manual Delay Time.
+fn draw_dimmed_display_knob(
+    ui: &mut Ui,
+    label: &str,
+    value_text: &str,
+    norm: f32,
+    diameter: f32,
+    accent: Color32,
+) {
+    ui.vertical(|ui| {
+        ui.set_width(diameter + 6.0);
+        ui.spacing_mut().item_spacing.y = 1.5;
+        let (rect, resp) = ui
+            .vertical_centered(|ui| ui.allocate_exact_size(Vec2::splat(diameter), Sense::hover()))
+            .inner;
+        resp.on_hover_text("Synced to host BPM (switch Delay Sync to FREE to edit ms manually)");
+
+        let painter = ui.painter();
+        let center = rect.center();
+        let radius = diameter * 0.40;
+        let n = norm.clamp(0.0, 1.0);
+        let start_angle = 1.25 * PI;
+        let sweep = -1.5 * PI;
+        let current_angle = start_angle + sweep * n;
+        let dim_accent = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 95);
+
+        paint_arc(
+            painter,
+            center,
+            radius + 3.2,
+            start_angle,
+            start_angle + sweep,
+            Stroke::new(2.4, Color32::from_rgb(24, 26, 33)),
+        );
+        if n > 0.005 {
+            paint_arc(
+                painter,
+                center,
+                radius + 3.2,
+                start_angle,
+                current_angle,
+                Stroke::new(2.4, dim_accent),
+            );
+        }
+
+        painter.circle_filled(center, radius, Color32::from_rgb(25, 27, 34));
+        painter.circle_stroke(center, radius, Stroke::new(1.0, Color32::from_rgb(56, 60, 72)));
+        painter.circle_filled(center, radius * 0.78, Color32::from_rgb(16, 17, 22));
+
+        let dir = vec2(current_angle.cos(), -current_angle.sin());
+        let p0 = center + dir * (radius * 0.20);
+        let p1 = center + dir * (radius * 0.82);
+        painter.line_segment([p0, p1], Stroke::new(2.0, Color32::from_rgb(138, 146, 162)));
+        painter.circle_filled(p1, 1.4, dim_accent);
+
+        ui.vertical_centered(|ui| {
+            ui.label(
+                egui::RichText::new(label)
+                    .font(FontId::proportional(9.3))
+                    .strong()
+                    .color(Color32::from_rgb(118, 124, 140)),
+            );
+            ui.label(
+                egui::RichText::new(value_text)
+                    .font(FontId::proportional(8.8))
+                    .color(dim_accent),
+            );
+        });
+    });
+}
+
 #[cfg(test)]
 mod preview_render {
     use super::*;
@@ -3123,7 +3551,6 @@ mod preview_render {
     use nice_plug::params::internals::ParamPtr;
     use nice_plug::plugin::PluginState;
     use std::collections::HashMap;
-    use std::sync::Mutex;
 
     struct MockGuiContext;
     impl GuiContextInner for MockGuiContext {
@@ -3370,14 +3797,7 @@ mod preview_render {
         telemetry.gate_gain.store(1.0, Ordering::Relaxed);
         telemetry.chug_gr_db.store(2.8, Ordering::Relaxed);
 
-        let (to_audio, _rx) = rtrb::RingBuffer::new(16);
-        let (_tx, from_audio) = rtrb::RingBuffer::new(16);
-        let ir_bridge = Arc::new(IrSwapGuiHandle {
-            to_audio: Mutex::new(to_audio),
-            from_audio: Mutex::new(from_audio),
-            last_ir_a: Mutex::new(Vec::new()),
-            last_ir_b_raw: Mutex::new(Vec::new()),
-        });
+        let (ir_bridge, _recycle_tx) = IrSwapGuiHandle::new_pair();
 
         let gui_ctx = GuiContext::new(Arc::new(MockGuiContext));
         let setter = gui_ctx.param_setter();

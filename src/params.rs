@@ -7,7 +7,7 @@ use crate::dsp::harmonizer::{HarmInterval, HarmScale};
 use crate::preset::ChannelBank;
 use nice_plug::prelude::*;
 use nice_plug_egui::EguiEditorState;
-use std::sync::atomic::{AtomicBool, AtomicI32};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64};
 use std::sync::{Arc, Mutex};
 
 #[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,6 +269,8 @@ pub struct SharedTelemetry {
     pub tuner_cents: AtomicF32,
     pub sample_rate: AtomicF32,
     pub host_bpm: AtomicF32,
+    /// Monotonic counter incremented on preset/factory loads so audio thread clears stale MIDI overrides.
+    pub preset_load_epoch: AtomicU64,
     /// GUI-only display metadata (never locked on the audio thread).
     pub active_ir_label: Mutex<String>,
     pub active_ir_b_label: Mutex<String>,
@@ -309,6 +311,7 @@ impl Default for SharedTelemetry {
             tuner_cents: AtomicF32::new(0.0),
             sample_rate: AtomicF32::new(48_000.0),
             host_bpm: AtomicF32::new(120.0),
+            preset_load_epoch: AtomicU64::new(0),
             active_ir_label: Mutex::new(BuiltinCab::ObsidianV30.name().to_string()),
             active_ir_b_label: Mutex::new(BuiltinCab::GreenbackVintage.name().to_string()),
             ir_status_msg: Mutex::new("Built-in studio cab active".to_string()),
@@ -316,29 +319,78 @@ impl Default for SharedTelemetry {
     }
 }
 
-/// Lock-free IR hot-swap bridge:
-/// - GUI pushes new IR buffers into `to_audio`.
-/// - Audio thread installs them via `FFTConvolver::set_response` and pushes the
-///   consumed `Vec<f32>` into `from_audio` so deallocation NEVER happens on the
-///   real-time audio thread.
+/// Snapshot of the IR configuration currently installed (or queued for install) on the audio thread.
+/// Shared between `Obsidian7::activate()`, off-RT `SyncCabs` tasks, and `ObsidianEguiApp` so
+/// closed-editor DAW automation and `set_state()` recalls stay in sync without redundant rebuilds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LoadedIrMeta {
+    pub sample_rate_hz: u32,
+    pub cab_a_preset: Option<BuiltinCab>,
+    pub cab_a_custom: Option<String>,
+    pub cab_b_preset: Option<BuiltinCab>,
+    pub cab_b_custom: Option<String>,
+    pub auto_align: bool,
+    pub initialized: bool,
+}
+
+/// Non-blocking latest-wins IR hot-swap bridge:
+/// - Producers (GUI or background task) write into per-slot latest-wins mailboxes (`pending_slots`),
+///   immediately freeing any superseded unread IR on the producer thread so rapid preset loads or
+///   suspended audio never drop the newest IR for either slot.
+/// - Audio thread takes pending slots via `try_lock()` (nanosecond pointer move, never blocks,
+///   zero allocations) and pushes consumed `IrSwapPacket`s into `from_audio` so deallocation
+///   NEVER happens on the real-time audio thread.
 pub struct IrSwapGuiHandle {
-    pub to_audio: Mutex<rtrb::Producer<IrSwapPacket>>,
+    pending_slots: Mutex<[Option<Vec<f32>>; 2]>,
     pub from_audio: Mutex<rtrb::Consumer<IrSwapPacket>>,
     pub last_ir_a: Mutex<Vec<f32>>,
     pub last_ir_b_raw: Mutex<Vec<f32>>,
+    pub loaded_meta: Mutex<LoadedIrMeta>,
 }
 
 impl IrSwapGuiHandle {
+    pub fn new_pair() -> (Arc<Self>, rtrb::Producer<IrSwapPacket>) {
+        let (recycle_tx, from_audio) = rtrb::RingBuffer::new(32);
+        let handle = Arc::new(Self {
+            pending_slots: Mutex::new([None, None]),
+            from_audio: Mutex::new(from_audio),
+            last_ir_a: Mutex::new(Vec::new()),
+            last_ir_b_raw: Mutex::new(Vec::new()),
+            loaded_meta: Mutex::new(LoadedIrMeta::default()),
+        });
+        (handle, recycle_tx)
+    }
+
     pub fn drain_recycled(&self) {
         if let Ok(mut rx) = self.from_audio.lock() {
             while rx.pop().is_ok() {}
         }
     }
 
-    fn push_packet(&self, slot: u8, samples: Vec<f32>) {
+    /// Clear any pending unread IRs (e.g., on `activate()` sample-rate change so old-SR IRs are never installed).
+    pub fn clear_pending(&self) {
+        if let Ok(mut slots) = self.pending_slots.lock() {
+            slots[0] = None;
+            slots[1] = None;
+        }
         self.drain_recycled();
-        if let Ok(mut tx) = self.to_audio.lock() {
-            let _ = tx.push(IrSwapPacket { slot, samples });
+    }
+
+    /// Non-blocking real-time take of pending slot updates (`[slot_a, slot_b]`).
+    /// Never blocks or allocates; returns `[None, None]` if the producer briefly holds the mailbox lock.
+    #[inline]
+    pub fn try_take_pending(&self) -> [Option<Vec<f32>>; 2] {
+        if let Ok(mut slots) = self.pending_slots.try_lock() {
+            [slots[0].take(), slots[1].take()]
+        } else {
+            [None, None]
+        }
+    }
+
+    fn set_slot(&self, slot: usize, samples: Vec<f32>) {
+        self.drain_recycled();
+        if let Ok(mut slots) = self.pending_slots.lock() {
+            slots[slot] = Some(samples);
         }
     }
 
@@ -346,11 +398,19 @@ impl IrSwapGuiHandle {
         if let Ok(mut a) = self.last_ir_a.lock() {
             *a = ir.clone();
         }
-        self.push_packet(0, ir);
-        // Re-align Cab B to the newly loaded Cab A when auto-align is active
         if auto_align {
-            self.realign_b(true);
+            let raw_b = self.last_ir_b_raw.lock().map(|v| v.clone()).unwrap_or_default();
+            if !raw_b.is_empty() {
+                let aligned_b = align_ir_to_reference(&ir, &raw_b);
+                self.drain_recycled();
+                if let Ok(mut slots) = self.pending_slots.lock() {
+                    slots[0] = Some(ir);
+                    slots[1] = Some(aligned_b);
+                }
+                return;
+            }
         }
+        self.set_slot(0, ir);
     }
 
     pub fn send_ir_b(&self, ir_b_raw: Vec<f32>, auto_align: bool) {
@@ -367,7 +427,28 @@ impl IrSwapGuiHandle {
         } else {
             ir_b_raw
         };
-        self.push_packet(1, to_send);
+        self.set_slot(1, to_send);
+    }
+
+    /// Atomically publish both Cab A and Cab B IRs in a single latest-wins handoff,
+    /// aligning the new Cab B directly against the new Cab A (zero wasted alignment on stale Cab B).
+    pub fn send_both_irs(&self, ir_a: Vec<f32>, ir_b_raw: Vec<f32>, auto_align: bool) {
+        let ir_b = if auto_align && !ir_a.is_empty() {
+            align_ir_to_reference(&ir_a, &ir_b_raw)
+        } else {
+            ir_b_raw.clone()
+        };
+        if let Ok(mut a) = self.last_ir_a.lock() {
+            *a = ir_a.clone();
+        }
+        if let Ok(mut b) = self.last_ir_b_raw.lock() {
+            *b = ir_b_raw;
+        }
+        self.drain_recycled();
+        if let Ok(mut slots) = self.pending_slots.lock() {
+            slots[0] = Some(ir_a);
+            slots[1] = Some(ir_b);
+        }
     }
 
     pub fn realign_b(&self, auto_align: bool) {
@@ -385,7 +466,7 @@ impl IrSwapGuiHandle {
         } else {
             raw_b
         };
-        self.push_packet(1, to_send);
+        self.set_slot(1, to_send);
     }
 }
 
@@ -639,7 +720,13 @@ fn format_ten_scale() -> Arc<dyn Fn(f32) -> String + Send + Sync> {
 }
 
 fn parse_ten_scale() -> FloatParserFn {
-    Arc::new(|s| s.trim().parse::<f32>().ok().map(|v| (v / 10.0).clamp(0.0, 1.0)))
+    Arc::new(|s| {
+        s.trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| (v / 10.0).clamp(0.0, 1.0))
+    })
 }
 
 fn make_geq_band(name: &str) -> FloatParam {
@@ -658,12 +745,13 @@ fn make_geq_band(name: &str) -> FloatParam {
 
 impl Default for ObsidianParams {
     fn default() -> Self {
+        let def = crate::preset::ObsidianPreset::default();
         Self {
-            channel: EnumParam::new("Channel", ChannelParam::Rhythm),
+            channel: EnumParam::new("Channel", def.channel_param()),
 
             input_db: FloatParam::new(
                 "Input",
-                0.0,
+                def.input_db,
                 FloatRange::Linear {
                     min: -18.0,
                     max: 18.0,
@@ -675,25 +763,40 @@ impl Default for ObsidianParams {
 
             gate_thresh_db: FloatParam::new(
                 "Gate Threshold",
-                -56.0,
+                def.gate_thresh_db,
                 FloatRange::Linear {
                     min: -80.0,
                     max: -20.0,
                 },
             )
             .with_smoother(SmoothingStyle::Linear(8.0))
-            .with_unit(" dB")
             .with_value_to_string(Arc::new(|v| {
                 if v <= -79.5 {
                     "OFF".to_string()
                 } else {
-                    format!("{v:.1}")
+                    format!("{v:.1} dB")
                 }
+            }))
+            .with_string_to_value(Arc::new(|s| {
+                let trimmed = s.trim();
+                if trimmed.eq_ignore_ascii_case("off") {
+                    return Some(-80.0);
+                }
+                let num = trimmed
+                    .strip_suffix("dB")
+                    .or_else(|| trimmed.strip_suffix("db"))
+                    .or_else(|| trimmed.strip_suffix("DB"))
+                    .unwrap_or(trimmed)
+                    .trim();
+                num.parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.clamp(-80.0, -20.0))
             })),
 
             gate_release_ms: FloatParam::new(
                 "Gate Release",
-                55.0,
+                def.gate_release_ms,
                 FloatRange::Skewed {
                     min: 15.0,
                     max: 250.0,
@@ -704,28 +807,28 @@ impl Default for ObsidianParams {
             .with_unit(" ms")
             .with_value_to_string(formatters::v2s_f32_rounded(0)),
 
-            wah_enabled: BoolParam::new("Wah Engage", false),
-            wah_auto_engage: BoolParam::new("Wah Auto-Engage", true),
+            wah_enabled: BoolParam::new("Wah Engage", def.wah_enabled),
+            wah_auto_engage: BoolParam::new("Wah Auto-Engage", def.wah_auto_engage),
 
             wah_pos: FloatParam::new(
                 "Wah Pedal",
-                0.0,
+                def.wah_pos,
                 FloatRange::Linear { min: 0.0, max: 1.0 },
             )
             .with_smoother(SmoothingStyle::Linear(8.0))
             .with_value_to_string(formatters::v2s_f32_percentage(0))
             .with_string_to_value(formatters::s2v_f32_percentage()),
 
-            wah_q: FloatParam::new("Wah Q", 0.50, FloatRange::Linear { min: 0.0, max: 1.0 })
+            wah_q: FloatParam::new("Wah Q", def.wah_q, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(12.0))
                 .with_value_to_string(format_ten_scale())
                 .with_string_to_value(parse_ten_scale()),
 
-            comp_enabled: BoolParam::new("Compressor", false),
+            comp_enabled: BoolParam::new("Compressor", def.comp_enabled),
 
             comp_amount: FloatParam::new(
                 "Comp Sustain",
-                0.45,
+                def.comp_amount,
                 FloatRange::Linear { min: 0.0, max: 1.0 },
             )
             .with_smoother(SmoothingStyle::Linear(12.0))
@@ -734,19 +837,19 @@ impl Default for ObsidianParams {
 
             comp_mix: FloatParam::new(
                 "Comp Blend",
-                0.70,
+                def.comp_mix,
                 FloatRange::Linear { min: 0.0, max: 1.0 },
             )
             .with_smoother(SmoothingStyle::Linear(12.0))
             .with_value_to_string(formatters::v2s_f32_percentage(0))
             .with_string_to_value(formatters::s2v_f32_percentage()),
 
-            boost: BoolParam::new("Pre-Boost", true),
-            boost_mode: EnumParam::new("Boost Pedal", BoostModeParam::Od808),
+            boost: BoolParam::new("Pre-Boost", def.boost),
+            boost_mode: EnumParam::new("Boost Pedal", def.boost_mode_param()),
 
             tight_hz: FloatParam::new(
                 "Tight HPF",
-                195.0,
+                def.tight_hz,
                 FloatRange::Skewed {
                     min: 60.0,
                     max: 350.0,
@@ -757,48 +860,52 @@ impl Default for ObsidianParams {
             .with_unit(" Hz")
             .with_value_to_string(formatters::v2s_f32_rounded(0)),
 
-            gain: FloatParam::new("Gain", 0.58, FloatRange::Linear { min: 0.0, max: 1.0 })
+            gain: FloatParam::new("Gain", def.gain, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(12.0))
                 .with_value_to_string(format_ten_scale())
                 .with_string_to_value(parse_ten_scale()),
 
-            dual_amp_enabled: BoolParam::new("Dual Amp", false),
-            dual_amp_voice: EnumParam::new("Amp B Voice", DualVoiceParam::Grind5150),
+            dual_amp_enabled: BoolParam::new("Dual Amp", def.dual_amp_enabled),
+            dual_amp_voice: EnumParam::new("Amp B Voice", def.dual_voice_param()),
             dual_amp_blend: FloatParam::new(
                 "Amp B Blend",
-                0.35,
+                def.dual_amp_blend,
                 FloatRange::Linear { min: 0.0, max: 1.0 },
             )
             .with_smoother(SmoothingStyle::Linear(15.0))
             .with_value_to_string(formatters::v2s_f32_percentage(0))
             .with_string_to_value(formatters::s2v_f32_percentage()),
 
-            bass: FloatParam::new("Bass", 0.50, FloatRange::Linear { min: 0.0, max: 1.0 })
+            bass: FloatParam::new("Bass", def.bass, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(15.0))
                 .with_value_to_string(format_ten_scale())
                 .with_string_to_value(parse_ten_scale()),
 
-            mid: FloatParam::new("Mid", 0.50, FloatRange::Linear { min: 0.0, max: 1.0 })
+            mid: FloatParam::new("Mid", def.mid, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(15.0))
                 .with_value_to_string(format_ten_scale())
                 .with_string_to_value(parse_ten_scale()),
 
-            treble: FloatParam::new("Treble", 0.50, FloatRange::Linear { min: 0.0, max: 1.0 })
+            treble: FloatParam::new("Treble", def.treble, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(15.0))
                 .with_value_to_string(format_ten_scale())
                 .with_string_to_value(parse_ten_scale()),
 
-            depth: FloatParam::new("Depth", 0.50, FloatRange::Linear { min: 0.0, max: 1.0 })
+            depth: FloatParam::new("Depth", def.depth, FloatRange::Linear { min: 0.0, max: 1.0 })
                 .with_smoother(SmoothingStyle::Linear(15.0))
                 .with_value_to_string(format_ten_scale())
                 .with_string_to_value(parse_ten_scale()),
 
-            presence: FloatParam::new("Presence", 0.50, FloatRange::Linear { min: 0.0, max: 1.0 })
-                .with_smoother(SmoothingStyle::Linear(15.0))
-                .with_value_to_string(format_ten_scale())
-                .with_string_to_value(parse_ten_scale()),
+            presence: FloatParam::new(
+                "Presence",
+                def.presence,
+                FloatRange::Linear { min: 0.0, max: 1.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_value_to_string(format_ten_scale())
+            .with_string_to_value(parse_ten_scale()),
 
-            mark_eq_enabled: BoolParam::new("Mark V 5-Band EQ", false),
+            mark_eq_enabled: BoolParam::new("Mark V 5-Band EQ", def.mark_eq_enabled),
             mark_eq_80: make_geq_band("GEQ 80 Hz"),
             mark_eq_240: make_geq_band("GEQ 240 Hz"),
             mark_eq_750: make_geq_band("GEQ 750 Hz"),
@@ -807,14 +914,14 @@ impl Default for ObsidianParams {
 
             chug_tamer: FloatParam::new(
                 "Low-Mid Tamer",
-                0.50,
+                def.chug_tamer,
                 FloatRange::Linear { min: 0.0, max: 1.0 },
             )
             .with_smoother(SmoothingStyle::Linear(15.0))
             .with_value_to_string(formatters::v2s_f32_percentage(0))
             .with_string_to_value(formatters::s2v_f32_percentage()),
 
-            room_thump: BoolParam::new("Room Thump (Live Low-End)", true),
+            room_thump: BoolParam::new("Room Thump (Live Low-End)", def.room_thump),
 
             doubler_enabled: BoolParam::new("Live Doubler", false),
 
@@ -1095,5 +1202,88 @@ impl Default for ObsidianParams {
                 1.0,
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preset::ObsidianPreset;
+
+    #[test]
+    fn parse_ten_scale_rejects_non_finite_strings() {
+        let parser = parse_ten_scale();
+        assert_eq!(parser("NaN"), None);
+        assert_eq!(parser("nan"), None);
+        assert_eq!(parser("inf"), None);
+        assert_eq!(parser("-inf"), None);
+        assert_eq!(parser("INFINITY"), None);
+        assert!((parser("5.0").unwrap() - 0.5).abs() < 1e-6);
+        assert!((parser("12.0").unwrap() - 1.0).abs() < 1e-6);
+        assert!((parser("-2.0").unwrap() - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn obsidian_params_defaults_match_obsidian_preset_defaults() {
+        let params = ObsidianParams::default();
+        let preset = ObsidianPreset::default();
+
+        assert_eq!(params.channel.value(), preset.channel_param());
+        assert!((params.input_db.value() - preset.input_db).abs() < 1e-6);
+        assert!((params.gate_thresh_db.value() - preset.gate_thresh_db).abs() < 1e-6);
+        assert!((params.gate_release_ms.value() - preset.gate_release_ms).abs() < 1e-6);
+        assert_eq!(params.boost.value(), preset.boost);
+        assert_eq!(params.boost_mode.value(), preset.boost_mode_param());
+        assert!((params.tight_hz.value() - preset.tight_hz).abs() < 1e-6);
+        assert!((params.gain.value() - preset.gain).abs() < 1e-6);
+        assert!((params.chug_tamer.value() - preset.chug_tamer).abs() < 1e-6);
+        assert_eq!(params.room_thump.value(), preset.room_thump);
+        assert!((params.bass.value() - preset.bass).abs() < 1e-6);
+        assert!((params.mid.value() - preset.mid).abs() < 1e-6);
+        assert!((params.treble.value() - preset.treble).abs() < 1e-6);
+        assert!((params.depth.value() - preset.depth).abs() < 1e-6);
+        assert!((params.presence.value() - preset.presence).abs() < 1e-6);
+    }
+
+    #[test]
+    fn gate_thresh_db_formats_and_parses_off_cleanly() {
+        let params = ObsidianParams::default();
+        let off_str = params.gate_thresh_db.normalized_value_to_string(0.0, true);
+        assert_eq!(off_str, "OFF");
+        let mid_str = params
+            .gate_thresh_db
+            .normalized_value_to_string(params.gate_thresh_db.preview_normalized(-50.0), true);
+        assert_eq!(mid_str, "-50.0 dB");
+
+        let parsed_off = params
+            .gate_thresh_db
+            .string_to_normalized_value("off")
+            .expect("parse off");
+        assert!((params.gate_thresh_db.preview_plain(parsed_off) + 80.0).abs() < 1e-5);
+        let parsed_off_upper = params
+            .gate_thresh_db
+            .string_to_normalized_value("OFF")
+            .expect("parse OFF");
+        assert!((params.gate_thresh_db.preview_plain(parsed_off_upper) + 80.0).abs() < 1e-5);
+        let parsed_db = params
+            .gate_thresh_db
+            .string_to_normalized_value("-52.5 dB")
+            .expect("parse -52.5 dB");
+        assert!((params.gate_thresh_db.preview_plain(parsed_db) + 52.5).abs() < 1e-4);
+        assert_eq!(params.gate_thresh_db.string_to_normalized_value("NaN"), None);
+    }
+
+    #[test]
+    fn ir_swap_handle_latest_wins_and_send_both_irs_never_drops_newest() {
+        let (handle, _recycle_tx) = IrSwapGuiHandle::new_pair();
+        for i in 1..=25u32 {
+            handle.send_both_irs(vec![i as f32; 8], vec![(i * 10) as f32; 8], false);
+        }
+        let [a, b] = handle.try_take_pending();
+        assert_eq!(a.unwrap()[0], 25.0);
+        assert_eq!(b.unwrap()[0], 250.0);
+        // Second take is empty
+        let [a2, b2] = handle.try_take_pending();
+        assert!(a2.is_none() && b2.is_none());
     }
 }
