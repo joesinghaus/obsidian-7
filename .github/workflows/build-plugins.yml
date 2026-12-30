@@ -34,7 +34,11 @@ jobs:
       - name: Run unit tests & Clippy
         run: |
           cargo test --features rack
+          cargo test --no-default-features
           cargo clippy --all-targets --features rack -- -D warnings
+          cargo clippy --no-default-features --features rack --bin obsidian-rack -- -D warnings
+          cargo clippy --no-default-features --all-targets -- -D warnings
+          cargo clippy -- -D warnings
 
       - name: Bundle Universal VST3 & CLAP
         run: cargo xtask bundle-universal obsidian_7 --release
@@ -94,7 +98,11 @@ jobs:
       - name: Run tests & Clippy (plugin + rack)
         run: |
           cargo test --features rack
+          cargo test --no-default-features
           cargo clippy --all-targets --features rack -- -D warnings
+          cargo clippy --no-default-features --features rack --bin obsidian-rack -- -D warnings
+          cargo clippy --no-default-features --all-targets -- -D warnings
+          cargo clippy -- -D warnings
 
       - name: Bundle Windows VST3 & CLAP
         run: cargo xtask bundle obsidian_7 --release
@@ -158,8 +166,11 @@ jobs:
       - name: Run Linux tests & Clippy (plugin + rack)
         run: |
           cargo test --features rack
+          cargo test --no-default-features
           cargo clippy --all-targets --features rack -- -D warnings
           cargo clippy --no-default-features --features rack --bin obsidian-rack -- -D warnings
+          cargo clippy --no-default-features --all-targets -- -D warnings
+          cargo clippy -- -D warnings
 
       - name: Bundle Linux x86_64 VST3 & CLAP
         run: cargo xtask bundle obsidian_7 --release
@@ -203,10 +214,16 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends pkg-config libasound2-dev
+          rustup component add clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
           key: linux-pi5-bookworm
+
+      - name: Run Pi 5 rack tests & Clippy
+        run: |
+          cargo test --no-default-features --features rack
+          cargo clippy --no-default-features --features rack --bin obsidian-rack -- -D warnings
 
       - name: Build Pi 5 Cortex-A76 obsidian-rack
         env:

@@ -30,8 +30,8 @@ required-features = ["rack"]
 
 [features]
 default = ["plugin"]
-plugin = ["dep:nice-plug", "dep:nice-plug-egui", "dep:egui", "dep:rfd"]
-rack = ["dep:axum", "dep:tokio", "dep:cpal", "dep:midir", "dep:libc", "dep:tracing", "dep:tracing-subscriber", "dep:tracing-appender"]
+plugin = ["dep:nice-plug", "dep:nice-plug-egui", "dep:egui", "dep:rfd", "dep:rtrb", "dep:atomic_float"]
+rack = ["dep:axum", "dep:tokio", "dep:cpal", "dep:midir", "dep:libc", "dep:tracing", "dep:tracing-subscriber", "dep:tracing-appender", "dep:rtrb", "dep:atomic_float", "dep:futures-core"]
 
 [dependencies]
 # Desktop DAW plugin (VST3 / CLAP + egui) — enabled by default, omitted for headless Pi 5 rack builds
@@ -43,20 +43,23 @@ rfd = { version = "0.17", optional = true }
 # Core DSP & portable preset engine (zero GUI dependencies)
 fft-convolver = "0.4"
 hound = "3.5"
-rtrb = "0.4"
-atomic_float = "1"
+rtrb = { version = "0.4", optional = true }
+atomic_float = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # Optional standalone headless rack & Android PWA server dependencies
 axum = { version = "0.8", features = ["ws", "multipart"], optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal", "fs", "io-util"], optional = true }
+futures-core = { version = "0.3", optional = true }
 cpal = { version = "0.15", optional = true }
 midir = { version = "0.10", optional = true }
-libc = { version = "0.2", optional = true }
 tracing = { version = "0.1", optional = true }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"], optional = true }
 tracing-appender = { version = "0.2", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { version = "0.2", optional = true }
 
 [profile.release]
 lto = "thin"

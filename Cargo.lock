@@ -2163,6 +2163,7 @@ dependencies = [
  "cpal",
  "egui",
  "fft-convolver",
+ "futures-core",
  "hound",
  "libc",
  "midir",

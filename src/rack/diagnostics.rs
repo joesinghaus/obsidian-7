@@ -10,9 +10,61 @@ use crate::rack::engine::{RackDspProcessor, build_demo_riff};
 use crate::rack::state::{RackParams, RackShared, TelemetrySnapshot};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
-use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Maximum file size accepted when loading a WAV for offline re-amping (32 MiB).
+pub(crate) const MAX_OFFLINE_WAV_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum file size accepted for a custom cab IR `.wav` file (8 MiB).
+pub(crate) const MAX_IR_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
+static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
+static LATEST_MIRROR_LOCK: Mutex<()> = Mutex::new(());
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Verify that `path` is an existing regular file (not a symlink), does not exceed `max_bytes`,
+/// and canonicalizes inside at least one directory in `allowed_roots`.
+pub(crate) fn validate_confined_file(
+    path: &Path,
+    allowed_roots: &[PathBuf],
+    max_bytes: u64,
+) -> Result<PathBuf, String> {
+    let sym_meta = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("Cannot access '{}': {e}", path.display()))?;
+    if !sym_meta.file_type().is_file() {
+        return Err(format!("Path '{}' is not a regular file", path.display()));
+    }
+    if sym_meta.len() > max_bytes {
+        return Err(format!(
+            "File '{}' exceeds maximum allowed size ({} > {} bytes)",
+            path.display(),
+            sym_meta.len(),
+            max_bytes
+        ));
+    }
+    let canon = std::fs::canonicalize(path)
+        .map_err(|e| format!("Cannot canonicalize '{}': {e}", path.display()))?;
+    let confined = allowed_roots
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .any(|canon_root| canon.starts_with(&canon_root));
+    if !confined {
+        return Err(format!(
+            "Path '{}' is outside allowed rack directories",
+            path.display()
+        ));
+    }
+    Ok(canon)
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StageMetrics {
@@ -89,7 +141,7 @@ pub struct CaptureReport {
 
 #[inline]
 pub fn lin_to_dbfs(x: f32) -> f32 {
-    if x <= 1e-6 {
+    if !x.is_finite() || x <= 1e-6 {
         -120.0
     } else {
         (20.0 * x.log10()).max(-120.0)
@@ -98,7 +150,11 @@ pub fn lin_to_dbfs(x: f32) -> f32 {
 
 #[inline]
 fn round1(v: f32) -> f32 {
-    (v * 10.0).round() / 10.0
+    if v.is_finite() {
+        (v * 10.0).round() / 10.0
+    } else {
+        0.0
+    }
 }
 
 /// Analyze peak, active RMS, crest factor, clipping, and mid-signal zero-dropouts on a mono tap.
@@ -121,8 +177,9 @@ pub fn analyze_stage_mono(samples: &[f32]) -> StageMetrics {
     let mut glitches = 0usize;
 
     let mut zero_run = 0usize;
-    let mut had_active = false;
-    for &s in samples {
+    let mut prev_env = 0.0_f32;
+    for &raw_s in samples {
+        let s = if raw_s.is_finite() { raw_s } else { 0.0 };
         let a = s.abs();
         if a > peak {
             peak = a;
@@ -137,13 +194,11 @@ pub fn analyze_stage_mono(samples: &[f32]) -> StageMetrics {
         if a == 0.0 {
             zero_run += 1;
         } else {
-            if had_active && (8..=2048).contains(&zero_run) && a > 1e-3 {
+            if prev_env > 0.004 && (8..=2048).contains(&zero_run) && a > 1e-3 {
                 glitches += 1;
             }
             zero_run = 0;
-            if a > 1e-3 {
-                had_active = true;
-            }
+            prev_env = prev_env * 0.98 + a * 0.02;
         }
     }
 
@@ -489,14 +544,42 @@ fn write_stereo_wav_24(path: &Path, l: &[f32], r: &[f32], sr: u32) -> Result<(),
 }
 
 fn load_mono_wav(path: &Path) -> Result<(Vec<f32>, u32), String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("Failed reading WAV metadata '{}': {e}", path.display()))?;
+    if meta.len() > MAX_OFFLINE_WAV_BYTES {
+        return Err(format!(
+            "WAV '{}' exceeds maximum offline render size ({} > {} bytes)",
+            path.display(),
+            meta.len(),
+            MAX_OFFLINE_WAV_BYTES
+        ));
+    }
     let mut reader = hound::WavReader::open(path)
         .map_err(|e| format!("Failed opening WAV '{}': {e}", path.display()))?;
     let spec = reader.spec();
+    if spec.sample_rate < 8_000 || spec.sample_rate > 384_000 {
+        return Err(format!(
+            "Unsupported WAV sample rate {} Hz in '{}'",
+            spec.sample_rate,
+            path.display()
+        ));
+    }
     let ch = spec.channels.max(1) as usize;
     let raw: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
+        hound::SampleFormat::Float => reader
+            .samples::<f32>()
+            .filter_map(Result::ok)
+            .map(|s| if s.is_finite() { s } else { 0.0 })
+            .collect(),
         hound::SampleFormat::Int => {
-            let max = (1_i64 << (spec.bits_per_sample.saturating_sub(1))) as f32;
+            if spec.bits_per_sample == 0 || spec.bits_per_sample > 32 {
+                return Err(format!(
+                    "Unsupported PCM bit depth {} in '{}'",
+                    spec.bits_per_sample,
+                    path.display()
+                ));
+            }
+            let max = ((1_i64 << (spec.bits_per_sample.saturating_sub(1).min(31))) as f32).max(1.0);
             reader
                 .samples::<i32>()
                 .filter_map(Result::ok)
@@ -556,6 +639,7 @@ pub fn write_and_analyze_4tap(
 
     // Mirror to `latest_dir` (e.g. `/tmp/obsidian_capture_latest/` or `/tmp/obsidian_render_latest/`)
     if save_dir != latest_dir {
+        let _guard = LATEST_MIRROR_LOCK.lock().ok();
         let _ = std::fs::copy(&p_di, latest_dir.join("01_raw_di.wav"));
         let _ = std::fs::copy(&p_pre, latest_dir.join("02_pre_cab.wav"));
         let _ = std::fs::copy(&p_post, latest_dir.join("03_post_cab.wav"));
@@ -648,7 +732,7 @@ pub fn render_offline_reamp(
         .max(8000.0)
         .round() as u32;
 
-    // 1. Resolve source mono DI samples & sample rate
+    // 1. Resolve source mono DI samples & sample rate (confining external WAV paths to rack dirs)
     let src_spec = req.source.as_deref().unwrap_or("captured_di").trim();
     let (di_samples, sr) = if src_spec.eq_ignore_ascii_case("demo") {
         (build_demo_riff(base_sr as f32), base_sr)
@@ -663,7 +747,18 @@ pub fn render_offline_reamp(
         }
         (buf, base_sr)
     } else {
-        load_mono_wav(Path::new(src_spec))?
+        let allowed_source_roots = [
+            shared.config_dir.join("captures"),
+            PathBuf::from(shared.recorder.status().dir),
+            std::env::temp_dir().join("obsidian_capture_latest"),
+            std::env::temp_dir().join("obsidian_render_latest"),
+        ];
+        let safe_src = validate_confined_file(
+            Path::new(src_spec),
+            &allowed_source_roots,
+            MAX_OFFLINE_WAV_BYTES,
+        )?;
+        load_mono_wav(&safe_src)?
     };
 
     // 2. Build candidate RackParams starting from current live rack state + requested overrides
@@ -680,34 +775,64 @@ pub fn render_offline_reamp(
     if let Some(ref ch) = req.channel_with_defaults {
         cand.apply_channel_defaults(ch);
     }
+    let prev_cab = cand.builtin_cab.clone();
+    let prev_cab_b = cand.builtin_cab_b.clone();
+    let mut patched_custom_ir = false;
+    let mut patched_custom_ir_b = false;
     if let Some(ref patch_val) = req.patch
         && let Ok(mut cur_val) = serde_json::to_value(&cand)
     {
         if let (Some(dst), Some(src)) = (cur_val.as_object_mut(), patch_val.as_object()) {
+            patched_custom_ir = src.contains_key("custom_ir_path");
+            patched_custom_ir_b = src.contains_key("custom_ir_b_path");
             for (k, v) in src {
                 dst.insert(k.clone(), v.clone());
             }
+            cand = serde_json::from_value::<RackParams>(cur_val)
+                .map_err(|e| format!("Invalid patch fields: {e}"))?;
+            // Clear inherited custom IRs when switching built-in cab via patch
+            if !patched_custom_ir
+                && (cand.builtin_cab != prev_cab || src.contains_key("builtin_cab"))
+            {
+                cand.custom_ir_path = None;
+                cand.active_ir_name = cand.builtin_cab_enum().name().to_string();
+            }
+            if !patched_custom_ir_b
+                && (cand.builtin_cab_b != prev_cab_b || src.contains_key("builtin_cab_b"))
+            {
+                cand.custom_ir_b_path = None;
+                cand.active_ir_b_name = cand.builtin_cab_b_enum().name().to_string();
+            }
+        } else {
+            return Err("Invalid patch fields: expected JSON object".to_string());
         }
-        cand = serde_json::from_value::<RackParams>(cur_val)
-            .map_err(|e| format!("Invalid patch fields: {e}"))?;
     }
     cand.demo_loop = false;
     cand.reamp_captured_di = false;
     cand.tuner_enabled = false;
     cand.clamp_all();
 
-    // 3. Build matching cab IRs (Cab A + optional Cab B, auto phase-aligned if enabled)
+    // 3. Build matching cab IRs (Cab A + optional Cab B, confined to `<config_dir>/irs/`)
+    let ir_roots = [shared.config_dir.join("irs")];
     let ir = if let Some(ref p) = cand.custom_ir_path {
-        load_wav_ir(Path::new(p), sr as f64)
-            .map(|l| l.samples)
-            .unwrap_or_else(|_| synthesize_builtin_ir(cand.builtin_cab_enum(), sr as f64))
+        match validate_confined_file(Path::new(p), &ir_roots, MAX_IR_FILE_BYTES) {
+            Ok(safe_ir) => load_wav_ir(&safe_ir, sr as f64)
+                .map(|l| l.samples)
+                .unwrap_or_else(|_| synthesize_builtin_ir(cand.builtin_cab_enum(), sr as f64)),
+            Err(err) if patched_custom_ir => return Err(err),
+            Err(_) => synthesize_builtin_ir(cand.builtin_cab_enum(), sr as f64),
+        }
     } else {
         synthesize_builtin_ir(cand.builtin_cab_enum(), sr as f64)
     };
     let raw_ir_b = if let Some(ref p) = cand.custom_ir_b_path {
-        load_wav_ir(Path::new(p), sr as f64)
-            .map(|l| l.samples)
-            .unwrap_or_else(|_| synthesize_builtin_ir(cand.builtin_cab_b_enum(), sr as f64))
+        match validate_confined_file(Path::new(p), &ir_roots, MAX_IR_FILE_BYTES) {
+            Ok(safe_ir) => load_wav_ir(&safe_ir, sr as f64)
+                .map(|l| l.samples)
+                .unwrap_or_else(|_| synthesize_builtin_ir(cand.builtin_cab_b_enum(), sr as f64)),
+            Err(err) if patched_custom_ir_b => return Err(err),
+            Err(_) => synthesize_builtin_ir(cand.builtin_cab_b_enum(), sr as f64),
+        }
     } else {
         synthesize_builtin_ir(cand.builtin_cab_b_enum(), sr as f64)
     };
@@ -718,8 +843,18 @@ pub fn render_offline_reamp(
     };
 
     // 4. Process offline using an isolated RackShared & RackDspProcessor so live audio is untouched
-    let scratch_dir = std::env::temp_dir().join("obsidian7_offline_scratch");
-    let (iso_shared, _rx, _rec) = RackShared::new_in_dir(scratch_dir);
+    let scratch_seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
+    let scratch_nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let scratch_guard = TempDirGuard(std::env::temp_dir().join(format!(
+        "obsidian7_offline_scratch_{}_{}_{}",
+        std::process::id(),
+        scratch_nanos,
+        scratch_seq
+    )));
+    let (iso_shared, _rx, _rec) = RackShared::new_in_dir(scratch_guard.0.clone());
     let mut dsp = RackDspProcessor::new(sr as f32, &ir);
     dsp.set_ir_b_realtime(&ir_b);
 
@@ -890,5 +1025,107 @@ mod tests {
             ok_hints.iter().all(|h| !h.contains("Pre-cab dynamics collapsed")),
             "Did not expect crest collapse warning on healthy acoustic capture: {ok_hints:?}"
         );
+    }
+
+    #[test]
+    fn lin_to_dbfs_and_analyze_stage_handle_nans_and_gated_decay() {
+        assert_eq!(lin_to_dbfs(f32::NAN), -120.0);
+        assert_eq!(lin_to_dbfs(f32::INFINITY), -120.0);
+        assert_eq!(lin_to_dbfs(f32::NEG_INFINITY), -120.0);
+
+        // Smooth gate fade-out down to 0.0, 200-sample silence, then new pick attack -> 0 glitches.
+        let mut sig = Vec::new();
+        for i in 0..500 {
+            let env = 0.3 * (-(i as f32) / 60.0).exp();
+            sig.push(env * (i as f32 * 0.1).sin());
+        }
+        sig.extend(std::iter::repeat_n(0.0_f32, 200));
+        sig.push(f32::NAN);
+        for i in 0..200 {
+            sig.push(0.25 * (i as f32 * 0.1).sin());
+        }
+        let m = analyze_stage_mono(&sig);
+        assert!(m.peak_dbfs.is_finite());
+        assert!(m.rms_dbfs.is_finite());
+        assert_eq!(
+            m.active_zero_glitches, 0,
+            "smooth gate decay followed by pause must not trigger false-positive glitch"
+        );
+    }
+
+    #[test]
+    fn offline_render_confines_paths_and_clears_custom_ir_on_builtin_cab_patch() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_diag_confinement_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (shared, _rx, _rec) = RackShared::new_in_dir(dir.clone());
+
+        // Write a decoy WAV outside allowed capture/recording/irs directories.
+        let outside_wav = dir.join("outside.wav");
+        write_mono_wav_24(&outside_wav, &[0.1_f32; 512], 48_000).unwrap();
+
+        // 1. External `source` path must be rejected.
+        let req_src = OfflineRenderRequest {
+            source: Some(outside_wav.to_string_lossy().to_string()),
+            label: Some("confinement_src".to_string()),
+            ..Default::default()
+        };
+        assert!(
+            render_offline_reamp(&shared, &req_src).is_err(),
+            "render_offline_reamp must reject source paths outside allowed rack dirs"
+        );
+
+        // 2. External patched `custom_ir_path` must be rejected.
+        let req_ir = OfflineRenderRequest {
+            source: Some("demo".to_string()),
+            label: Some("confinement_ir".to_string()),
+            patch: Some(serde_json::json!({ "custom_ir_path": outside_wav.to_string_lossy() })),
+            ..Default::default()
+        };
+        assert!(
+            render_offline_reamp(&shared, &req_ir).is_err(),
+            "render_offline_reamp must reject patched custom_ir_path outside irs/"
+        );
+
+        // 3. Patching `builtin_cab` clears inherited `custom_ir_path`.
+        {
+            let mut p = shared.params.write().unwrap();
+            p.custom_ir_path = Some(dir.join("irs").join("some_ir.wav").to_string_lossy().to_string());
+        }
+        let req_cab = OfflineRenderRequest {
+            source: Some("demo".to_string()),
+            label: Some("confinement_cab".to_string()),
+            patch: Some(serde_json::json!({ "builtin_cab": "shadow_dark" })),
+            ..Default::default()
+        };
+        let rep = render_offline_reamp(&shared, &req_cab).expect("builtin_cab patch should succeed");
+        assert!(rep.params.custom_ir_path.is_none());
+        assert_eq!(rep.params.builtin_cab, "shadow_dark");
+        let _ = std::fs::remove_dir_all(&rep.files.folder);
+
+        // 4. Malformed WAV header with sample_rate = 0 or bits_per_sample = 65 must error cleanly (no panic).
+        let bad_wav = dir.join("bad_hdr.wav");
+        let mut hdr = [0u8; 44];
+        hdr[0..4].copy_from_slice(b"RIFF");
+        hdr[4..8].copy_from_slice(&36u32.to_le_bytes());
+        hdr[8..12].copy_from_slice(b"WAVE");
+        hdr[12..16].copy_from_slice(b"fmt ");
+        hdr[16..20].copy_from_slice(&16u32.to_le_bytes());
+        hdr[20..22].copy_from_slice(&1u16.to_le_bytes());
+        hdr[22..24].copy_from_slice(&1u16.to_le_bytes());
+        hdr[24..28].copy_from_slice(&0u32.to_le_bytes()); // sr = 0
+        hdr[34..36].copy_from_slice(&65u16.to_le_bytes()); // bits = 65
+        hdr[36..40].copy_from_slice(b"data");
+        hdr[40..44].copy_from_slice(&0u32.to_le_bytes());
+        std::fs::write(&bad_wav, hdr).unwrap();
+        assert!(load_mono_wav(&bad_wav).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

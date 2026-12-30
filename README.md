@@ -117,7 +117,7 @@ Prebuilt **macOS Universal (`arm64` + `x86_64`)**, **Windows x64**, and **Linux 
 
 ### macOS
 ```bash
-# Run unit tests (61 DSP, rack, MIDI/FCB1010, preset, PWA, and diagnostics tests)
+# Run unit & integration tests (DSP, rack, recorder, MIDI/FCB1010, preset, PWA, and diagnostics)
 cargo test --features rack
 
 # Benchmark real-time 128-sample @ 48 kHz DSP load

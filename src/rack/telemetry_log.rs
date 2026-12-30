@@ -154,10 +154,15 @@ impl TelemetryWindowAccum {
         output_db: f32,
     ) -> Option<TelemetryWindow> {
         let split_iem = out_channels >= 4;
-        for i in 0..frames {
-            let di = raw_di[i];
-            let pre = pre_cab[i];
-            let post = post_cab[i];
+        let n = frames
+            .min(raw_di.len())
+            .min(pre_cab.len())
+            .min(post_cab.len());
+        let finite_or_zero = |v: f32| if v.is_finite() { v } else { 0.0 };
+        for i in 0..n {
+            let di = finite_or_zero(raw_di[i]);
+            let pre = finite_or_zero(pre_cab[i]);
+            let post = finite_or_zero(post_cab[i]);
             let di_a = di.abs();
             let pre_a = pre.abs();
             let post_a = post.abs();
@@ -176,16 +181,16 @@ impl TelemetryWindowAccum {
             self.cur.post_cab_sum_sq += (post as f64) * (post as f64);
 
             let base = i * out_channels;
-            let fl = out_interleaved.get(base).copied().unwrap_or(0.0);
+            let fl = finite_or_zero(out_interleaved.get(base).copied().unwrap_or(0.0));
             let fr = if out_channels >= 2 {
-                out_interleaved.get(base + 1).copied().unwrap_or(fl)
+                finite_or_zero(out_interleaved.get(base + 1).copied().unwrap_or(fl))
             } else {
                 fl
             };
             let (il, ir) = if split_iem {
                 (
-                    out_interleaved.get(base + 2).copied().unwrap_or(fl),
-                    out_interleaved.get(base + 3).copied().unwrap_or(fr),
+                    finite_or_zero(out_interleaved.get(base + 2).copied().unwrap_or(fl)),
+                    finite_or_zero(out_interleaved.get(base + 3).copied().unwrap_or(fr)),
                 )
             } else {
                 (fl, fr)
@@ -206,19 +211,28 @@ impl TelemetryWindowAccum {
                 self.cur.out_clips = self.cur.out_clips.saturating_add(1);
             }
 
-            // Detect mid-signal zero-gap dropouts (>= 8 consecutive exact zeros after active audio)
-            if f_a < 1e-7 {
+            // Detect mid-signal zero-gap dropouts (8..=2048 consecutive near-zeros across active FOH/IEM audio).
+            // Decay `prev_out_env` during silence so mutes/pauses never trigger false-positive glitches on resume.
+            let bus_a = f_a.max(i_a);
+            if bus_a < 1e-7 {
                 self.zero_run = self.zero_run.saturating_add(1);
+                self.prev_out_env *= 0.995;
             } else {
-                if self.zero_run >= 8 && self.prev_out_env > 0.004 && f_a > 0.004 {
+                if (8..=2048).contains(&self.zero_run) && self.prev_out_env > 0.004 && bus_a > 0.004
+                {
                     self.cur.active_zero_glitches = self.cur.active_zero_glitches.saturating_add(1);
                 }
                 self.zero_run = 0;
-                self.prev_out_env = self.prev_out_env * 0.995 + f_a * 0.005;
+                self.prev_out_env = self.prev_out_env * 0.995 + bus_a * 0.005;
             }
         }
 
-        self.cur.frames = self.cur.frames.saturating_add(frames as u32);
+        let cpu_pct = finite_or_zero(cpu_pct);
+        let max_comp_gr_db = finite_or_zero(max_comp_gr_db);
+        let max_chug_gr_db = finite_or_zero(max_chug_gr_db);
+        let max_lim_gr_db = finite_or_zero(max_lim_gr_db);
+
+        self.cur.frames = self.cur.frames.saturating_add(n as u32);
         self.cur.cpu_sum += cpu_pct;
         if cpu_pct > self.cur.cpu_max {
             self.cur.cpu_max = cpu_pct;
@@ -232,9 +246,9 @@ impl TelemetryWindowAccum {
         self.cur.channel_idx = channel_to_idx(channel);
         self.cur.boost = boost;
         self.cur.comp_enabled = comp_enabled;
-        self.cur.input_db = input_db;
-        self.cur.gain = gain;
-        self.cur.output_db = output_db;
+        self.cur.input_db = finite_or_zero(input_db);
+        self.cur.gain = finite_or_zero(gain);
+        self.cur.output_db = finite_or_zero(output_db);
 
         if self.cur.frames >= self.target_frames {
             let done = self.cur;
@@ -312,10 +326,14 @@ pub struct TelemetryLogStatus {
 ///
 /// Lazy initialization: no background writer thread and no log files are created unless
 /// telemetry logging is explicitly enabled via CLI/env or the PWA API.
+type DrainHook = Arc<dyn Fn() + Send + Sync>;
+
 pub struct TelemetryLogController {
     pub enabled: AtomicBool,
     preferred_dir: PathBuf,
+    last_log_dir: Mutex<Option<PathBuf>>,
     writer: Mutex<Option<ActiveWriter>>,
+    drain_hook: Mutex<Option<DrainHook>>,
     pub windows_logged: AtomicU64,
     pub events_logged: AtomicU64,
     pub dropped_windows: AtomicU64,
@@ -337,11 +355,26 @@ impl TelemetryLogController {
         Self {
             enabled: AtomicBool::new(false),
             preferred_dir,
+            last_log_dir: Mutex::new(None),
             writer: Mutex::new(None),
+            drain_hook: Mutex::new(None),
             windows_logged: AtomicU64::new(0),
             events_logged: AtomicU64::new(0),
             dropped_windows: AtomicU64::new(0),
             consumer_state: Mutex::new(ConsumerState::default()),
+        }
+    }
+
+    fn set_drain_hook(&self, hook: DrainHook) {
+        if let Ok(mut g) = self.drain_hook.lock() {
+            *g = Some(hook);
+        }
+    }
+
+    fn run_drain_hook(&self) {
+        let hook = self.drain_hook.lock().ok().and_then(|g| g.clone());
+        if let Some(f) = hook {
+            f();
         }
     }
 
@@ -387,12 +420,18 @@ impl TelemetryLogController {
                         .with_ansi(false)
                         .event_format(RawJsonLineFormat)
                         .finish();
+                    if let Ok(mut ld) = self.last_log_dir.lock() {
+                        *ld = Some(log_dir.clone());
+                    }
                     *guard = Some(ActiveWriter {
                         dispatch: tracing::Dispatch::new(subscriber),
                         _guard: worker_guard,
                         log_dir,
                     });
                 }
+            }
+            if let Ok(mut st) = self.consumer_state.lock() {
+                *st = ConsumerState::default();
             }
             self.enabled.store(true, Ordering::Release);
             self.emit_event("telemetry_log_started", meta.unwrap_or_else(|| serde_json::json!({})));
@@ -404,6 +443,13 @@ impl TelemetryLogController {
                     meta.unwrap_or_else(|| serde_json::json!({})),
                 );
             }
+            if let Ok(mut st) = self.consumer_state.lock() {
+                *st = ConsumerState::default();
+            }
+            if let Ok(mut guard) = self.writer.lock() {
+                // Dropping `WorkerGuard` flushes all buffered JSONL lines and closes the worker & FD.
+                let _ = guard.take();
+            }
         }
         Ok(self.status())
     }
@@ -414,6 +460,7 @@ impl TelemetryLogController {
             .lock()
             .ok()
             .and_then(|g| g.as_ref().map(|w| w.log_dir.clone()))
+            .or_else(|| self.last_log_dir.lock().ok().and_then(|g| g.clone()))
             .unwrap_or_else(|| self.preferred_dir.clone());
         TelemetryLogStatus {
             enabled: self.is_enabled(),
@@ -657,9 +704,11 @@ impl TelemetryLogController {
         }
     }
 
-    /// Flush and drop the buffered non-blocking `tracing-appender` worker cleanly on shutdown.
+    /// Drain any pending ring-buffer windows, emit stop event, and flush/drop the buffered
+    /// non-blocking `tracing-appender` worker cleanly on shutdown.
     pub fn shutdown(&self) {
         if self.is_enabled() {
+            self.run_drain_hook();
             let _ = self.set_enabled(false, Some(serde_json::json!({"reason": "shutdown"})));
         }
         if let Ok(mut guard) = self.writer.lock() {
@@ -669,6 +718,37 @@ impl TelemetryLogController {
     }
 }
 
+fn drain_telemetry_windows_once(shared: &crate::rack::state::RackShared) -> bool {
+    let mut drained = false;
+    if let Ok(mut rx_guard) = shared.telemetry_log_rx.lock()
+        && let Some(rx) = rx_guard.as_mut()
+    {
+        while let Ok(win) = rx.pop() {
+            drained = true;
+            if shared.telemetry_log.is_enabled() {
+                let preset_name = shared
+                    .params
+                    .read()
+                    .ok()
+                    .and_then(|p| p.tone.name.clone())
+                    .unwrap_or_default();
+                let cpu_temp = shared.telemetry.cpu_temp_c.load(Ordering::Relaxed);
+                let throttled = shared
+                    .telemetry
+                    .throttled_or_undervolt
+                    .load(Ordering::Relaxed);
+                shared.telemetry_log.record_window(
+                    &win,
+                    &preset_name,
+                    cpu_temp,
+                    throttled,
+                );
+            }
+        }
+    }
+    drained
+}
+
 /// Spawn a lightweight background thread that drains `TelemetryWindow` packets from
 /// `shared.telemetry_log_rx` (surviving audio hot-plug reconnects) and hands them to
 /// `TelemetryLogController`. Exits cleanly when `stop` becomes `true`.
@@ -676,39 +756,21 @@ pub fn spawn_telemetry_log_drain(
     shared: Arc<crate::rack::state::RackShared>,
     stop: Arc<AtomicBool>,
 ) -> Option<std::thread::JoinHandle<()>> {
+    let weak = Arc::downgrade(&shared);
+    shared.telemetry_log.set_drain_hook(Arc::new(move || {
+        if let Some(s) = weak.upgrade() {
+            let _ = drain_telemetry_windows_once(&s);
+        }
+    }));
     std::thread::Builder::new()
         .name("obsidian-tlog".to_string())
         .spawn(move || {
             while !stop.load(Ordering::Relaxed) {
-                let mut drained = false;
-                if let Ok(mut rx_guard) = shared.telemetry_log_rx.lock()
-                    && let Some(rx) = rx_guard.as_mut()
-                {
-                    while let Ok(win) = rx.pop() {
-                        drained = true;
-                        if shared.telemetry_log.is_enabled() {
-                            let preset_name = shared
-                                .params
-                                .read()
-                                .ok()
-                                .and_then(|p| p.tone.name.clone())
-                                .unwrap_or_default();
-                            let cpu_temp = shared.telemetry.cpu_temp_c.load(Ordering::Relaxed);
-                            let throttled = shared
-                                .telemetry
-                                .throttled_or_undervolt
-                                .load(Ordering::Relaxed);
-                            shared.telemetry_log.record_window(
-                                &win,
-                                &preset_name,
-                                cpu_temp,
-                                throttled,
-                            );
-                        }
-                    }
-                }
+                let drained = drain_telemetry_windows_once(&shared);
                 std::thread::sleep(std::time::Duration::from_millis(if drained { 20 } else { 50 }));
             }
+            // Final drain pass so buffered windows are never dropped on thread stop.
+            let _ = drain_telemetry_windows_once(&shared);
         })
         .ok()
 }
@@ -728,7 +790,7 @@ fn try_dir_writable(dir: &Path) -> bool {
 
 #[inline]
 fn lin_to_db(v: f32) -> f32 {
-    if v <= 1e-6 {
+    if !v.is_finite() || v <= 1e-6 {
         -120.0
     } else {
         20.0 * v.log10()
@@ -737,12 +799,20 @@ fn lin_to_db(v: f32) -> f32 {
 
 #[inline]
 fn r1(v: f32) -> f32 {
-    (v * 10.0).round() / 10.0
+    if v.is_finite() {
+        (v * 10.0).round() / 10.0
+    } else {
+        0.0
+    }
 }
 
 #[inline]
 fn r2(v: f32) -> f32 {
-    (v * 100.0).round() / 100.0
+    if v.is_finite() {
+        (v * 100.0).round() / 100.0
+    } else {
+        0.0
+    }
 }
 
 fn now_ms() -> u64 {
@@ -853,6 +923,127 @@ mod tests {
         assert_eq!(active_win["preset"], "Acoustic Dread");
         assert_eq!(active_win["glitches"], 1);
         assert_eq!(active_win["comp_on"], true);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn telemetry_accum_sanitizes_nans_and_avoids_false_glitches_after_mute() {
+        let mut accum = TelemetryWindowAccum::new(48_000.0);
+        let mut di = vec![0.25_f32; 4800];
+        di[10] = f32::NAN;
+        let pre = vec![0.30_f32; 4800];
+        let post = vec![0.20_f32; 4800];
+        let mut out = vec![0.20_f32; 4800 * 4];
+        // Inject a NaN on FOH/IEM and a long >2048-sample mute (2400 frames = 50 ms) followed by resume
+        out[40] = f32::NAN;
+        out[41] = f32::INFINITY;
+        for f in 500..2900 {
+            out[f * 4] = 0.0;
+            out[f * 4 + 1] = 0.0;
+            out[f * 4 + 2] = 0.0;
+            out[f * 4 + 3] = 0.0;
+        }
+        let win = accum
+            .record_block(
+                &di,
+                &pre,
+                &post,
+                &out,
+                4,
+                4800,
+                f32::NAN,
+                0.0,
+                0.0,
+                0.0,
+                0,
+                0,
+                AmpChannel::Rhythm,
+                true,
+                false,
+                0.0,
+                0.6,
+                0.0,
+            )
+            .expect("should emit window");
+        assert!(win.raw_di_sum_sq.is_finite());
+        assert!(win.foh_sum_sq.is_finite());
+        assert!(win.cpu_sum.is_finite());
+        assert_eq!(
+            win.active_zero_glitches, 0,
+            "long mute (>2048 samples) must not trigger false-positive glitch on resume"
+        );
+        // Verify prev_out_env was NOT poisoned to NaN by injecting a real 12-sample dropout next!
+        let mut out2 = vec![0.20_f32; 4800 * 4];
+        for f in 1000..1012 {
+            out2[f * 4] = 0.0;
+            out2[f * 4 + 1] = 0.0;
+            out2[f * 4 + 2] = 0.0;
+            out2[f * 4 + 3] = 0.0;
+        }
+        let win2 = accum
+            .record_block(
+                &pre,
+                &pre,
+                &post,
+                &out2,
+                4,
+                4800,
+                5.0,
+                0.0,
+                0.0,
+                0.0,
+                0,
+                0,
+                AmpChannel::Rhythm,
+                true,
+                false,
+                0.0,
+                0.6,
+                0.0,
+            )
+            .expect("should emit second window");
+        assert_eq!(
+            win2.active_zero_glitches, 1,
+            "real 12-sample dropout after prior NaN must still be detected"
+        );
+    }
+
+    #[test]
+    fn telemetry_shutdown_drains_pending_windows_and_disable_drops_writer() {
+        let dir = std::env::temp_dir().join(format!("o7_tlog_shutdown_drain_{}", now_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (shared, _ir_rx, _ir_rec) =
+            crate::rack::state::RackShared::new_with_options(dir.clone(), None, Some(dir.clone()));
+
+        let (mut tx, rx) = rtrb::RingBuffer::new(16);
+        *shared.telemetry_log_rx.lock().unwrap() = Some(rx);
+        shared.telemetry_log.set_enabled(true, None).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let handle = spawn_telemetry_log_drain(shared.clone(), stop.clone()).unwrap();
+
+        // Push a window and immediately invoke shutdown() before the drain thread wakes up!
+        tx.push(TelemetryWindow {
+            frames: 4800,
+            sample_rate: 48_000,
+            foh_peak: 0.25,
+            foh_sum_sq: 4800.0 * 0.04,
+            ..Default::default()
+        })
+        .unwrap();
+        shared.telemetry_log.shutdown();
+        stop.store(true, Ordering::Release);
+        handle.join().unwrap();
+
+        assert!(
+            shared.telemetry_log.windows_logged.load(Ordering::Relaxed) >= 1,
+            "shutdown() must drain buffered windows before closing writer"
+        );
+        assert!(
+            shared.telemetry_log.writer.lock().unwrap().is_none(),
+            "disable/shutdown must drop ActiveWriter and release WorkerGuard"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
