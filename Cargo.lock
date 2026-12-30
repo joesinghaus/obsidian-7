@@ -2156,7 +2156,7 @@ dependencies = [
 
 [[package]]
 name = "obsidian_7"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "atomic_float",
  "axum",
