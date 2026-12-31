@@ -4,14 +4,19 @@
 //! - 220 Hz wet high-pass keeps low-B palm mutes and bass notes crystal clear
 //! - Tunable damping low-pass (`1.5 kHz` dark hall .. `8.0 kHz` shimmering plate)
 //! - Subtle tank modulation for silky, metallic-free stereo tails
+//! - **Studio-Grade Dual Stereo +1 Octave Shimmer**: pre-shift 2-pole Butterworth
+//!   anti-aliasing LPF, 4-point Catmull-Rom / Hermite interpolation, and dual
+//!   incommensurate-window (`57 ms` / `73 ms`) quadrature stereo pitch voices for
+//!   mono-compatible, choir-like octave pads (0% CPU when `shimmer == 0.0`)
 //! - **True Trails Spillover**: turning reverb OFF fades the *input send* to zero
 //!   while existing reflections decay naturally over the next channel!
 
 use crate::dsp::flush_denormal_f32;
-use crate::dsp::svf::{OnePoleHp, OnePoleLp};
-use std::f32::consts::{PI, TAU};
+use crate::dsp::svf::{OnePoleHp, OnePoleLp, SvfMode, TptSvf};
+use std::f32::consts::TAU;
+use std::f64::consts::FRAC_1_SQRT_2;
 
-const SHIM_BUF_LEN: usize = 4096;
+const SHIM_BUF_LEN: usize = 16_384;
 const SHIM_BUF_MASK: usize = SHIM_BUF_LEN - 1;
 
 #[derive(Debug, Clone)]
@@ -127,14 +132,25 @@ pub struct StudioReverb {
     active_samples: u32,
     last_tone_hz: f32,
     scale: f32,
+    tank_dirty: bool,
 
-    // +1 Octave Feedback Shimmer Engine (0% CPU when shimmer == 0.0)
-    shim_buf: Vec<f32>,
+    // +1 Octave Dual Stereo Feedback Shimmer Engine (0% CPU when shimmer == 0.0)
+    shim_buf_l: Vec<f32>,
+    shim_buf_r: Vec<f32>,
     shim_write: usize,
-    shim_phase: f32,
-    shim_win: f32,
-    shim_hp: OnePoleHp,
-    shim_lp: OnePoleLp,
+    shim_phase_l: f32,
+    shim_phase_r: f32,
+    shim_win_l: f32,
+    shim_win_r: f32,
+    shim_inc_l: f32,
+    shim_inc_r: f32,
+    shim_aa_l: TptSvf,
+    shim_aa_r: TptSvf,
+    shim_hp_l: OnePoleHp,
+    shim_hp_r: OnePoleHp,
+    shim_lp_l: OnePoleLp,
+    shim_lp_r: OnePoleLp,
+    shim_dirty: bool,
 }
 
 impl StudioReverb {
@@ -143,6 +159,15 @@ impl StudioReverb {
         let scale = sr / 29_761.0; // Dattorro's original reference sample rate
         let sc = |n: usize| ((n as f32 * scale).round() as usize).max(4);
         let mod_margin = (12.0 * scale).ceil() as usize;
+
+        // Dual incommensurate window lengths (~57 ms L, ~73 ms R) scaled cleanly with SR
+        // and bounded inside SHIM_BUF_LEN (16_384) across 44.1..192 kHz.
+        let max_win = (SHIM_BUF_LEN - 16) as f32;
+        let shim_win_l = (0.057 * sr).clamp(512.0, max_win);
+        let shim_win_r = (0.073 * sr).clamp(640.0, max_win);
+        // Pre-shift 2-pole Butterworth anti-aliasing LPF: ~0.28 * sr capped at 6.5 kHz
+        // eliminates >12 kHz Nyquist foldback when reading at 2x speed.
+        let shim_aa_fc = (0.28 * sr as f64).min(6500.0);
 
         Self {
             sr,
@@ -176,12 +201,24 @@ impl StudioReverb {
             active_samples: 0,
             last_tone_hz: 4200.0,
             scale,
-            shim_buf: vec![0.0; SHIM_BUF_LEN],
+            tank_dirty: false,
+
+            shim_buf_l: vec![0.0; SHIM_BUF_LEN],
+            shim_buf_r: vec![0.0; SHIM_BUF_LEN],
             shim_write: 0,
-            shim_phase: 0.0,
-            shim_win: (0.052 * sr).clamp(512.0, 3200.0),
-            shim_hp: OnePoleHp::new(sr as f64, 420.0),
-            shim_lp: OnePoleLp::new(sr as f64, 4800.0),
+            shim_phase_l: 0.0,
+            shim_phase_r: 0.25, // Quadrature stagger vs L voice
+            shim_win_l,
+            shim_win_r,
+            shim_inc_l: 1.0 / shim_win_l,
+            shim_inc_r: 1.0 / shim_win_r,
+            shim_aa_l: TptSvf::new(sr as f64, SvfMode::LowPass, shim_aa_fc, FRAC_1_SQRT_2, 0.0),
+            shim_aa_r: TptSvf::new(sr as f64, SvfMode::LowPass, shim_aa_fc, FRAC_1_SQRT_2, 0.0),
+            shim_hp_l: OnePoleHp::new(sr as f64, 420.0),
+            shim_hp_r: OnePoleHp::new(sr as f64, 420.0),
+            shim_lp_l: OnePoleLp::new(sr as f64, 5000.0),
+            shim_lp_r: OnePoleLp::new(sr as f64, 5000.0),
+            shim_dirty: false,
         }
     }
 
@@ -189,7 +226,22 @@ impl StudioReverb {
         *self = Self::new(sample_rate);
     }
 
-    pub fn reset(&mut self) {
+    fn reset_shimmer(&mut self) {
+        self.shim_buf_l.fill(0.0);
+        self.shim_buf_r.fill(0.0);
+        self.shim_write = 0;
+        self.shim_phase_l = 0.0;
+        self.shim_phase_r = 0.25;
+        self.shim_aa_l.reset();
+        self.shim_aa_r.reset();
+        self.shim_hp_l.reset();
+        self.shim_hp_r.reset();
+        self.shim_lp_l.reset();
+        self.shim_lp_r.reset();
+        self.shim_dirty = false;
+    }
+
+    fn clear_tank_and_shimmer(&mut self) {
         self.in_hp.reset();
         self.in_lp.reset();
         self.predelay.reset();
@@ -209,25 +261,45 @@ impl StudioReverb {
         self.tank_l = 0.0;
         self.tank_r = 0.0;
         self.lfo_phase = 0.0;
-        self.send_mix = 0.0;
-        self.active_samples = 0;
-        self.shim_buf.fill(0.0);
-        self.shim_write = 0;
-        self.shim_phase = 0.0;
-        self.shim_hp.reset();
-        self.shim_lp.reset();
+        self.tank_dirty = false;
+        if self.shim_dirty {
+            self.reset_shimmer();
+        }
     }
 
+    pub fn reset(&mut self) {
+        self.clear_tank_and_shimmer();
+        self.reset_shimmer();
+        self.send_mix = 0.0;
+        self.active_samples = 0;
+    }
+
+    /// 4-point Catmull-Rom / Hermite cubic interpolation for artifact-free 2x-speed readout.
+    ///
+    /// `write_idx` points to the most recently written sample (delay = 0);
+    /// `delay_samples` is the fractional delay behind `write_idx`.
     #[inline(always)]
-    fn read_shim(buf: &[f32], pos: f32) -> f32 {
-        let mut p = pos;
-        while p < 0.0 {
-            p += SHIM_BUF_LEN as f32;
-        }
-        let i0 = (p as usize) & SHIM_BUF_MASK;
-        let i1 = (i0 + 1) & SHIM_BUF_MASK;
-        let frac = p - p.floor();
-        buf[i0] + (buf[i1] - buf[i0]) * frac
+    fn read_hermite(buf: &[f32], write_idx: usize, delay_samples: f32) -> f32 {
+        let d = delay_samples.clamp(2.0, (SHIM_BUF_LEN - 4) as f32);
+        let int_d = d as usize;
+        let frac = d - int_d as f32;
+
+        let i0 = write_idx.wrapping_sub(int_d) & SHIM_BUF_MASK;
+        let im1 = (i0 + 1) & SHIM_BUF_MASK;
+        let i1 = i0.wrapping_sub(1) & SHIM_BUF_MASK;
+        let i2 = i0.wrapping_sub(2) & SHIM_BUF_MASK;
+
+        let ym1 = buf[im1];
+        let y0 = buf[i0];
+        let y1 = buf[i1];
+        let y2 = buf[i2];
+
+        let c0 = y0;
+        let c1 = 0.5 * (y1 - ym1);
+        let c2 = ym1 - 2.5 * y0 + 2.0 * y1 - 0.5 * y2;
+        let c3 = 0.5 * (y2 - ym1) + 1.5 * (y0 - y1);
+
+        ((c3 * frac + c2) * frac + c1) * frac + c0
     }
 
     /// Process a stereo pair with true Trails Spillover and optional `+1 octave` Shimmer halo.
@@ -259,7 +331,11 @@ impl StudioReverb {
 
         if self.send_mix > 1e-5 {
             self.active_samples = (3.0 * self.sr) as u32;
+            self.tank_dirty = true;
         } else if self.active_samples == 0 {
+            if self.tank_dirty || self.shim_dirty {
+                self.clear_tank_and_shimmer();
+            }
             return (in_l, in_r);
         } else {
             self.active_samples -= 1;
@@ -291,28 +367,62 @@ impl StudioReverb {
         let dec = decay.clamp(0.15, 0.90);
         let shim_amt = shimmer.clamp(0.0, 1.0);
 
-        // Optional +1 octave silky shimmer feedback loop (zero CPU when shimmer == 0)
+        // Optional +1 octave dual stereo shimmer feedback engine (0% CPU when shimmer == 0)
         let (shim_l, shim_r) = if shim_amt > 0.001 {
-            let feed = diff * 0.55 + 0.5 * (self.tank_l + self.tank_r) * dec;
-            self.shim_buf[self.shim_write] = feed;
+            self.shim_dirty = true;
+
+            // Independent stereo feeds from both tank branches with gentle cross-diffusion
+            let feed_l = diff * 0.55 + (0.75 * self.tank_l + 0.25 * self.tank_r) * dec;
+            let feed_r = diff * 0.55 + (0.75 * self.tank_r + 0.25 * self.tank_l) * dec;
+
+            // Pre-shift 2-pole Butterworth anti-aliasing LPF eliminates 2x Nyquist foldback
+            let aa_l = flush_denormal_f32(self.shim_aa_l.process(feed_l));
+            let aa_r = flush_denormal_f32(self.shim_aa_r.process(feed_r));
+            let wp = self.shim_write;
+            self.shim_buf_l[wp] = aa_l;
+            self.shim_buf_r[wp] = aa_r;
 
             // +12 semitones (ratio = 2.0): phasor_inc = (1 - 2) / win = -1 / win
-            self.shim_phase = (self.shim_phase - 1.0 / self.shim_win).rem_euclid(1.0);
-            let p1 = self.shim_phase;
-            let p2 = (p1 + 0.5).rem_euclid(1.0);
-            let w1 = 0.5 - 0.5 * (2.0 * PI * p1).cos();
-            let w2 = 0.5 - 0.5 * (2.0 * PI * p2).cos();
-            let wp = self.shim_write as f32;
-            let raw_oct = Self::read_shim(&self.shim_buf, wp - (p1 * self.shim_win + 4.0)) * w1
-                + Self::read_shim(&self.shim_buf, wp - (p2 * self.shim_win + 4.0)) * w2;
-            self.shim_write = (self.shim_write + 1) & SHIM_BUF_MASK;
+            self.shim_phase_l -= self.shim_inc_l;
+            if self.shim_phase_l < 0.0 {
+                self.shim_phase_l += 1.0;
+            }
+            let p1_l = self.shim_phase_l;
+            let p2_l = if p1_l >= 0.5 { p1_l - 0.5 } else { p1_l + 0.5 };
+            let w1_l = 0.5 - 0.5 * (TAU * p1_l).cos();
+            let w2_l = 1.0 - w1_l;
+            let raw_l = Self::read_hermite(&self.shim_buf_l, wp, p1_l * self.shim_win_l + 4.0) * w1_l
+                + Self::read_hermite(&self.shim_buf_l, wp, p2_l * self.shim_win_l + 4.0) * w2_l;
+
+            self.shim_phase_r -= self.shim_inc_r;
+            if self.shim_phase_r < 0.0 {
+                self.shim_phase_r += 1.0;
+            }
+            let p1_r = self.shim_phase_r;
+            let p2_r = if p1_r >= 0.5 { p1_r - 0.5 } else { p1_r + 0.5 };
+            let w1_r = 0.5 - 0.5 * (TAU * p1_r).cos();
+            let w2_r = 1.0 - w1_r;
+            let raw_r = Self::read_hermite(&self.shim_buf_r, wp, p1_r * self.shim_win_r + 4.0) * w1_r
+                + Self::read_hermite(&self.shim_buf_r, wp, p2_r * self.shim_win_r + 4.0) * w2_r;
+
+            self.shim_write = (wp + 1) & SHIM_BUF_MASK;
 
             // Silky bandwidth shaping + soft saturation prevents runaway high-decay buildup
-            let shaped = self.shim_lp.process(self.shim_hp.process(raw_oct));
-            let safe = shaped / (1.0 + 0.65 * shaped * shaped).sqrt();
-            let g = shim_amt * 0.48;
-            (safe * g, -safe * g * 0.95)
+            let shaped_l = self.shim_lp_l.process(self.shim_hp_l.process(raw_l));
+            let shaped_r = self.shim_lp_r.process(self.shim_hp_r.process(raw_r));
+            let safe_l = flush_denormal_f32(shaped_l / (1.0 + 0.65 * shaped_l * shaped_l).sqrt());
+            let safe_r = flush_denormal_f32(shaped_r / (1.0 + 0.65 * shaped_r * shaped_r).sqrt());
+
+            // In-phase decorrelated stereo injection with subtle cross-diffusion (strong mono sum!)
+            let g = shim_amt * 0.52;
+            (
+                (0.88 * safe_l + 0.12 * safe_r) * g,
+                (0.88 * safe_r + 0.12 * safe_l) * g,
+            )
         } else {
+            if self.shim_dirty {
+                self.reset_shimmer();
+            }
             (0.0, 0.0)
         };
 
@@ -363,6 +473,28 @@ impl StudioReverb {
 mod tests {
     use super::*;
 
+    /// Compute normalized Goertzel magnitude at `freq_hz` over `samples` (with Hann window).
+    fn goertzel_mag(samples: &[f32], sr: f32, freq_hz: f32) -> f64 {
+        let n = samples.len();
+        let k = freq_hz as f64 / sr as f64;
+        let omega = 2.0 * std::f64::consts::PI * k;
+        let coeff = 2.0 * omega.cos();
+        let mut s0;
+        let mut s1 = 0.0_f64;
+        let mut s2 = 0.0_f64;
+        let mut win_sum = 0.0_f64;
+        for (i, &x) in samples.iter().enumerate() {
+            let w = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos();
+            win_sum += w;
+            s0 = (x as f64) * w + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        let re = s1 - s2 * omega.cos();
+        let im = s2 * omega.sin();
+        2.0 * (re * re + im * im).sqrt() / win_sum.max(1.0)
+    }
+
     #[test]
     fn reverb_modulation_headroom_and_stability_at_96k_and_192k() {
         for &sr in &[96_000.0_f32, 192_000.0] {
@@ -398,6 +530,286 @@ mod tests {
                 }
             }
             assert!(energy > 0.01, "sr={sr}: reverb produced silent tail");
+        }
+    }
+
+    #[test]
+    fn shimmer_preserves_strong_mono_sum() {
+        let sr = 48_000.0_f32;
+        let mut rev_shim = StudioReverb::new(sr);
+        let mut rev_plain = StudioReverb::new(sr);
+
+        let warmup = (0.35 * sr) as usize;
+        let measure = (0.75 * sr) as usize;
+        let total = warmup + measure;
+
+        let mut mono_sq = 0.0_f64;
+        let mut side_sq = 0.0_f64;
+        let mut stereo_sq = 0.0_f64;
+
+        for n in 0..total {
+            let t = n as f32 / sr;
+            // Rich musical chord-like excitation (A3 + E4 + A4)
+            let x = if n < (0.65 * sr) as usize {
+                0.18 * (TAU * 220.0 * t).sin()
+                    + 0.14 * (TAU * 330.0 * t).sin()
+                    + 0.12 * (TAU * 440.0 * t).sin()
+            } else {
+                0.0
+            };
+
+            let (sl, sr_out) = rev_shim.process(x, x, true, 0.80, 6000.0, 0.55, 0.85);
+            let (pl, pr_out) = rev_plain.process(x, x, true, 0.80, 6000.0, 0.55, 0.0);
+
+            if n >= warmup {
+                // Isolated shimmer contribution (with dry + plain tank removed)
+                let dl = (sl - pl) as f64;
+                let dr = (sr_out - pr_out) as f64;
+                let m = 0.5 * (dl + dr);
+                let s = 0.5 * (dl - dr);
+                mono_sq += m * m;
+                side_sq += s * s;
+                stereo_sq += 0.5 * (dl * dl + dr * dr);
+            }
+        }
+
+        let mono_rms = (mono_sq / measure as f64).sqrt();
+        let side_rms = (side_sq / measure as f64).sqrt();
+        let stereo_rms = (stereo_sq / measure as f64).sqrt();
+
+        assert!(
+            stereo_rms > 0.01,
+            "isolated shimmer RMS too weak: {stereo_rms:.6}"
+        );
+        assert!(
+            mono_rms > 0.50 * stereo_rms,
+            "shimmer mono sum collapsed (L/-R cancellation?): mono_rms={mono_rms:.5}, stereo_rms={stereo_rms:.5}, ratio={:.3}",
+            mono_rms / stereo_rms
+        );
+        assert!(
+            side_rms > 0.15 * stereo_rms,
+            "shimmer stereo image too narrow: side_rms={side_rms:.5}, stereo_rms={stereo_rms:.5}"
+        );
+    }
+
+    #[test]
+    fn shimmer_suppresses_16khz_aliasing_and_is_stable_across_sample_rates() {
+        // 1. Verify 16 kHz 2x-speed aliasing foldback is heavily suppressed vs musical 440 Hz
+        for &sr in &[44_100.0_f32, 48_000.0] {
+            let measure_shimmer_delta = |freq_hz: f32| -> (f64, Vec<f32>) {
+                let mut rev_s = StudioReverb::new(sr);
+                let mut rev_0 = StudioReverb::new(sr);
+                let warmup = (0.30 * sr) as usize;
+                let measure = (0.40 * sr) as usize;
+                let mut delta = Vec::with_capacity(measure);
+                let mut sq = 0.0_f64;
+                for n in 0..(warmup + measure) {
+                    let x = 0.45 * (TAU * freq_hz * n as f32 / sr).sin();
+                    let (sl, sr_o) = rev_s.process(x, x, true, 0.80, 8000.0, 0.60, 1.0);
+                    let (pl, pr_o) = rev_0.process(x, x, true, 0.80, 8000.0, 0.60, 0.0);
+                    if n >= warmup {
+                        let dl = sl - pl;
+                        let dr = sr_o - pr_o;
+                        let m = 0.5 * (dl + dr);
+                        delta.push(m);
+                        sq += 0.5 * ((dl as f64) * (dl as f64) + (dr as f64) * (dr as f64));
+                    }
+                }
+                ((sq / measure as f64).sqrt(), delta)
+            };
+
+            let (rms_440, _) = measure_shimmer_delta(440.0);
+            let (rms_16k, delta_16k) = measure_shimmer_delta(16_000.0);
+
+            assert!(rms_440 > 0.015, "sr={sr}: 440 Hz shimmer too weak ({rms_440})");
+            let suppression_db = 20.0 * (rms_16k.max(1e-12) / rms_440).log10();
+            assert!(
+                suppression_db < -28.0,
+                "sr={sr}: 16 kHz shimmer aliasing insufficiently suppressed ({suppression_db:.1} dB, rms_16k={rms_16k:.6}, rms_440={rms_440:.6})"
+            );
+
+            // At 44.1 kHz, 2 * 16 kHz = 32 kHz folds to 44.1 - 32 = 12.1 kHz
+            if (sr - 44_100.0).abs() < 1.0 {
+                let foldback_12k1 = goertzel_mag(&delta_16k, sr, 12_100.0);
+                assert!(
+                    foldback_12k1 < 0.002,
+                    "44.1 kHz: 12.1 kHz aliased foldback too high ({foldback_12k1:.6})"
+                );
+            }
+        }
+
+        // 2. Verify finite, non-runaway stability at max decay=0.90, shimmer=1.0 across 44.1..192 kHz
+        for &sr in &[44_100.0_f32, 48_000.0, 96_000.0, 192_000.0] {
+            let mut rev = StudioReverb::new(sr);
+            assert!(
+                (rev.shim_win_l as usize) + 8 < SHIM_BUF_LEN
+                    && (rev.shim_win_r as usize) + 8 < SHIM_BUF_LEN,
+                "sr={sr}: shimmer windows exceed ring buffer headroom"
+            );
+            assert!(
+                rev.shim_win_r > rev.shim_win_l * 1.2,
+                "sr={sr}: shimmer windows should be incommensurate (L={}, R={})",
+                rev.shim_win_l,
+                rev.shim_win_r
+            );
+
+            let drive_len = (0.80 * sr) as usize;
+            let tail_len = (1.60 * sr) as usize;
+            let mut max_abs = 0.0_f32;
+            let mut early_tail_sq = 0.0_f64;
+            let mut late_tail_sq = 0.0_f64;
+            let tail_win = (0.20 * sr) as usize;
+
+            for n in 0..(drive_len + tail_len) {
+                let t = n as f32 / sr;
+                let x = if n < drive_len {
+                    0.50 * (TAU * 330.0 * t).sin() + 0.35 * (TAU * 660.0 * t).sin()
+                } else {
+                    0.0
+                };
+                let (yl, yr) = rev.process(x, x, true, 0.90, 8000.0, 0.65, 1.0);
+                assert!(
+                    yl.is_finite() && yr.is_finite(),
+                    "sr={sr}: non-finite output at sample {n}"
+                );
+                assert!(
+                    !yl.is_subnormal() && !yr.is_subnormal(),
+                    "sr={sr}: subnormal output at sample {n}"
+                );
+                max_abs = max_abs.max(yl.abs()).max(yr.abs());
+
+                if n >= drive_len && n < drive_len + tail_win {
+                    early_tail_sq += (yl as f64) * (yl as f64) + (yr as f64) * (yr as f64);
+                } else if n >= drive_len + tail_len - tail_win {
+                    late_tail_sq += (yl as f64) * (yl as f64) + (yr as f64) * (yr as f64);
+                }
+            }
+            assert!(
+                max_abs < 2.5,
+                "sr={sr}: shimmer runaway peak detected (max_abs={max_abs:.3})"
+            );
+            assert!(
+                late_tail_sq < early_tail_sq * 0.75,
+                "sr={sr}: shimmer tail failed to decay (early={early_tail_sq:.3}, late={late_tail_sq:.3})"
+            );
+        }
+    }
+
+    #[test]
+    fn shimmer_produces_clear_octave_energy_without_splice_spikes() {
+        let sr = 48_000.0_f32;
+        let mut rev_s = StudioReverb::new(sr);
+        let mut rev_0 = StudioReverb::new(sr);
+
+        let warmup = (0.35 * sr) as usize;
+        let measure = (0.60 * sr) as usize;
+        let mut delta_l = Vec::with_capacity(measure);
+        let mut delta_r = Vec::with_capacity(measure);
+
+        for n in 0..(warmup + measure) {
+            let x = 0.35 * (TAU * 440.0 * n as f32 / sr).sin();
+            let (sl, sr_o) = rev_s.process(x, x, true, 0.78, 6500.0, 0.55, 0.85);
+            let (pl, pr_o) = rev_0.process(x, x, true, 0.78, 6500.0, 0.55, 0.0);
+            if n >= warmup {
+                delta_l.push(sl - pl);
+                delta_r.push(sr_o - pr_o);
+            }
+        }
+
+        let mag_440_l = goertzel_mag(&delta_l, sr, 440.0);
+        let mag_880_l = goertzel_mag(&delta_l, sr, 880.0);
+        let mag_440_r = goertzel_mag(&delta_r, sr, 440.0);
+        let mag_880_r = goertzel_mag(&delta_r, sr, 880.0);
+
+        assert!(
+            mag_880_l > 0.008 && mag_880_r > 0.008,
+            "expected strong +1 octave (880 Hz) shimmer energy: L={mag_880_l:.5}, R={mag_880_r:.5}"
+        );
+        assert!(
+            mag_880_l > 3.0 * mag_440_l && mag_880_r > 3.0 * mag_440_r,
+            "+1 octave should dominate fundamental in shimmer delta: L(880={mag_880_l:.5}, 440={mag_440_l:.5}), R(880={mag_880_r:.5}, 440={mag_440_r:.5})"
+        );
+
+        // Verify smooth envelope without harsh grain-splice spikes (bounded crest factor & slew)
+        for (ch, buf) in [("L", &delta_l), ("R", &delta_r)] {
+            let rms = (buf.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>()
+                / buf.len() as f64)
+                .sqrt();
+            let peak = buf.iter().fold(0.0_f64, |acc, &v| acc.max((v as f64).abs()));
+            let max_step = buf
+                .windows(2)
+                .fold(0.0_f64, |acc, w| acc.max(((w[1] - w[0]) as f64).abs()));
+            let crest = peak / rms.max(1e-9);
+            assert!(
+                crest < 5.0,
+                "ch {ch}: harsh grain-splice crest factor detected ({crest:.2}, peak={peak:.4}, rms={rms:.4})"
+            );
+            assert!(
+                max_step < peak * 0.65,
+                "ch {ch}: click/discontinuity detected (max_step={max_step:.4}, peak={peak:.4})"
+            );
+        }
+    }
+
+    #[test]
+    fn shimmer_clears_stale_state_on_zero_and_idle_preserving_trails() {
+        let sr = 48_000.0_f32;
+        let mut rev = StudioReverb::new(sr);
+
+        // 1. Excite with shimmer active, then drop shimmer to 0.0 -> zero stale shimmer buffer leak
+        for n in 0..(0.25 * sr) as usize {
+            let x = 0.35 * (TAU * 440.0 * n as f32 / sr).sin();
+            let _ = rev.process(x, x, true, 0.75, 5000.0, 0.50, 0.90);
+        }
+        assert!(rev.shim_dirty);
+        let _ = rev.process(0.0, 0.0, true, 0.75, 5000.0, 0.50, 0.0);
+        assert!(!rev.shim_dirty, "shimmer should reset when shimmer == 0.0");
+        assert!(
+            rev.shim_buf_l.iter().all(|&v| v == 0.0) && rev.shim_buf_r.iter().all(|&v| v == 0.0),
+            "stale samples leaked in shimmer buffers after shimmer dropped to 0.0"
+        );
+
+        // 2. Re-excite with shimmer, then disable reverb -> Trails Spillover must ring out, then idle-reset cleanly
+        for n in 0..(0.25 * sr) as usize {
+            let x = 0.35 * (TAU * 440.0 * n as f32 / sr).sin();
+            let _ = rev.process(x, x, true, 0.72, 5000.0, 0.50, 0.80);
+        }
+        let mut trail_energy = 0.0_f64;
+        for _ in 0..(0.40 * sr) as usize {
+            let (yl, yr) = rev.process(0.0, 0.0, false, 0.72, 5000.0, 0.50, 0.80);
+            trail_energy += (yl as f64) * (yl as f64) + (yr as f64) * (yr as f64);
+        }
+        assert!(
+            trail_energy > 0.05,
+            "Trails Spillover failed when reverb disabled (trail_energy={trail_energy:.6})"
+        );
+
+        // Drain until idle bypass triggers
+        for _ in 0..(12.0 * sr) as usize {
+            let _ = rev.process(0.0, 0.0, false, 0.72, 5000.0, 0.50, 0.80);
+            if !rev.tank_dirty && !rev.shim_dirty && rev.active_samples == 0 {
+                break;
+            }
+        }
+        assert_eq!(rev.active_samples, 0, "reverb did not reach idle state");
+        assert!(
+            !rev.tank_dirty && !rev.shim_dirty,
+            "tank/shimmer state was not cleared upon idle"
+        );
+        assert!(
+            rev.shim_buf_l.iter().all(|&v| v == 0.0) && rev.shim_buf_r.iter().all(|&v| v == 0.0),
+            "shimmer buffers not zeroed on idle"
+        );
+        let (dry_l, dry_r) = rev.process(0.123, -0.456, false, 0.72, 5000.0, 0.50, 0.80);
+        assert_eq!((dry_l, dry_r), (0.123, -0.456));
+
+        // 3. Denormal safety with shimmer enabled
+        rev.reset();
+        let _ = rev.process(1e-18, 1e-18, true, 0.80, 5000.0, 0.50, 0.90);
+        for _ in 0..24_000 {
+            let (yl, yr) = rev.process(0.0, 0.0, true, 0.80, 5000.0, 0.50, 0.90);
+            assert!(!yl.is_subnormal() && !yr.is_subnormal());
+            assert!(yl.is_finite() && yr.is_finite());
         }
     }
 }
