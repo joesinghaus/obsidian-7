@@ -6,7 +6,7 @@ resolver = "2"
 name = "obsidian_7"
 version = "0.3.0"
 edition = "2024"
-authors = ["Jakob Oesinghaus"]
+authors = ["Obsidian-7 Contributors"]
 license = "MIT"
 description = "5-channel 7-string metal guitar amplifier plugin (VST3/CLAP) and standalone Raspberry Pi 5 live rack suite"
 
