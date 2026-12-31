@@ -1010,9 +1010,164 @@ fn is_pro_audio_name(name: &str) -> bool {
         || PRO_AUDIO_TOKENS.iter().any(|tok| contains_token(&l, tok))
 }
 
+/// Parse Linux `/proc/asound/cards` into `(card_id, display_name, full_text)` tuples.
+/// Example entry:
+/// ```text
+///  2 [USB            ]: USB-Audio - Scarlett 4i4 USB
+///                       Focusrite Scarlett 4i4 USB at usb-...
+/// ```
+/// -> `("USB", "Scarlett 4i4 USB", "2 [USB ... Focusrite Scarlett 4i4 USB ...")`.
+fn parse_proc_asound_cards(contents: &str) -> Vec<(String, String, String)> {
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    for line in contents.lines() {
+        let trimmed = line.trim_start();
+        if let Some(first_ch) = trimmed.chars().next()
+            && first_ch.is_ascii_digit()
+            && let (Some(lb), Some(rb)) = (trimmed.find('['), trimmed.find(']'))
+            && rb > lb + 1
+        {
+            let card_id = trimmed[lb + 1..rb].trim().to_string();
+            let after = trimmed[rb + 1..].trim();
+            let rest = after.trim_start_matches(':').trim();
+            let label = rest
+                .split_once(" - ")
+                .map(|(_, friendly)| friendly.trim())
+                .unwrap_or(rest)
+                .to_string();
+            out.push((card_id, label, trimmed.to_string()));
+        } else if let Some(last) = out.last_mut()
+            && !trimmed.is_empty()
+        {
+            last.2.push(' ');
+            last.2.push_str(trimmed);
+        }
+    }
+    out
+}
+
+/// Read `/proc/asound/cards` on Linux (returns empty on macOS/Windows).
+fn read_proc_asound_cards() -> Vec<(String, String, String)> {
+    std::fs::read_to_string("/proc/asound/cards")
+        .map(|txt| parse_proc_asound_cards(&txt))
+        .unwrap_or_default()
+}
+
+/// Return all ALSA short card IDs (e.g. `"USB"`, `"M4"`) whose card ID or friendly
+/// description in `/proc/asound/cards` matches `hint` (case-insensitive).
+fn alsa_card_ids_matching_hint(cards: &[(String, String, String)], hint: &str) -> Vec<String> {
+    let needle = hint.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    cards
+        .iter()
+        .filter(|(id, label, full)| {
+            id.to_lowercase().contains(&needle)
+                || label.to_lowercase().contains(&needle)
+                || full.to_lowercase().contains(&needle)
+        })
+        .map(|(id, _, _)| id.clone())
+        .collect()
+}
+
+/// Check if a `cpal` device name matches a user `--audio-device <hint>` directly OR via
+/// Linux ALSA `CARD=<id>` resolved from `/proc/asound/cards` (e.g. `"Scarlett"` -> `CARD=USB`).
+fn device_matches_hint(name: &str, hint: &str, alsa_card_ids: &[String]) -> bool {
+    let needle = hint.trim().to_lowercase();
+    if needle.is_empty() {
+        return false;
+    }
+    let lower = name.to_lowercase();
+    if lower.contains(&needle) {
+        return true;
+    }
+    for card_id in alsa_card_ids {
+        let tag = format!("card={}", card_id.to_lowercase());
+        if contains_token(&lower, &tag) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Rank a `cpal` device name for full-duplex low-latency audio (lower = better; `None` = skip).
+///
+/// - On macOS / Windows (names without `:`): returns `Some(0)` (unchanged).
+/// - On Linux ALSA (`hw:CARD=...,DEV=0`, `plughw:...`, `dmix:...`, `dsnoop:...`):
+///   - Rejects playback-only/capture-only/virtual/surround aliases (`dmix:`, `dsnoop:`,
+///     `iec958:`, `spdif:`, `surround*`, `null`, `upmix`, `vdownmix`, `usbstream:`).
+///   - Prefers direct hardware `hw:CARD=...,DEV=0` (rank 0) and `plughw:CARD=...,DEV=0`
+///     (rank 1) so all 4–6 channels (FOH 1–2 + IEM 3–4) open at true 64-sample latency.
+fn alsa_pcm_rank(name: &str) -> Option<u8> {
+    let lower = name.to_lowercase();
+    let Some((prefix, rest)) = lower.split_once(':') else {
+        if matches!(
+            lower.as_str(),
+            "null"
+                | "pulse"
+                | "pipewire"
+                | "jack"
+                | "oss"
+                | "lavrate"
+                | "samplerate"
+                | "speexrate"
+                | "upmix"
+                | "vdownmix"
+        ) {
+            return None;
+        }
+        return Some(0);
+    };
+
+    if matches!(
+        prefix,
+        "dmix"
+            | "dsnoop"
+            | "iec958"
+            | "spdif"
+            | "null"
+            | "upmix"
+            | "vdownmix"
+            | "lavrate"
+            | "samplerate"
+            | "speexrate"
+            | "a52"
+            | "usbstream"
+            | "hdmi"
+    ) || prefix.starts_with("surround")
+    {
+        return None;
+    }
+
+    let is_dev0 = !rest.contains("dev=") || rest.contains("dev=0");
+    match prefix {
+        "hw" if is_dev0 => Some(0),
+        "plughw" if is_dev0 => Some(1),
+        "hw" | "plughw" => Some(2),
+        "sysdefault" | "default" => Some(3),
+        "front" => Some(4),
+        _ => Some(5),
+    }
+}
+
+/// Resolve a friendly display name for Linux ALSA `hw:CARD=USB,DEV=0` -> `"Scarlett 4i4 USB [hw:CARD=USB,DEV=0]"`.
+fn friendly_alsa_display_name(dev_name: &str, cards: &[(String, String, String)]) -> String {
+    let lower = dev_name.to_lowercase();
+    for (id, label, _) in cards {
+        let tag = format!("card={}", id.to_lowercase());
+        if contains_token(&lower, &tag)
+            && !label.is_empty()
+            && !lower.contains(&label.to_lowercase())
+        {
+            return format!("{label} [{dev_name}]");
+        }
+    }
+    dev_name.to_string()
+}
+
 /// Decide whether an input capture device is safe to open automatically:
 /// - Never opens any capture stream when `--no-input` is set.
-/// - Always allows explicit `--audio-device <hint>` matches.
+/// - Always allows explicit `--audio-device <hint>` matches (including Linux ALSA `CARD=<id>`).
 /// - Blocks built-in laptop/webcam/Continuity mics and Bluetooth headsets (e.g., AirPods,
 ///   WH-1000XM4, Blue Moon) BEFORE pro-audio matching so macOS/Linux testing never creates
 ///   speaker feedback or forces Bluetooth HFP voice mode.
@@ -1027,8 +1182,9 @@ pub fn is_safe_auto_input_device(
         return false;
     }
     if let Some(hint) = device_hint {
-        let needle = hint.to_lowercase();
-        if !needle.is_empty() && in_name.to_lowercase().contains(&needle) {
+        let cards = read_proc_asound_cards();
+        let alsa_ids = alsa_card_ids_matching_hint(&cards, hint);
+        if device_matches_hint(in_name, hint, &alsa_ids) {
             return true;
         }
     }
@@ -1046,93 +1202,132 @@ pub fn is_safe_auto_input_device(
     in_l.is_empty() || in_l != out_l
 }
 
-/// Pick the best audio device:
-/// 1. Explicit `--audio-device <substring>` if provided (returns `(device, matched_hint)`)
+/// Return ranked audio device candidates (best ALSA PCM alias first):
+/// 1. Explicit `--audio-device <substring>` if provided (matches direct name OR `/proc/asound/cards` ALSA `CARD=<id>`)
 /// 2. Auto-prefer USB pro-audio interfaces (MOTU M4/M2, UMC404HD, Scarlett, Audient, SSL) over HDMI/built-in
 /// 3. OS default device fallback (skipped when `require_hint` is true so we keep watching for `M4`)
-fn pick_device<I: Iterator<Item = cpal::Device>>(
+fn pick_device_candidates<I: Iterator<Item = cpal::Device>>(
     devices: Option<I>,
     default_dev: Option<cpal::Device>,
     hint: Option<&str>,
     require_hint: bool,
-) -> Option<(cpal::Device, bool)> {
+    cards: &[(String, String, String)],
+) -> Vec<(cpal::Device, bool)> {
     let list: Vec<cpal::Device> = devices.map(|it| it.collect()).unwrap_or_default();
+
     if let Some(h) = hint {
-        let needle = h.to_lowercase();
-        if let Some(d) = list.iter().find(|d| {
-            d.name()
-                .map(|n| n.to_lowercase().contains(&needle))
-                .unwrap_or(false)
-        }) {
-            return Some((d.clone(), true));
+        let alsa_ids = alsa_card_ids_matching_hint(cards, h);
+        let mut matches: Vec<(u8, cpal::Device)> = list
+            .iter()
+            .filter_map(|d| {
+                let name = d.name().ok()?;
+                if !device_matches_hint(&name, h, &alsa_ids) {
+                    return None;
+                }
+                let rank = alsa_pcm_rank(&name)?;
+                Some((rank, d.clone()))
+            })
+            .collect();
+        matches.sort_by_key(|(rank, _)| *rank);
+        if !matches.is_empty() {
+            return matches.into_iter().map(|(_, d)| (d, true)).collect();
         }
         if require_hint {
-            return None;
+            return Vec::new();
         }
     }
 
-    for kw in PRO_AUDIO_SUBSTRINGS {
-        if let Some(d) = list.iter().find(|d| {
-            d.name()
-                .map(|n| {
-                    let l = n.to_lowercase();
-                    !l.contains("hdmi") && !is_unsafe_mic_name(&l) && l.contains(kw)
-                })
-                .unwrap_or(false)
-        }) {
-            return Some((d.clone(), false));
-        }
+    let pro_alsa_ids: Vec<String> = cards
+        .iter()
+        .filter(|(_, label, full)| is_pro_audio_name(label) || is_pro_audio_name(full))
+        .map(|(id, _, _)| id.clone())
+        .collect();
+
+    let mut pro_matches: Vec<(u8, cpal::Device)> = list
+        .iter()
+        .filter_map(|d| {
+            let name = d.name().ok()?;
+            let rank = alsa_pcm_rank(&name)?;
+            let lower = name.to_lowercase();
+            let direct_pro = is_pro_audio_name(&name);
+            let alsa_pro = pro_alsa_ids
+                .iter()
+                .any(|id| contains_token(&lower, &format!("card={}", id.to_lowercase())));
+            if direct_pro || alsa_pro {
+                Some((rank, d.clone()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    pro_matches.sort_by_key(|(rank, _)| *rank);
+    if !pro_matches.is_empty() {
+        return pro_matches.into_iter().map(|(_, d)| (d, false)).collect();
     }
-    for tok in PRO_AUDIO_TOKENS {
-        if let Some(d) = list.iter().find(|d| {
-            d.name()
-                .map(|n| {
-                    let l = n.to_lowercase();
-                    !l.contains("hdmi") && !is_unsafe_mic_name(&l) && contains_token(&l, tok)
-                })
-                .unwrap_or(false)
-        }) {
-            return Some((d.clone(), false));
-        }
-    }
+
     default_dev
         .or_else(|| list.into_iter().next())
-        .map(|d| (d, false))
+        .map(|d| vec![(d, false)])
+        .unwrap_or_default()
 }
 
-/// Build a low-latency `cpal::StreamConfig` pinned to `target_sr` (48 kHz) and `Fixed(buf_size)` when supported.
+/// Sample format support priority for direct hardware streams (`F32` > `I32` > `I16`).
+#[inline]
+fn sample_format_rank(fmt: cpal::SampleFormat) -> Option<u8> {
+    match fmt {
+        cpal::SampleFormat::F32 => Some(3),
+        cpal::SampleFormat::I32 => Some(2),
+        cpal::SampleFormat::I16 => Some(1),
+        _ => None,
+    }
+}
+
+/// Build a low-latency `cpal::StreamConfig` pinned to `target_sr` (48 kHz) and `Fixed(buf_size)`.
+/// Supports `F32`, `I32` (`S32_LE` on Linux USB interfaces like Scarlett / MOTU M4), and `I16`.
+/// Returns `None` if the device only exposes unsupported exotic formats (e.g., `S24_3LE` on raw `hw:`),
+/// allowing the caller to fall through cleanly to `plughw:`.
 fn build_low_latency_config(
     supported: &[cpal::SupportedStreamConfigRange],
     fallback: &cpal::SupportedStreamConfig,
     target_sr: u32,
     target_buf: u32,
-) -> (cpal::StreamConfig, u32, usize) {
-    // Prefer the highest channel count (e.g., 4 ch on MOTU M4) that supports `target_sr`
+) -> Option<(cpal::StreamConfig, cpal::SampleFormat, u32, usize)> {
     let best_range = supported
         .iter()
         .filter(|r| {
-            r.sample_format() == cpal::SampleFormat::F32
+            sample_format_rank(r.sample_format()).is_some()
                 && r.min_sample_rate().0 <= target_sr
                 && r.max_sample_rate().0 >= target_sr
         })
-        .max_by_key(|r| r.channels());
+        .max_by_key(|r| (r.channels(), sample_format_rank(r.sample_format()).unwrap_or(0)));
 
-    let (channels, sr, buffer_size) = if let Some(r) = best_range {
+    // On Linux ALSA, `cpal 0.15` treats `BufferSize::Fixed(n)` as the *total* ring buffer
+    // size (~4 hardware periods), so `Fixed(64)` forces `period_size = 16` (0.33 ms!), which
+    // causes constant USB audio underruns. Multiply by 4 on Linux so `--buffer-size 64`
+    // yields true `period_size = 64` (1.33 ms) with `buffer_size = 256` (4 periods).
+    #[cfg(target_os = "linux")]
+    let requested_buf = target_buf.saturating_mul(4);
+    #[cfg(not(target_os = "linux"))]
+    let requested_buf = target_buf;
+
+    let (channels, sr, buffer_size, fmt) = if let Some(r) = best_range {
         let bs = match r.buffer_size() {
             cpal::SupportedBufferSize::Range { min, max } => {
-                cpal::BufferSize::Fixed(target_buf.clamp(*min, *max))
+                cpal::BufferSize::Fixed(requested_buf.clamp(*min, *max))
             }
             cpal::SupportedBufferSize::Unknown => cpal::BufferSize::Default,
         };
-        (r.channels(), cpal::SampleRate(target_sr), bs)
+        (r.channels(), cpal::SampleRate(target_sr), bs, r.sample_format())
     } else {
+        let fmt = fallback.sample_format();
+        sample_format_rank(fmt)?;
         let bs = match fallback.buffer_size() {
             cpal::SupportedBufferSize::Range { min, max } => {
-                cpal::BufferSize::Fixed(target_buf.clamp(*min, *max))
+                cpal::BufferSize::Fixed(requested_buf.clamp(*min, *max))
             }
             cpal::SupportedBufferSize::Unknown => cpal::BufferSize::Default,
         };
-        (fallback.channels(), fallback.sample_rate(), bs)
+        (fallback.channels(), fallback.sample_rate(), bs, fmt)
     };
 
     let cfg = cpal::StreamConfig {
@@ -1140,7 +1335,7 @@ fn build_low_latency_config(
         sample_rate: sr,
         buffer_size,
     };
-    (cfg, sr.0, channels as usize)
+    Some((cfg, fmt, sr.0, channels as usize))
 }
 
 struct ActiveAudioSession {
@@ -1267,7 +1462,7 @@ pub fn start_hardware(
                     }
 
                     let host = cpal::default_host();
-                    let still_present = device_name_present(host.output_devices().ok(), &sess.device_name);
+                    let still_present = active_output_still_present(&host, &sess.device_name);
 
                     if sess.broken.load(Ordering::Acquire) {
                         drop_audio_reason = Some(format!("Audio stream error on {}", sess.device_name));
@@ -1277,7 +1472,9 @@ pub fn start_hardware(
                         drop_audio_reason = Some(format!("Audio stream stalled on {}", sess.device_name));
                     } else if !sess.matched_hint {
                         if let Some(ref hint) = opts.device_hint {
-                            if any_device_matches(host.output_devices().ok(), hint) {
+                            if sound_card_hint_ready(Some(hint))
+                                && any_device_matches(host.output_devices().ok(), hint)
+                            {
                                 drop_audio_reason = Some(format!("Preferred audio '{hint}' appeared"));
                             }
                         } else if !sess.is_pro && any_pro_device_present(host.output_devices().ok()) {
@@ -1373,6 +1570,7 @@ pub fn start_hardware(
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 fn device_name_present<I: Iterator<Item = cpal::Device>>(devices: Option<I>, target: &str) -> bool {
     devices
         .map(|it| {
@@ -1382,13 +1580,58 @@ fn device_name_present<I: Iterator<Item = cpal::Device>>(devices: Option<I>, tar
         .unwrap_or(false)
 }
 
+fn sound_card_hint_ready(hint: Option<&str>) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        linux_sound_card_ready(hint)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = hint;
+        true
+    }
+}
+
+/// Check if a currently-open audio device is still physically connected.
+///
+/// On Linux ALSA, calling `host.output_devices()` while `hw:CARD=...,DEV=0` is open
+/// fails with `EBUSY` (causing `cpal` to hide the device and triggering a 1-second
+/// false-unplug reconnect loop!). Instead, verify the card ID is still present in
+/// `/proc/asound/cards` with zero ALSA probe overhead or stderr spam.
+fn active_output_still_present(host: &cpal::Host, device_name: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let lower = device_name.to_lowercase();
+        if let Some(pos) = lower.find("card=") {
+            let after = &lower[pos + 5..];
+            let card_id = after
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                .next()
+                .unwrap_or("");
+            if !card_id.is_empty() {
+                let cards = read_proc_asound_cards();
+                return cards
+                    .iter()
+                    .any(|(id, _, _)| id.eq_ignore_ascii_case(card_id));
+            }
+        }
+        let _ = host;
+        return linux_sound_card_ready(None);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        device_name_present(host.output_devices().ok(), device_name)
+    }
+}
+
 fn any_device_matches<I: Iterator<Item = cpal::Device>>(devices: Option<I>, hint: &str) -> bool {
-    let needle = hint.to_lowercase();
+    let cards = read_proc_asound_cards();
+    let alsa_ids = alsa_card_ids_matching_hint(&cards, hint);
     devices
         .map(|it| {
             it.into_iter().any(|d| {
                 d.name()
-                    .map(|n| n.to_lowercase().contains(&needle))
+                    .map(|n| alsa_pcm_rank(&n).is_some() && device_matches_hint(&n, hint, &alsa_ids))
                     .unwrap_or(false)
             })
         })
@@ -1396,171 +1639,143 @@ fn any_device_matches<I: Iterator<Item = cpal::Device>>(devices: Option<I>, hint
 }
 
 fn any_pro_device_present<I: Iterator<Item = cpal::Device>>(devices: Option<I>) -> bool {
+    let cards = read_proc_asound_cards();
+    let pro_alsa_ids: Vec<String> = cards
+        .iter()
+        .filter(|(_, label, full)| is_pro_audio_name(label) || is_pro_audio_name(full))
+        .map(|(id, _, _)| id.clone())
+        .collect();
     devices
         .map(|it| {
-            it.into_iter()
-                .any(|d| d.name().map(|n| is_pro_audio_name(&n)).unwrap_or(false))
+            it.into_iter().any(|d| {
+                d.name()
+                    .map(|n| {
+                        alsa_pcm_rank(&n).is_some()
+                            && (is_pro_audio_name(&n) || {
+                                let l = n.to_lowercase();
+                                pro_alsa_ids.iter().any(|id| {
+                                    contains_token(&l, &format!("card={}", id.to_lowercase()))
+                                })
+                            })
+                    })
+                    .unwrap_or(false)
+            })
         })
         .unwrap_or(false)
 }
 
-fn open_audio_session(
-    shared: Arc<RackShared>,
-    pending_ir: &mut Option<(rtrb::Consumer<IrSwapPacket>, rtrb::Producer<IrSwapPacket>)>,
-    headless_sim: &mut Option<HeadlessSimHandle>,
-    opts: &AudioOptions,
-) -> Result<ActiveAudioSession, String> {
-    // On Linux, pre-check `/proc/asound/cards` before invoking libasound enumeration
-    // so waiting for a late-booted or unplugged USB interface produces zero ALSA stderr spam.
-    #[cfg(target_os = "linux")]
-    if !linux_sound_card_ready(opts.device_hint.as_deref()) {
-        return Err(match opts.device_hint {
-            Some(ref h) => format!("Waiting for Audio ({h}) • Headless Sim"),
-            None => "No Audio Device (Headless Sim)".to_string(),
-        });
+#[allow(clippy::too_many_arguments)]
+fn build_typed_input_stream(
+    in_dev: &cpal::Device,
+    in_cfg: &cpal::StreamConfig,
+    in_fmt: cpal::SampleFormat,
+    in_ch: usize,
+    mut in_tx: rtrb::Producer<f32>,
+    out_started_in: Arc<AtomicBool>,
+    shared_in: Arc<RackShared>,
+    audio_core: Option<usize>,
+    broken_in: Arc<AtomicBool>,
+) -> Result<cpal::Stream, cpal::BuildStreamError> {
+    let mut rt_promoted = false;
+    let err_cb = move |err| {
+        eprintln!("Audio input stream error: {err}");
+        broken_in.store(true, Ordering::Release);
+    };
+    match in_fmt {
+        cpal::SampleFormat::F32 => in_dev.build_input_stream(
+            in_cfg,
+            move |data: &[f32], _| {
+                if !rt_promoted {
+                    rt_promoted = true;
+                    promote_current_thread_realtime(80, audio_core);
+                }
+                let mut dropped = false;
+                for frame in data.chunks(in_ch) {
+                    if in_tx.push(frame[0]).is_err() {
+                        dropped = true;
+                    }
+                }
+                if dropped && out_started_in.load(Ordering::Acquire) {
+                    shared_in.telemetry.xrun_count.fetch_add(1, Ordering::Relaxed);
+                }
+            },
+            err_cb,
+            None,
+        ),
+        cpal::SampleFormat::I32 => in_dev.build_input_stream(
+            in_cfg,
+            move |data: &[i32], _| {
+                if !rt_promoted {
+                    rt_promoted = true;
+                    promote_current_thread_realtime(80, audio_core);
+                }
+                const SCALE: f32 = 1.0 / 2_147_483_648.0;
+                let mut dropped = false;
+                for frame in data.chunks(in_ch) {
+                    if in_tx.push(frame[0] as f32 * SCALE).is_err() {
+                        dropped = true;
+                    }
+                }
+                if dropped && out_started_in.load(Ordering::Acquire) {
+                    shared_in.telemetry.xrun_count.fetch_add(1, Ordering::Relaxed);
+                }
+            },
+            err_cb,
+            None,
+        ),
+        cpal::SampleFormat::I16 => in_dev.build_input_stream(
+            in_cfg,
+            move |data: &[i16], _| {
+                if !rt_promoted {
+                    rt_promoted = true;
+                    promote_current_thread_realtime(80, audio_core);
+                }
+                const SCALE: f32 = 1.0 / 32_768.0;
+                let mut dropped = false;
+                for frame in data.chunks(in_ch) {
+                    if in_tx.push(frame[0] as f32 * SCALE).is_err() {
+                        dropped = true;
+                    }
+                }
+                if dropped && out_started_in.load(Ordering::Acquire) {
+                    shared_in.telemetry.xrun_count.fetch_add(1, Ordering::Relaxed);
+                }
+            },
+            err_cb,
+            None,
+        ),
+        _ => Err(cpal::BuildStreamError::StreamConfigNotSupported),
     }
+}
 
-    let host = cpal::default_host();
-    // When an explicit `--audio-device` (e.g. M4) is requested, wait for it instead of locking onto HDMI!
-    let require_hint = opts.device_hint.is_some();
-    let (out_dev, matched_hint) = pick_device(
-        host.output_devices().ok(),
-        host.default_output_device(),
-        opts.device_hint.as_deref(),
-        require_hint,
-    )
-    .ok_or_else(|| match opts.device_hint {
-        Some(ref h) => format!("Waiting for Audio ({h}) • Headless Sim"),
-        None => "No Audio Device (Headless Sim)".to_string(),
-    })?;
-
-    let dev_name = out_dev.name().unwrap_or_else(|_| "Default Audio".to_string());
-    let is_pro = is_pro_audio_name(&dev_name);
-    let out_default = out_dev
-        .default_output_config()
-        .map_err(|_| "Headless Sim (Audio Stream Unavailable)".to_string())?;
-
-    let out_ranges: Vec<_> = out_dev
-        .supported_output_configs()
-        .map(|it| it.collect())
-        .unwrap_or_default();
-    let (stream_cfg, actual_sr, out_ch) =
-        build_low_latency_config(&out_ranges, &out_default, opts.sample_rate, opts.buffer_size);
-
-    let sr = actual_sr as f32;
-    let buf_label = match stream_cfg.buffer_size {
-        cpal::BufferSize::Fixed(n) => format!("{n} smp"),
-        cpal::BufferSize::Default => "auto".to_string(),
-    };
-
-    let broken = Arc::new(AtomicBool::new(false));
-    let callbacks = Arc::new(AtomicU64::new(0));
-
-    // Lock-free ring buffer bridging input callback -> output callback
-    let (mut in_tx, mut in_rx) = rtrb::RingBuffer::<f32>::new(8192);
-    let in_dev = if opts.no_input {
-        None
-    } else {
-        pick_device(
-            host.input_devices().ok(),
-            host.default_input_device(),
-            opts.device_hint.as_deref(),
-            require_hint,
-        )
-        .map(|(d, _)| d)
-        .filter(|d| {
-            let in_name = d.name().unwrap_or_default();
-            is_safe_auto_input_device(
-                &in_name,
-                &dev_name,
-                opts.device_hint.as_deref(),
-                opts.no_input,
-            )
-        })
-    };
-
-    let broken_in = broken.clone();
-    let shared_in = shared.clone();
-    let audio_core = opts.audio_core;
-    let out_started = Arc::new(AtomicBool::new(false));
-    let out_started_in = out_started.clone();
-    // Build input stream now, but start it AFTER `RackDspProcessor` + `out_stream.play()`
-    // so the ring buffer never overflows during initial IR synthesis / FFT plan startup.
-    let in_stream = in_dev.and_then(|in_dev| {
-        let in_default = in_dev.default_input_config().ok()?;
-        let in_ranges: Vec<_> = in_dev
-            .supported_input_configs()
-            .map(|it| it.collect())
-            .unwrap_or_default();
-        let (in_cfg, in_actual_sr, in_ch) =
-            build_low_latency_config(&in_ranges, &in_default, actual_sr, opts.buffer_size);
-        if in_actual_sr != actual_sr {
-            eprintln!(
-                "Warning: skipping audio input '{}' ({} Hz != output {} Hz)",
-                in_dev.name().unwrap_or_default(),
-                in_actual_sr,
-                actual_sr
-            );
-            return None;
-        }
-        let in_ch = in_ch.max(1);
-        let mut rt_promoted = false;
-        in_dev
-            .build_input_stream(
-                &in_cfg,
-                move |data: &[f32], _| {
-                    if !rt_promoted {
-                        rt_promoted = true;
-                        promote_current_thread_realtime(80, audio_core);
-                    }
-                    // Channel 1 = Hi-Z guitar input on MOTU M4 / interface
-                    let mut dropped = false;
-                    for frame in data.chunks(in_ch) {
-                        if in_tx.push(frame[0]).is_err() {
-                            dropped = true;
-                        }
-                    }
-                    if dropped && out_started_in.load(Ordering::Acquire) {
-                        shared_in.telemetry.xrun_count.fetch_add(1, Ordering::Relaxed);
-                    }
-                },
-                move |err| {
-                    eprintln!("Audio input stream error: {err}");
-                    broken_in.store(true, Ordering::Release);
-                },
-                None,
-            )
-            .ok()
-    });
-
-    // Build local ring buffers first so a failed `build_output_stream` never severs
-    // `shared.ir_tx` or `shared.telemetry_log_rx` from a running headless fallback.
-    let (local_ir_tx, mut ir_rx) = rtrb::RingBuffer::<IrSwapPacket>::new(16);
-    let (mut ir_recycle_tx, local_ir_recycle_rx) = rtrb::RingBuffer::<IrSwapPacket>::new(16);
-    let (tlog_tx, local_tlog_rx) = rtrb::RingBuffer::<TelemetryWindow>::new(TELEMETRY_RING_CAPACITY);
-
-    let init_ir = shared.build_initial_ir(sr as f64);
-    let init_ir_b = shared.build_initial_ir_b(sr as f64);
-    let mut dsp = RackDspProcessor::new(sr, &init_ir);
-    dsp.set_ir_b_realtime(&init_ir_b);
-    dsp.tlog_tx = Some(tlog_tx);
-    dsp.tlog_accum.reset();
-    // Stop headless fallback cleanly right before attaching the recorder consumer & starting real audio;
-    // if `build_output_stream` or `play()` fails below, the watchdog respawns headless cleanly.
-    *headless_sim = None;
-    dsp.attach_recorder(&shared);
-
-    let shared_out = shared.clone();
+#[allow(clippy::too_many_arguments)]
+fn build_typed_output_stream(
+    out_dev: &cpal::Device,
+    stream_cfg: &cpal::StreamConfig,
+    out_fmt: cpal::SampleFormat,
+    out_ch: usize,
+    mut dsp: RackDspProcessor,
+    mut in_rx: rtrb::Consumer<f32>,
+    mut ir_rx: rtrb::Consumer<IrSwapPacket>,
+    mut ir_recycle_tx: rtrb::Producer<IrSwapPacket>,
+    shared_out: Arc<RackShared>,
+    audio_core: Option<usize>,
+    out_started_out: Arc<AtomicBool>,
+    cb_out: Arc<AtomicU64>,
+    broken_out: Arc<AtomicBool>,
+) -> Result<cpal::Stream, cpal::BuildStreamError> {
+    let ch = out_ch.max(1);
     let mut mono_in = vec![0.0_f32; MAX_DSP_SUBBLOCK];
-    let mut last_snap = shared.rt_params_snapshot();
-    let broken_out = broken.clone();
-    let cb_out = callbacks.clone();
-    let out_started_out = out_started.clone();
+    let mut last_snap = shared_out.rt_params_snapshot();
     let mut out_rt_promoted = false;
+    let err_cb = move |err| {
+        eprintln!("Audio output stream error: {err}");
+        broken_out.store(true, Ordering::Release);
+    };
 
-    let out_stream = out_dev
-        .build_output_stream(
-            &stream_cfg,
+    match out_fmt {
+        cpal::SampleFormat::F32 => out_dev.build_output_stream(
+            stream_cfg,
             move |data: &mut [f32], _| {
                 if !out_rt_promoted {
                     out_rt_promoted = true;
@@ -1568,34 +1783,24 @@ fn open_audio_session(
                     out_started_out.store(true, Ordering::Release);
                 }
                 cb_out.fetch_add(1, Ordering::Relaxed);
-                // Check lock-free IR hot-swap queue (Cab A & Cab B)
                 while let Ok(pkt) = ir_rx.pop() {
                     dsp.apply_ir_packet(&pkt);
                     let _ = ir_recycle_tx.push(pkt);
                 }
-
-                // Zero-alloc lock-free Copy parameter snapshot (keeps `last_snap` on brief write contention)
                 if let Some(rt) = shared_out.try_read_rt_params() {
                     last_snap = rt;
                 }
-
-                let ch = out_ch.max(1);
                 let total_frames = data.len() / ch;
                 if total_frames == 0 {
                     return;
                 }
-
-                // Bound input->output ring backlog to <= 2 blocks to prevent permanent latency ratchet
                 let max_backlog = total_frames.saturating_mul(2).max(256);
                 let queued = in_rx.slots();
                 if queued > max_backlog {
-                    let drop_n = queued - total_frames;
-                    for _ in 0..drop_n {
+                    for _ in 0..(queued - total_frames) {
                         let _ = in_rx.pop();
                     }
                 }
-
-                // Sub-block into fixed <= MAX_DSP_SUBBLOCK chunks (zero RT heap allocations!)
                 let mut offset = 0usize;
                 while offset < total_frames {
                     let chunk = (total_frames - offset).min(MAX_DSP_SUBBLOCK);
@@ -1614,59 +1819,409 @@ fn open_audio_session(
                     offset += chunk;
                 }
             },
-            move |err| {
-                eprintln!("Audio output stream error: {err}");
-                broken_out.store(true, Ordering::Release);
-            },
+            err_cb,
             None,
-        )
-        .map_err(|_| "Headless Sim (Audio Stream Unavailable)".to_string())?;
-
-    // Stream built cleanly — commit IR & telemetry ring buffers before starting playback.
-    *pending_ir = None;
-    if let Ok(mut tx) = shared.ir_tx.lock() {
-        *tx = local_ir_tx;
-    }
-    if let Ok(mut rx) = shared.ir_recycle_rx.lock() {
-        *rx = local_ir_recycle_rx;
-    }
-    if let Ok(mut slot) = shared.telemetry_log_rx.lock() {
-        *slot = Some(local_tlog_rx);
-    }
-
-    out_stream
-        .play()
-        .map_err(|_| "Headless Sim (Audio Stream Unavailable)".to_string())?;
-
-    let in_stream = in_stream.and_then(|stream| {
-        stream.play().ok()?;
-        Some(stream)
-    });
-
-    shared.telemetry.sample_rate.store(sr, Ordering::Relaxed);
-    shared
-        .telemetry
-        .output_channels
-        .store(out_ch as f32, Ordering::Relaxed);
-    if let Ok(mut name) = shared.audio_device_name.write() {
-        if in_stream.is_some() {
-            *name = format!("{dev_name} ({out_ch} ch @ {actual_sr} Hz, {buf_label})");
-        } else {
-            *name = format!("{dev_name} ({out_ch} ch @ {actual_sr} Hz, {buf_label} • mic muted)");
+        ),
+        cpal::SampleFormat::I32 => {
+            let mut out_f32 = vec![0.0_f32; MAX_DSP_SUBBLOCK * ch];
+            out_dev.build_output_stream(
+                stream_cfg,
+                move |data: &mut [i32], _| {
+                    if !out_rt_promoted {
+                        out_rt_promoted = true;
+                        promote_current_thread_realtime(80, audio_core);
+                        out_started_out.store(true, Ordering::Release);
+                    }
+                    cb_out.fetch_add(1, Ordering::Relaxed);
+                    while let Ok(pkt) = ir_rx.pop() {
+                        dsp.apply_ir_packet(&pkt);
+                        let _ = ir_recycle_tx.push(pkt);
+                    }
+                    if let Some(rt) = shared_out.try_read_rt_params() {
+                        last_snap = rt;
+                    }
+                    let total_frames = data.len() / ch;
+                    if total_frames == 0 {
+                        return;
+                    }
+                    let max_backlog = total_frames.saturating_mul(2).max(256);
+                    let queued = in_rx.slots();
+                    if queued > max_backlog {
+                        for _ in 0..(queued - total_frames) {
+                            let _ = in_rx.pop();
+                        }
+                    }
+                    const SCALE: f32 = 2_147_483_520.0;
+                    let mut offset = 0usize;
+                    while offset < total_frames {
+                        let chunk = (total_frames - offset).min(MAX_DSP_SUBBLOCK);
+                        for s in &mut mono_in[..chunk] {
+                            *s = in_rx.pop().unwrap_or(0.0);
+                        }
+                        let samples = chunk * ch;
+                        dsp.process_block_rt(
+                            &mono_in[..chunk],
+                            &mut out_f32[..samples],
+                            ch,
+                            &last_snap,
+                            &shared_out,
+                        );
+                        let out_start = offset * ch;
+                        for (dst, &src) in
+                            data[out_start..out_start + samples].iter_mut().zip(&out_f32[..samples])
+                        {
+                            *dst = (src.clamp(-1.0, 1.0) * SCALE) as i32;
+                        }
+                        offset += chunk;
+                    }
+                },
+                err_cb,
+                None,
+            )
         }
+        cpal::SampleFormat::I16 => {
+            let mut out_f32 = vec![0.0_f32; MAX_DSP_SUBBLOCK * ch];
+            out_dev.build_output_stream(
+                stream_cfg,
+                move |data: &mut [i16], _| {
+                    if !out_rt_promoted {
+                        out_rt_promoted = true;
+                        promote_current_thread_realtime(80, audio_core);
+                        out_started_out.store(true, Ordering::Release);
+                    }
+                    cb_out.fetch_add(1, Ordering::Relaxed);
+                    while let Ok(pkt) = ir_rx.pop() {
+                        dsp.apply_ir_packet(&pkt);
+                        let _ = ir_recycle_tx.push(pkt);
+                    }
+                    if let Some(rt) = shared_out.try_read_rt_params() {
+                        last_snap = rt;
+                    }
+                    let total_frames = data.len() / ch;
+                    if total_frames == 0 {
+                        return;
+                    }
+                    let max_backlog = total_frames.saturating_mul(2).max(256);
+                    let queued = in_rx.slots();
+                    if queued > max_backlog {
+                        for _ in 0..(queued - total_frames) {
+                            let _ = in_rx.pop();
+                        }
+                    }
+                    const SCALE: f32 = 32_767.0;
+                    let mut offset = 0usize;
+                    while offset < total_frames {
+                        let chunk = (total_frames - offset).min(MAX_DSP_SUBBLOCK);
+                        for s in &mut mono_in[..chunk] {
+                            *s = in_rx.pop().unwrap_or(0.0);
+                        }
+                        let samples = chunk * ch;
+                        dsp.process_block_rt(
+                            &mono_in[..chunk],
+                            &mut out_f32[..samples],
+                            ch,
+                            &last_snap,
+                            &shared_out,
+                        );
+                        let out_start = offset * ch;
+                        for (dst, &src) in
+                            data[out_start..out_start + samples].iter_mut().zip(&out_f32[..samples])
+                        {
+                            *dst = (src.clamp(-1.0, 1.0) * SCALE) as i16;
+                        }
+                        offset += chunk;
+                    }
+                },
+                err_cb,
+                None,
+            )
+        }
+        _ => Err(cpal::BuildStreamError::StreamConfigNotSupported),
+    }
+}
+
+fn open_audio_session(
+    shared: Arc<RackShared>,
+    pending_ir: &mut Option<(rtrb::Consumer<IrSwapPacket>, rtrb::Producer<IrSwapPacket>)>,
+    headless_sim: &mut Option<HeadlessSimHandle>,
+    opts: &AudioOptions,
+) -> Result<ActiveAudioSession, String> {
+    // On Linux, pre-check `/proc/asound/cards` before invoking libasound enumeration
+    // so waiting for a late-booted or unplugged USB interface produces zero ALSA stderr spam.
+    #[cfg(target_os = "linux")]
+    if !linux_sound_card_ready(opts.device_hint.as_deref()) {
+        return Err(match opts.device_hint {
+            Some(ref h) => format!("Waiting for Audio ({h}) • Headless Sim"),
+            None => "No Audio Device (Headless Sim)".to_string(),
+        });
     }
 
-    Ok(ActiveAudioSession {
-        _in_stream: in_stream,
-        _out_stream: out_stream,
-        device_name: dev_name,
-        is_pro,
-        matched_hint,
-        broken,
-        callbacks,
-        last_callbacks: 0,
-        stall_ticks: 0,
-    })
+    let cards = read_proc_asound_cards();
+    let host = cpal::default_host();
+    // When an explicit `--audio-device` (e.g. M4 or Scarlett) is requested, wait for it instead of locking onto HDMI!
+    let require_hint = opts.device_hint.is_some();
+    let out_candidates = pick_device_candidates(
+        host.output_devices().ok(),
+        host.default_output_device(),
+        opts.device_hint.as_deref(),
+        require_hint,
+        &cards,
+    );
+    if out_candidates.is_empty() {
+        return Err(match opts.device_hint {
+            Some(ref h) => format!("Waiting for Audio ({h}) • Headless Sim"),
+            None => "No Audio Device (Headless Sim)".to_string(),
+        });
+    }
+
+    // Try ranked output candidates in order (e.g., `hw:CARD=USB,DEV=0` -> `plughw:CARD=USB,DEV=0` -> ...).
+    // IMPORTANT (Linux ALSA / cpal 0.15): `host.output_devices()` pre-opens BOTH playback AND capture
+    // `DeviceHandles` on each `cpal::Device`. Calling `host.input_devices()` while `out_candidates` is
+    // alive gets `EBUSY` on `hw:CARD=...,DEV=0`! So always try opening capture directly on `&out_dev`
+    // first (taking its already-opened capture handle), and only enumerate separate `host.input_devices()`
+    // if `&out_dev` is playback-only (e.g. macOS headphones out + USB interface in).
+    for (out_dev, matched_hint) in out_candidates {
+        let dev_name = out_dev.name().unwrap_or_else(|_| "Default Audio".to_string());
+        let display_name = friendly_alsa_display_name(&dev_name, &cards);
+        let is_pro = is_pro_audio_name(&dev_name) || is_pro_audio_name(&display_name);
+
+        let Ok(out_default) = out_dev.default_output_config() else {
+            continue;
+        };
+        let out_ranges: Vec<_> = out_dev
+            .supported_output_configs()
+            .map(|it| it.collect())
+            .unwrap_or_default();
+        let Some((stream_cfg, out_fmt, actual_sr, out_ch)) =
+            build_low_latency_config(&out_ranges, &out_default, opts.sample_rate, opts.buffer_size)
+        else {
+            continue;
+        };
+
+        let sr = actual_sr as f32;
+        let buf_label = match stream_cfg.buffer_size {
+            #[cfg(target_os = "linux")]
+            cpal::BufferSize::Fixed(n) => format!("{} smp", (n / 4).max(1)),
+            #[cfg(not(target_os = "linux"))]
+            cpal::BufferSize::Fixed(n) => format!("{n} smp"),
+            cpal::BufferSize::Default => "auto".to_string(),
+        };
+
+        let broken = Arc::new(AtomicBool::new(false));
+        let callbacks = Arc::new(AtomicU64::new(0));
+        let out_started = Arc::new(AtomicBool::new(false));
+
+        let mut in_stream: Option<cpal::Stream> = None;
+        let mut active_in_rx: Option<rtrb::Consumer<f32>> = None;
+
+        if !opts.no_input {
+            // 1. Prefer full-duplex capture directly on `out_dev` (avoids ALSA EBUSY on `hw:`).
+            // 2. Fallback to separate `host.input_devices()` for playback-only outputs (e.g. speakers).
+            let mut try_in_devs: Vec<cpal::Device> = vec![out_dev.clone()];
+            if out_dev.default_input_config().is_err() {
+                try_in_devs.clear();
+                for (d, _) in pick_device_candidates(
+                    host.input_devices().ok(),
+                    host.default_input_device(),
+                    opts.device_hint.as_deref(),
+                    require_hint,
+                    &cards,
+                ) {
+                    try_in_devs.push(d);
+                }
+            }
+
+            if try_in_devs.is_empty() {
+                eprintln!(
+                    "Warning: no capture devices matched for '{}' (check `fuser -v /dev/snd/*` if capture is busy)",
+                    dev_name
+                );
+            }
+
+            for in_dev in &try_in_devs {
+                let in_name = in_dev.name().unwrap_or_default();
+                if !is_safe_auto_input_device(
+                    &in_name,
+                    &dev_name,
+                    opts.device_hint.as_deref(),
+                    opts.no_input,
+                ) {
+                    continue;
+                }
+                let in_default = match in_dev.default_input_config() {
+                    Ok(c) => c,
+                    Err(err) => {
+                        eprintln!("Skipping capture '{in_name}': default_input_config failed: {err}");
+                        continue;
+                    }
+                };
+                let in_ranges: Vec<_> = in_dev
+                    .supported_input_configs()
+                    .map(|it| it.collect())
+                    .unwrap_or_default();
+                let Some((in_cfg, in_fmt, in_actual_sr, in_ch)) =
+                    build_low_latency_config(&in_ranges, &in_default, actual_sr, opts.buffer_size)
+                else {
+                    eprintln!(
+                        "Skipping capture '{in_name}': unsupported sample format ({:?})",
+                        in_default.sample_format()
+                    );
+                    continue;
+                };
+                if in_actual_sr != actual_sr {
+                    eprintln!(
+                        "Warning: skipping audio input '{}' ({} Hz != output {} Hz)",
+                        in_name, in_actual_sr, actual_sr
+                    );
+                    continue;
+                }
+                let (in_tx, in_rx) = rtrb::RingBuffer::<f32>::new(8192);
+                match build_typed_input_stream(
+                    in_dev,
+                    &in_cfg,
+                    in_fmt,
+                    in_ch.max(1),
+                    in_tx,
+                    out_started.clone(),
+                    shared.clone(),
+                    opts.audio_core,
+                    broken.clone(),
+                ) {
+                    Ok(stream) => {
+                        in_stream = Some(stream);
+                        active_in_rx = Some(in_rx);
+                        break;
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "Audio input open failed on '{in_name}' ({in_ch}ch {in_fmt:?} {:?}): {err} — retrying with default buffer",
+                            in_cfg.buffer_size
+                        );
+                        let mut fallback_cfg = in_cfg;
+                        fallback_cfg.buffer_size = cpal::BufferSize::Default;
+                        let (in_tx2, in_rx2) = rtrb::RingBuffer::<f32>::new(8192);
+                        match build_typed_input_stream(
+                            in_dev,
+                            &fallback_cfg,
+                            in_fmt,
+                            in_ch.max(1),
+                            in_tx2,
+                            out_started.clone(),
+                            shared.clone(),
+                            opts.audio_core,
+                            broken.clone(),
+                        ) {
+                            Ok(stream) => {
+                                in_stream = Some(stream);
+                                active_in_rx = Some(in_rx2);
+                                break;
+                            }
+                            Err(err2) => {
+                                eprintln!(
+                                    "Audio input fallback failed on '{in_name}' ({in_ch}ch {in_fmt:?}): {err2}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let in_rx = active_in_rx.unwrap_or_else(|| rtrb::RingBuffer::<f32>::new(64).1);
+
+        // Build local ring buffers first so a failed `build_output_stream` never severs
+        // `shared.ir_tx` or `shared.telemetry_log_rx` from a running headless fallback.
+        let (local_ir_tx, ir_rx) = rtrb::RingBuffer::<IrSwapPacket>::new(16);
+        let (ir_recycle_tx, local_ir_recycle_rx) = rtrb::RingBuffer::<IrSwapPacket>::new(16);
+        let (tlog_tx, local_tlog_rx) =
+            rtrb::RingBuffer::<TelemetryWindow>::new(TELEMETRY_RING_CAPACITY);
+
+        let init_ir = shared.build_initial_ir(sr as f64);
+        let init_ir_b = shared.build_initial_ir_b(sr as f64);
+        let mut dsp = RackDspProcessor::new(sr, &init_ir);
+        dsp.set_ir_b_realtime(&init_ir_b);
+        dsp.tlog_tx = Some(tlog_tx);
+        dsp.tlog_accum.reset();
+        // Stop headless fallback cleanly right before attaching the recorder consumer & starting real audio;
+        // if `build_output_stream` or `play()` fails below, the watchdog respawns headless cleanly.
+        *headless_sim = None;
+        dsp.attach_recorder(&shared);
+
+        let out_stream = match build_typed_output_stream(
+            &out_dev,
+            &stream_cfg,
+            out_fmt,
+            out_ch,
+            dsp,
+            in_rx,
+            ir_rx,
+            ir_recycle_tx,
+            shared.clone(),
+            opts.audio_core,
+            out_started,
+            callbacks.clone(),
+            broken.clone(),
+        ) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("Audio output open failed on '{dev_name}' ({out_fmt:?}): {err}");
+                continue;
+            }
+        };
+
+        // Stream built cleanly — commit IR & telemetry ring buffers before starting playback.
+        *pending_ir = None;
+        if let Ok(mut tx) = shared.ir_tx.lock() {
+            *tx = local_ir_tx;
+        }
+        if let Ok(mut rx) = shared.ir_recycle_rx.lock() {
+            *rx = local_ir_recycle_rx;
+        }
+        if let Ok(mut slot) = shared.telemetry_log_rx.lock() {
+            *slot = Some(local_tlog_rx);
+        }
+
+        if let Err(err) = out_stream.play() {
+            eprintln!("Audio output play failed on '{dev_name}': {err}");
+            continue;
+        }
+
+        let in_stream = in_stream.and_then(|stream| {
+            if let Err(err) = stream.play() {
+                eprintln!("Audio input play failed: {err}");
+                return None;
+            }
+            Some(stream)
+        });
+
+        shared.telemetry.sample_rate.store(sr, Ordering::Relaxed);
+        shared
+            .telemetry
+            .output_channels
+            .store(out_ch as f32, Ordering::Relaxed);
+        if let Ok(mut name) = shared.audio_device_name.write() {
+            if in_stream.is_some() {
+                *name = format!("{display_name} ({out_ch} ch @ {actual_sr} Hz, {buf_label})");
+            } else {
+                *name = format!(
+                    "{display_name} ({out_ch} ch @ {actual_sr} Hz, {buf_label} • mic muted)"
+                );
+            }
+        }
+
+        return Ok(ActiveAudioSession {
+            _in_stream: in_stream,
+            _out_stream: out_stream,
+            device_name: dev_name,
+            is_pro,
+            matched_hint,
+            broken,
+            callbacks,
+            last_callbacks: 0,
+            stall_ticks: 0,
+        });
+    }
+
+    Err("Headless Sim (Audio Stream Unavailable)".to_string())
 }
 
 /// Runs the real DSP processor at the configured sample rate & block size in a background thread
@@ -2509,5 +3064,58 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn linux_alsa_card_parsing_and_pcm_ranking_select_hw_and_plughw_cleanly() {
+        let proc_cards = "\
+ 0 [vc4hdmi0       ]: vc4-hdmi - vc4-hdmi-0
+                      vc4-hdmi-0
+ 1 [vc4hdmi1       ]: vc4-hdmi - vc4-hdmi-1
+                      vc4-hdmi-1
+ 2 [USB            ]: USB-Audio - Scarlett 4i4 USB
+                      Focusrite Scarlett 4i4 USB at usb-xhci-hcd.0-1, high speed
+ 3 [M4             ]: USB-Audio - M4
+                      MOTU M4 at usb-xhci-hcd.1-1, high speed
+";
+        let cards = parse_proc_asound_cards(proc_cards);
+        assert_eq!(cards.len(), 4);
+        assert_eq!(cards[2].0, "USB");
+        assert_eq!(cards[2].1, "Scarlett 4i4 USB");
+        assert_eq!(cards[3].0, "M4");
+        assert_eq!(cards[3].1, "M4");
+
+        // Hint "Scarlett" resolves to ALSA card ID "USB" and matches hw:/plughw:CARD=USB,DEV=0
+        let sc_ids = alsa_card_ids_matching_hint(&cards, "Scarlett");
+        assert_eq!(sc_ids, vec!["USB".to_string()]);
+        assert!(device_matches_hint("hw:CARD=USB,DEV=0", "Scarlett", &sc_ids));
+        assert!(device_matches_hint("plughw:CARD=USB,DEV=0", "Scarlett", &sc_ids));
+        assert!(!device_matches_hint("hw:CARD=M4,DEV=0", "Scarlett", &sc_ids));
+
+        // Hint "M4" resolves to ALSA card ID "M4"
+        let m4_ids = alsa_card_ids_matching_hint(&cards, "M4");
+        assert_eq!(m4_ids, vec!["M4".to_string()]);
+        assert!(device_matches_hint("hw:CARD=M4,DEV=0", "M4", &m4_ids));
+
+        // ALSA PCM ranking: direct hw: > plughw: > default: > front:; reject dmix/dsnoop/surround/iec958
+        assert_eq!(alsa_pcm_rank("hw:CARD=USB,DEV=0"), Some(0));
+        assert_eq!(alsa_pcm_rank("plughw:CARD=USB,DEV=0"), Some(1));
+        assert_eq!(alsa_pcm_rank("sysdefault:CARD=USB"), Some(3));
+        assert_eq!(alsa_pcm_rank("default:CARD=USB"), Some(3));
+        assert_eq!(alsa_pcm_rank("front:CARD=USB,DEV=0"), Some(4));
+        assert_eq!(alsa_pcm_rank("dmix:CARD=USB,DEV=0"), None);
+        assert_eq!(alsa_pcm_rank("dsnoop:CARD=USB,DEV=0"), None);
+        assert_eq!(alsa_pcm_rank("surround40:CARD=USB,DEV=0"), None);
+        assert_eq!(alsa_pcm_rank("iec958:CARD=USB,DEV=0"), None);
+
+        // macOS / Windows non-ALSA names pass through cleanly
+        assert_eq!(alsa_pcm_rank("Scarlett 4i4 USB"), Some(0));
+        assert_eq!(alsa_pcm_rank("MOTU M4"), Some(0));
+
+        // Friendly label enrichment
+        assert_eq!(
+            friendly_alsa_display_name("hw:CARD=USB,DEV=0", &cards),
+            "Scarlett 4i4 USB [hw:CARD=USB,DEV=0]"
+        );
     }
 }

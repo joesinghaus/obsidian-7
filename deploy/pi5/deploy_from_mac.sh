@@ -72,6 +72,7 @@ install_and_restart_remote() {
   echo "==> Installing binary & restarting obsidian-rack.service..."
   ssh "${TARGET}" "REMOTE_BIN='${remote_bin_path}' UPDATE_SERVICE='${UPDATE_SERVICE}' bash -s" <<'EOF'
 set -euo pipefail
+REMOTE_BIN="${REMOTE_BIN/#\~/$HOME}"
 chmod +x ~/obsidian-7/deploy/pi5/*.sh
 sudo install -m 0755 "${REMOTE_BIN}" /usr/local/bin/obsidian-rack
 if [[ "${REMOTE_BIN}" == /tmp/* ]]; then
@@ -144,6 +145,11 @@ else
   rsync -az --delete \
     --exclude '/target' \
     --exclude '/.git' \
+    --exclude '/eval' \
+    --exclude '/renders' \
+    --exclude '/test_samples' \
+    --exclude '/certs' \
+    --exclude '/backups' \
     --exclude '*.wav' \
     "${REPO_DIR}/" "${TARGET}:${REMOTE_DIR}/"
 

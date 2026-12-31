@@ -16,7 +16,7 @@ echo "==> Installing system dependencies (ALSA, mDNS, RF tools, build chain)..."
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
   build-essential pkg-config libasound2-dev curl ca-certificates \
-  avahi-daemon rfkill iw network-manager cpufrequtils
+  avahi-daemon rfkill iw network-manager
 
 echo "==> Ensuring Rust toolchain is installed for ${RUN_USER}..."
 if ! command -v cargo >/dev/null 2>&1; then
@@ -47,11 +47,21 @@ sudo hostnamectl set-hostname obsidian-rack || true
 sudo systemctl enable --now avahi-daemon
 
 echo "==> Locking CPU governor to 'performance' (prevents audio clock-scaling xruns)..."
-echo 'GOVERNOR="performance"' | sudo tee /etc/default/cpufrequtils >/dev/null
-sudo systemctl enable --now cpufrequtils 2>/dev/null || true
-for gov in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
-  [[ -w "$gov" ]] && echo performance | sudo tee "$gov" >/dev/null || true
-done
+cat <<'EOF' | sudo tee /etc/systemd/system/obsidian-cpufreq.service >/dev/null
+[Unit]
+Description=Lock Raspberry Pi 5 CPU frequency governor to performance
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do [ -w "$g" ] && echo performance > "$g"; done'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now obsidian-cpufreq.service || true
 
 echo "==> Enabling Pi 5 BCM2712 hardware watchdog (auto-reboot on kernel freeze)..."
 sudo mkdir -p /etc/systemd/system.conf.d

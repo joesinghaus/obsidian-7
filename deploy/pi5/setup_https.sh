@@ -3,7 +3,7 @@
 #
 # Keeps `obsidian-rack` bound to 127.0.0.1:8080 (via a non-destructive systemd
 # drop-in that preserves your existing audio flags) and runs Caddy on :443/:80
-# with `auto_https off` & `persist_config off` for offline / Read-Only Gig Mode.
+# with `auto_https off` & `admin off` for offline / Read-Only Gig Mode.
 #
 # Usage:
 #   sudo ./deploy/pi5/setup_https.sh enable /path/to/cert.pem /path/to/key.pem

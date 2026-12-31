@@ -84,7 +84,6 @@ cat >"${LOCAL_CADDYFILE}" <<EOF
 {
 	admin off
 	auto_https off
-	persist_config off
 }
 
 :8443 {

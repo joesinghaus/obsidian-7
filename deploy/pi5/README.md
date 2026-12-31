@@ -23,7 +23,7 @@ Turn a **Raspberry Pi 5** + **MOTU M4** + **ART T8** into an instant-boot, zero-
 From your Mac, copy the repo and run the turnkey installer once:
 
 ```bash
-rsync -av --exclude target --exclude .git \
+rsync -av --exclude target --exclude .git --exclude eval --exclude renders --exclude test_samples --exclude certs --exclude backups \
   ./ \
   pi@obsidian-rack.local:~/obsidian-7/
 
@@ -83,7 +83,7 @@ sudo ~/obsidian-7/deploy/pi5/setup_wired_fallback.sh
 
 ## 4. Enable Local HTTPS for True Fullscreen PWA Install (`mkcert` + Caddy)
 
-Chrome on Android only allows full standalone PWA installation (**Install app**, no address bar + Service Worker offline caching) over **HTTPS**. Using `mkcert` + Caddy gives you trusted local HTTPS offline on stage with **< 0.05% CPU** (hardware AES-GCM on Pi 5, zero audio impact) and full **Read-Only Gig Mode** compatibility (`auto_https off`, `persist_config off`).
+Chrome on Android only allows full standalone PWA installation (**Install app**, no address bar + Service Worker offline caching) over **HTTPS**. Using `mkcert` + Caddy gives you trusted local HTTPS offline on stage with **< 0.05% CPU** (hardware AES-GCM on Pi 5, zero audio impact) and full **Read-Only Gig Mode** compatibility (`auto_https off`, `admin off`).
 
 **Security model:** Your private CA key (`rootCA-key.pem`) stays strictly on your Mac. Only the public `obsidian-7-rootCA.pem` goes to your phone once, and only the leaf cert+key scoped to `obsidian-rack.local` / `10.77.0.1` / `10.77.1.1` goes to the Pi.
 
