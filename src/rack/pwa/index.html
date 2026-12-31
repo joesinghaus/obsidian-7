@@ -627,11 +627,12 @@
       <div class="card">
         <div class="card-hd">
           <div class="card-title"><span class="card-pip" style="background:#5ce8a8"></span>Tremolo</div>
-          <div class="pill-row">
-            <button class="pill" onclick="patch({trem_enabled:true,trem_rate_hz:3.8,trem_depth:0.65,trem_stereo:0.0})">OPTICAL</button>
-            <button class="pill" onclick="patch({trem_enabled:true,trem_rate_hz:2.4,trem_depth:0.82,trem_stereo:1.0})">AUTO-PAN</button>
-            <button class="pill" id="btn-trem" onclick="toggleBool('trem_enabled')">OFF</button>
-          </div>
+          <button class="pill" id="btn-trem" onclick="toggleBool('trem_enabled')">OFF</button>
+        </div>
+        <div class="pill-row" style="margin-bottom:8px">
+          <button class="pill" data-tm="optical" onclick="patch({trem_enabled:true,trem_mode:'optical'})">OPTICAL</button>
+          <button class="pill" data-tm="harmonic" onclick="patch({trem_enabled:true,trem_mode:'harmonic'})">HARMONIC</button>
+          <button class="pill" data-tm="chop" onclick="patch({trem_enabled:true,trem_mode:'chop'})">CHOP</button>
         </div>
         <div class="slider-grid">
           <div class="ctrl"><div class="ctrl-top"><span class="ctrl-lbl">RATE</span><span class="ctrl-val" id="v-trem_rate_hz">3.8 Hz</span></div><input type="range" id="s-trem_rate_hz" min="0.4" max="12" step="0.1" oninput="setNum('trem_rate_hz', this.value)" /></div>

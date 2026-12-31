@@ -33,6 +33,7 @@ use crate::dsp::delay::DelaySubdivision;
 use crate::dsp::fx_chain::{StereoFxChain, StereoFxParams};
 use crate::dsp::gate::NoiseGate;
 use crate::dsp::harmonizer::{HarmInterval, HarmScale, TwinHarmonyRig};
+use crate::dsp::tremolo::TremMode;
 use crate::dsp::mark_eq::MarkGraphicEq;
 use crate::dsp::sneap_eq::PostCabPolish;
 use crate::dsp::tuner::ChromaticTuner;
@@ -679,6 +680,7 @@ impl Obsidian7 {
         let harm_scale: HarmScale = self.params.harm_scale.value().into();
         let harm_interval: HarmInterval = self.params.harm_interval.value().into();
         let harm_twin_rig = self.params.harm_twin_rig.value();
+        let trem_mode: TremMode = self.params.trem_mode.value().into();
         let twin_harm_target = harm_on && harm_twin_rig;
         let twin_harm_running = self.twin_harm.prepare_block(twin_harm_target);
 
@@ -936,6 +938,7 @@ impl Obsidian7 {
                     phaser_feedback: phaser_fb,
                     phaser_mix,
                     trem_enabled: trem_on,
+                    trem_mode,
                     trem_rate_hz: trem_rate,
                     trem_depth,
                     trem_stereo,
@@ -1501,7 +1504,7 @@ mod tests {
     use crate::dsp::phaser::StereoPhaser;
     use crate::dsp::reverb::StudioReverb;
     use crate::dsp::sneap_eq::PostCabPolish;
-    use crate::dsp::tremolo::StereoTremolo;
+    use crate::dsp::tremolo::{StereoTremolo, TremMode};
     use crate::dsp::wah::InductorWah;
     use std::f32::consts::PI;
 
@@ -2147,7 +2150,7 @@ mod tests {
         let mut max_env = 0.0_f32;
         let mut stereo_diff = 0.0_f32;
         for n in 0..16_000 {
-            let (yl, yr) = trem.process(0.5, 0.5, true, 4.0, 0.85, 1.0);
+            let (yl, yr) = trem.process(0.5, 0.5, true, TremMode::Optical, 4.0, 0.85, 1.0);
             assert!(yl.is_finite() && yr.is_finite());
             if n > 2000 {
                 min_env = min_env.min(yl.abs());

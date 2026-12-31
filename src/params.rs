@@ -4,6 +4,7 @@ use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
 use crate::dsp::cab::{BuiltinCab, IrSwapPacket, align_ir_to_reference};
 use crate::dsp::delay::DelaySubdivision;
 use crate::dsp::harmonizer::{HarmInterval, HarmScale};
+use crate::dsp::tremolo::TremMode;
 use crate::preset::ChannelBank;
 use nice_plug::prelude::*;
 use nice_plug_egui::EguiEditorState;
@@ -196,6 +197,29 @@ impl From<HarmIntervalParam> for HarmInterval {
             HarmIntervalParam::FifthUp => HarmInterval::FifthUp,
             HarmIntervalParam::SixthUp => HarmInterval::SixthUp,
             HarmIntervalParam::OctUp => HarmInterval::OctUp,
+        }
+    }
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TremModeParam {
+    #[id = "optical"]
+    #[name = "Optical"]
+    Optical,
+    #[id = "harmonic"]
+    #[name = "Harmonic"]
+    Harmonic,
+    #[id = "chop"]
+    #[name = "Chop"]
+    Chop,
+}
+
+impl From<TremModeParam> for TremMode {
+    fn from(value: TremModeParam) -> Self {
+        match value {
+            TremModeParam::Optical => TremMode::Optical,
+            TremModeParam::Harmonic => TremMode::Harmonic,
+            TremModeParam::Chop => TremMode::Chop,
         }
     }
 }
@@ -662,9 +686,12 @@ pub struct ObsidianParams {
     #[id = "phaser_mix"]
     pub phaser_mix: FloatParam,
 
-    // --- Vintage Optical & Stereo Auto-Pan Tremolo ---
+    // --- 3-Mode Vintage Optical / Harmonic / Chop Stereo Tremolo ---
     #[id = "trem_on"]
     pub trem_enabled: BoolParam,
+
+    #[id = "trem_mode"]
+    pub trem_mode: EnumParam<TremModeParam>,
 
     #[id = "trem_rate"]
     pub trem_rate_hz: FloatParam,
@@ -1148,6 +1175,8 @@ impl Default for ObsidianParams {
             .with_string_to_value(formatters::s2v_f32_percentage()),
 
             trem_enabled: BoolParam::new("Tremolo", false),
+
+            trem_mode: EnumParam::new("Tremolo Mode", TremModeParam::Optical),
 
             trem_rate_hz: FloatParam::new(
                 "Tremolo Rate",

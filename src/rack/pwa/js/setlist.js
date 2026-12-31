@@ -158,7 +158,10 @@ export function renderStage(curBpm, effMs) {
     if (sc.params && sc.params.harm_enabled) badges.push('HARM');
     if (sc.params && sc.params.delay_enabled) badges.push('DLY');
     if (sc.params && sc.params.reverb_shimmer > 0.05) badges.push('SHIM');
-    if (sc.params && sc.params.trem_enabled) badges.push(sc.params.trem_stereo > 0.5 ? 'PAN' : 'TREM');
+    if (sc.params && sc.params.trem_enabled) {
+      const tm = sc.params.trem_mode || 'optical';
+      badges.push(tm === 'chop' ? 'CHOP' : tm === 'harmonic' ? 'H-TREM' : sc.params.trem_stereo > 0.5 ? 'PAN' : 'TREM');
+    }
     if (sc.params && sc.params.phaser_enabled) badges.push('PHAS');
 
     const strip = document.createElement('div');

@@ -5,7 +5,7 @@ use crate::dsp::delay::DelaySubdivision;
 use crate::params::{
     BoostModeParam, CabPresetParam, ChannelParam, DelaySyncParam, DualVoiceParam,
     HarmIntervalParam, HarmScaleParam, IrSwapGuiHandle, KEY_NAMES, ObsidianParams, SharedTelemetry,
-    midi_note_name,
+    TremModeParam, midi_note_name,
 };
 use crate::preset::ObsidianPreset;
 use egui::{
@@ -2419,34 +2419,33 @@ impl ObsidianEguiApp {
                     self.set_param(setter, &self.params.phaser_enabled, !ph_on);
                 }
 
-                // BOTTOM RIGHT: OPTICAL & STEREO PAN TREMOLO (368 x 126, inner 348 x 86)
+                // BOTTOM RIGHT: 3-MODE OPTICAL / HARMONIC / CHOP TREMOLO (368 x 126, inner 348 x 86)
                 let tr_on = self.params.trem_enabled.value();
+                let cur_trem_mode = self.params.trem_mode.value();
                 if fx_panel_with_toggle(ui, "TREMOLO", 368.0, 126.0, tr_on, tr_col, |ui| {
                     ui.add_space(5.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         ui.add_space(4.0);
                         ui.vertical(|ui| {
-                            ui.add_space(14.0);
-                            ui.spacing_mut().item_spacing.y = 6.0;
-                            if sized_pill(ui, "OPTICAL", 66.0, false, tr_col) {
-                                self.set_param(setter, &self.params.trem_enabled, true);
-                                self.set_param(setter, &self.params.trem_rate_hz, 3.8);
-                                self.set_param(setter, &self.params.trem_depth, 0.65);
-                                self.set_param(setter, &self.params.trem_stereo, 0.0);
-                            }
-                            if sized_pill(ui, "AUTO-PAN", 66.0, false, tr_col) {
-                                self.set_param(setter, &self.params.trem_enabled, true);
-                                self.set_param(setter, &self.params.trem_rate_hz, 2.4);
-                                self.set_param(setter, &self.params.trem_depth, 0.82);
-                                self.set_param(setter, &self.params.trem_stereo, 1.0);
+                            ui.add_space(4.0);
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            for (label, mode) in [
+                                ("OPTICAL", TremModeParam::Optical),
+                                ("HARMONIC", TremModeParam::Harmonic),
+                                ("CHOP", TremModeParam::Chop),
+                            ] {
+                                if sized_pill(ui, label, 68.0, cur_trem_mode == mode, tr_col) {
+                                    self.set_param(setter, &self.params.trem_enabled, true);
+                                    self.set_param(setter, &self.params.trem_mode, mode);
+                                }
                             }
                         });
-                        ui.add_space(34.0);
+                        ui.add_space(32.0);
                         draw_knob(ui, &self.params.trem_rate_hz, setter, "RATE", 44.0, tr_col);
-                        ui.add_space(36.0);
+                        ui.add_space(34.0);
                         draw_knob(ui, &self.params.trem_depth, setter, "DEPTH", 44.0, tr_col);
-                        ui.add_space(36.0);
+                        ui.add_space(34.0);
                         draw_knob(ui, &self.params.trem_stereo, setter, "STEREO", 44.0, tr_col);
                     });
                 }) {

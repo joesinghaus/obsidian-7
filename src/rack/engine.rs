@@ -378,6 +378,7 @@ impl RackDspProcessor {
             phaser_feedback: p.phaser_feedback,
             phaser_mix: p.phaser_mix,
             trem_enabled: p.trem_enabled,
+            trem_mode: p.trem_mode,
             trem_rate_hz: p.trem_rate_hz,
             trem_depth: p.trem_depth,
             trem_stereo: p.trem_stereo,

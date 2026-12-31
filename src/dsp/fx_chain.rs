@@ -12,7 +12,7 @@ use crate::dsp::doubler::StereoDoubler;
 use crate::dsp::harmonizer::{DiatonicHarmonizer, HarmInterval, HarmScale};
 use crate::dsp::phaser::StereoPhaser;
 use crate::dsp::reverb::StudioReverb;
-use crate::dsp::tremolo::StereoTremolo;
+use crate::dsp::tremolo::{StereoTremolo, TremMode};
 
 #[derive(Debug, Clone, Copy)]
 pub struct StereoFxParams {
@@ -30,6 +30,7 @@ pub struct StereoFxParams {
     pub phaser_mix: f32,
 
     pub trem_enabled: bool,
+    pub trem_mode: TremMode,
     pub trem_rate_hz: f32,
     pub trem_depth: f32,
     pub trem_stereo: f32,
@@ -139,6 +140,7 @@ impl StereoFxChain {
             pl,
             pr,
             p.trem_enabled,
+            p.trem_mode,
             p.trem_rate_hz,
             p.trem_depth,
             p.trem_stereo,

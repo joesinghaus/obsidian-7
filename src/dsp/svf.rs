@@ -267,6 +267,7 @@ mod tests {
     use crate::dsp::oversampler::Oversampler4x;
     use crate::dsp::phaser::StereoPhaser;
     use crate::dsp::reverb::StudioReverb;
+    use crate::dsp::tremolo::{StereoTremolo, TremMode};
 
     #[test]
     fn recursive_filters_and_dsp_stages_flush_to_zero_without_subnormals() {
@@ -277,6 +278,7 @@ mod tests {
         let mut os = Oversampler4x::new();
         let mut rev = StudioReverb::new(sr as f32);
         let mut ph = StereoPhaser::new(sr as f32);
+        let mut trem = StereoTremolo::new(sr as f32);
         let mut gate = NoiseGate::new(sr as f32);
         let mut comp = PreAmpCompressor::new(sr as f32);
         let mut amp = MetalAmp::new(sr);
@@ -289,6 +291,7 @@ mod tests {
         let _ = os.process_sample(1e-18, |s| s);
         let _ = rev.process(1e-18, 1e-18, true, 0.75, 4200.0, 0.4, 0.0);
         let _ = ph.process(1e-18, 1e-18, true, 0.5, 0.7, 0.5, 0.5);
+        let _ = trem.process(1e-18, 1e-18, true, TremMode::Harmonic, 4.0, 0.8, 0.5);
         let _ = gate.process(1e-18, -56.0, 50.0);
         let _ = comp.process(1e-18, true, 0.5, 0.7);
         let _ = amp.process(1e-18, &ctrl);
@@ -301,10 +304,11 @@ mod tests {
             let y4 = os.process_sample(0.0, |s| s);
             let (rl, rr) = rev.process(0.0, 0.0, true, 0.75, 4200.0, 0.4, 0.0);
             let (pl, pr) = ph.process(0.0, 0.0, true, 0.5, 0.7, 0.5, 0.5);
+            let (tl, tr) = trem.process(0.0, 0.0, true, TremMode::Harmonic, 4.0, 0.8, 0.5);
             let (gy, _) = gate.process(0.0, -56.0, 50.0);
             let (cy, _) = comp.process(0.0, true, 0.5, 0.7);
             let ay = amp.process(0.0, &ctrl);
-            for y in [y1, y2, y3, y4, rl, rr, pl, pr, gy, cy, ay] {
+            for y in [y1, y2, y3, y4, rl, rr, pl, pr, tl, tr, gy, cy, ay] {
                 assert!(!y.is_subnormal(), "subnormal float emitted: {y:e}");
                 assert!(y.is_finite());
             }

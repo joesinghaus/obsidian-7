@@ -13,6 +13,7 @@ use obsidian_7::dsp::gate::NoiseGate;
 use obsidian_7::dsp::harmonizer::{HarmInterval, HarmScale};
 use obsidian_7::dsp::mark_eq::MarkGraphicEq;
 use obsidian_7::dsp::sneap_eq::PostCabPolish;
+use obsidian_7::dsp::tremolo::TremMode;
 use obsidian_7::dsp::wah::InductorWah;
 use std::f32::consts::PI;
 use std::hint::black_box;
@@ -73,6 +74,7 @@ fn main() {
             phaser_feedback: 0.45,
             phaser_mix: 0.50,
             trem_enabled: all_fx,
+            trem_mode: TremMode::Harmonic,
             trem_rate_hz: 3.8,
             trem_depth: 0.68,
             trem_stereo: 0.50,

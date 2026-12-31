@@ -8,6 +8,7 @@ use crate::dsp::cab::{
 };
 use crate::dsp::harmonizer::{HarmInterval, HarmScale};
 use crate::dsp::metronome::MetronomeMeter;
+use crate::dsp::tremolo::TremMode;
 use crate::midi_map::{
     CompiledMidiMap, MidiCcAction, MidiMap, atomic_write_bytes, backup_corrupt_json, channel_name,
     default_config_dir, sibling_tmp_path,
@@ -230,6 +231,7 @@ pub struct RtRackParams {
     pub phaser_feedback: f32,
     pub phaser_mix: f32,
     pub trem_enabled: bool,
+    pub trem_mode: TremMode,
     pub trem_rate_hz: f32,
     pub trem_depth: f32,
     pub trem_stereo: f32,
@@ -318,6 +320,7 @@ impl From<&RackParams> for RtRackParams {
             phaser_feedback: p.phaser_feedback,
             phaser_mix: p.phaser_mix,
             trem_enabled: p.trem_enabled,
+            trem_mode: p.trem_mode_enum(),
             trem_rate_hz: p.trem_rate_hz,
             trem_depth: p.trem_depth,
             trem_stereo: p.trem_stereo,

@@ -112,7 +112,7 @@ const MANIFEST_JSON: &str = r##"{
 }"##;
 
 const SERVICE_WORKER_JS: &str = r#"
-const CACHE = 'obsidian7-pwa-v22';
+const CACHE = 'obsidian7-pwa-v23';
 const ASSETS = [
   '/',
   '/styles.css',

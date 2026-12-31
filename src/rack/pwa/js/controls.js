@@ -241,6 +241,9 @@ export function renderState() {
   setSlider('phaser_mix', p.phaser_mix ?? 0.50, Math.round((p.phaser_mix ?? 0.50) * 100) + '%');
 
   setFxBtn('btn-trem', p.trem_enabled, 'ok-on');
+  document.querySelectorAll('[data-tm]').forEach((b) => {
+    b.className = 'pill ' + (b.dataset.tm === (p.trem_mode || 'optical') ? 'ok-on' : '');
+  });
   setSlider('trem_rate_hz', p.trem_rate_hz ?? 3.8, (p.trem_rate_hz ?? 3.8).toFixed(1) + ' Hz');
   setSlider('trem_depth', p.trem_depth ?? 0.68, Math.round((p.trem_depth ?? 0.68) * 100) + '%');
   setSlider('trem_stereo', p.trem_stereo ?? 0.50, Math.round((p.trem_stereo ?? 0.50) * 100) + '%');

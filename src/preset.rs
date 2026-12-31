@@ -8,10 +8,11 @@ use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
 use crate::dsp::cab::BuiltinCab;
 use crate::dsp::delay::DelaySubdivision;
 use crate::dsp::harmonizer::{HarmInterval, HarmScale};
+use crate::dsp::tremolo::TremMode;
 #[cfg(feature = "plugin")]
 use crate::params::{
     BoostModeParam, CabPresetParam, ChannelParam, DelaySyncParam, DualVoiceParam,
-    HarmIntervalParam, HarmScaleParam, ObsidianParams,
+    HarmIntervalParam, HarmScaleParam, ObsidianParams, TremModeParam,
 };
 #[cfg(feature = "plugin")]
 use nice_plug::prelude::*;
@@ -477,6 +478,7 @@ pub struct ObsidianPreset {
     pub phaser_feedback: f32,
     pub phaser_mix: f32,
     pub trem_enabled: bool,
+    pub trem_mode: String,
     pub trem_rate_hz: f32,
     pub trem_depth: f32,
     pub trem_stereo: f32,
@@ -564,6 +566,7 @@ impl Default for ObsidianPreset {
             phaser_feedback: 0.45,
             phaser_mix: 0.50,
             trem_enabled: false,
+            trem_mode: "optical".to_string(),
             trem_rate_hz: 3.8,
             trem_depth: 0.68,
             trem_stereo: 0.50,
@@ -635,6 +638,7 @@ impl ObsidianPreset {
         self.phaser_depth = clamp_finite(self.phaser_depth, 0.0, 1.0, def.phaser_depth);
         self.phaser_feedback = clamp_finite(self.phaser_feedback, 0.0, 0.85, def.phaser_feedback);
         self.phaser_mix = clamp_finite(self.phaser_mix, 0.0, 1.0, def.phaser_mix);
+        self.trem_mode = canonical_trem_mode(&self.trem_mode).to_string();
         self.trem_rate_hz = clamp_finite(self.trem_rate_hz, 0.4, 12.0, def.trem_rate_hz);
         self.trem_depth = clamp_finite(self.trem_depth, 0.0, 1.0, def.trem_depth);
         self.trem_stereo = clamp_finite(self.trem_stereo, 0.0, 1.0, def.trem_stereo);
@@ -718,6 +722,13 @@ impl ObsidianPreset {
             DelaySyncParam::Eighth => "1/8",
             DelaySyncParam::QuarterTriplet => "1/4t",
             DelaySyncParam::Free => "free",
+        }
+        .to_string();
+
+        let trem_mode = match params.trem_mode.value() {
+            TremModeParam::Optical => "optical",
+            TremModeParam::Harmonic => "harmonic",
+            TremModeParam::Chop => "chop",
         }
         .to_string();
 
@@ -816,6 +827,7 @@ impl ObsidianPreset {
             phaser_feedback: params.phaser_feedback.value(),
             phaser_mix: params.phaser_mix.value(),
             trem_enabled: params.trem_enabled.value(),
+            trem_mode,
             trem_rate_hz: params.trem_rate_hz.value(),
             trem_depth: params.trem_depth.value(),
             trem_stereo: params.trem_stereo.value(),
@@ -896,6 +908,14 @@ impl ObsidianPreset {
 
     pub fn delay_subdiv_enum(&self) -> DelaySubdivision {
         DelaySubdivision::from_str_id(&self.delay_sync)
+    }
+
+    pub fn trem_mode_enum(&self) -> TremMode {
+        match self.trem_mode.as_str() {
+            "harmonic" => TremMode::Harmonic,
+            "chop" => TremMode::Chop,
+            _ => TremMode::Optical,
+        }
     }
 
     pub fn mark_eq_preset_gains(name: &str) -> [f32; 5] {
@@ -1151,6 +1171,15 @@ impl ObsidianPreset {
     }
 
     #[cfg(feature = "plugin")]
+    pub fn trem_mode_param(&self) -> TremModeParam {
+        match self.trem_mode.as_str() {
+            "harmonic" => TremModeParam::Harmonic,
+            "chop" => TremModeParam::Chop,
+            _ => TremModeParam::Optical,
+        }
+    }
+
+    #[cfg(feature = "plugin")]
     pub fn apply_to_vst_params(&self, params: &ObsidianParams, setter: &ParamSetter) {
         let mut p = self.clone();
         p.clamp_all();
@@ -1230,6 +1259,7 @@ impl ObsidianPreset {
         set_p(setter, &params.phaser_feedback, p.phaser_feedback);
         set_p(setter, &params.phaser_mix, p.phaser_mix);
         set_p(setter, &params.trem_enabled, p.trem_enabled);
+        set_p(setter, &params.trem_mode, p.trem_mode_param());
         set_p(setter, &params.trem_rate_hz, p.trem_rate_hz);
         set_p(setter, &params.trem_depth, p.trem_depth);
         set_p(setter, &params.trem_stereo, p.trem_stereo);
@@ -1423,6 +1453,14 @@ fn canonical_harm_interval(s: &str) -> &'static str {
     }
 }
 
+fn canonical_trem_mode(s: &str) -> &'static str {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "harmonic" => "harmonic",
+        "chop" => "chop",
+        _ => "optical",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1437,6 +1475,8 @@ mod tests {
             mark_eq_750: -4.5,
             delay_enabled: true,
             delay_time_ms: 410.0,
+            trem_enabled: true,
+            trem_mode: "harmonic".to_string(),
             ..Default::default()
         };
 
@@ -1447,6 +1487,8 @@ mod tests {
         assert!((parsed.mark_eq_750 + 4.5).abs() < 1e-6);
         assert!(parsed.delay_enabled);
         assert!((parsed.delay_time_ms - 410.0).abs() < 1e-6);
+        assert_eq!(parsed.trem_mode, "harmonic");
+        assert_eq!(parsed.trem_mode_enum(), TremMode::Harmonic);
     }
 
     #[cfg(feature = "rack")]
