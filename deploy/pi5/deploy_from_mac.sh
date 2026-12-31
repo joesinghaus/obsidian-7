@@ -75,6 +75,13 @@ set -euo pipefail
 REMOTE_BIN="${REMOTE_BIN/#\~/$HOME}"
 chmod +x ~/obsidian-7/deploy/pi5/*.sh
 sudo install -m 0755 "${REMOTE_BIN}" /usr/local/bin/obsidian-rack
+if [[ -f ~/obsidian-7/deploy/pi5/obsidian-rfkill.sudoers ]]; then
+  if ! sudo cmp -s ~/obsidian-7/deploy/pi5/obsidian-rfkill.sudoers /etc/sudoers.d/obsidian-rfkill 2>/dev/null; then
+    echo "==> Updating /etc/sudoers.d/obsidian-rfkill (Show Mode + Safe Shutdown permissions)..."
+    sudo install -m 0440 ~/obsidian-7/deploy/pi5/obsidian-rfkill.sudoers /etc/sudoers.d/obsidian-rfkill
+    sudo visudo -cf /etc/sudoers.d/obsidian-rfkill
+  fi
+fi
 if [[ "${REMOTE_BIN}" == /tmp/* ]]; then
   rm -f "${REMOTE_BIN}"
 fi

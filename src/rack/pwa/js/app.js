@@ -16,20 +16,28 @@ import {
 } from './controls.js';
 import {
   cycleWakeLockMode,
+  flashHudFootswitch,
   initWakeLockListeners,
+  renderHudFootswitchStrip,
   syncWakeLock,
   toggleHudMode,
 } from './hud.js';
 import {
+  applyInputDbAll,
   applyRecorderConfig,
   armMidiLearn,
   clearMidiMonitor,
+  closeConfirmModal,
   closeRecorderPlayer,
+  confirmModalAction,
   downloadFcbSysex,
   exportMidiMapJson,
+  exportRigBackup,
   flashFcb1010,
   flashMidiLed,
   importMidiMapJson,
+  promptRestoreRigBackup,
+  promptSystemPower,
   refreshFcb1010Info,
   refreshRecorder,
   renderCaptureControls,
@@ -38,6 +46,7 @@ import {
   renderToneLabReport,
   resetMidiMap,
   run4TapCapture,
+  runDiCalibration,
   selectFcbBank,
   selectFcbLayout,
   setCapCountIn,
@@ -84,16 +93,20 @@ if ('serviceWorker' in navigator) {
 Object.assign(window, {
   addSceneInEditor,
   addSceneToActiveSong,
+  applyInputDbAll,
   applyRecorderConfig,
   armMidiLearn,
   captureActiveScene,
   clearMidiMonitor,
+  closeConfirmModal,
   closeRecorderPlayer,
   closeSongEditor,
+  confirmModalAction,
   cycleWakeLockMode,
   downloadFcbSysex,
   exportMidiMapJson,
   exportPresetJson,
+  exportRigBackup,
   exportSetlistJson,
   flashFcb1010,
   importMidiMapJson,
@@ -102,12 +115,15 @@ Object.assign(window, {
   nudgeBpm,
   openSongEditor,
   patch,
+  promptRestoreRigBackup,
+  promptSystemPower,
   refreshFcb1010Info,
   refreshRecorder,
   resetDefaultTone,
   resetInputPeak,
   resetMidiMap,
   run4TapCapture,
+  runDiCalibration,
   savePreset,
   selectChannel,
   selectFcbBank,
@@ -153,9 +169,10 @@ connectWs({
   },
   onTelemetry: renderTelemetry,
   onNotice: showToast,
-  onMidiActivity: () => {
+  onMidiActivity: (msg) => {
     flashMidiLed();
     renderMidiMonitor();
+    flashHudFootswitch(msg);
   },
 });
 
@@ -179,6 +196,7 @@ fetch('/api/midi_map')
     if (m && m.cc) {
       store.midiMap = m;
       renderMidiMap();
+      renderHudFootswitchStrip();
     }
   })
   .catch(() => {});

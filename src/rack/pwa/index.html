@@ -192,6 +192,9 @@
       </div>
     </div>
 
+    <!-- LIVE MIDI FOOTSWITCH CHEAT-SHEET STRIP -->
+    <div class="hud-fs-strip" id="hud-fs-strip" aria-label="Active Footswitch Assignments"></div>
+
     <!-- BOTTOM 4x1 SCENE BLADES -->
     <div class="hud-scenes" id="hud-scenes"></div>
   </div>
@@ -749,10 +752,20 @@
       <div class="card" id="card-di-input">
         <div class="card-hd">
           <div class="card-title"><span class="card-pip" style="background:#9aa4b8"></span>Guitar DI Input (Global)</div>
-          <span style="font-size:10px;color:var(--muted);font-family:ui-monospace,monospace;">TARGET -12..-6 dBFS</span>
+          <div class="pill-row">
+            <button class="pill fx-on" id="btn-di-cal" onclick="runDiCalibration()" title="3-2-1 count-in then listen 3s to auto-trim DI into -9 dBFS sweet spot">AUTO-CALIBRATE</button>
+            <button class="pill" id="btn-di-apply-all" onclick="applyInputDbAll()" title="Stamp current DI input trim into all saved user presets &amp; setlist scenes">APPLY ALL</button>
+          </div>
+        </div>
+        <div id="di-cal-banner" class="cap-banner" aria-live="polite">
+          <div class="cap-banner-top">
+            <span id="di-cal-banner-txt">GET READY 3...</span>
+            <span id="di-cal-banner-sub" style="font-size:10px;opacity:0.85;">Grab guitar &amp; pick • tap CANCEL anytime</span>
+          </div>
+          <div class="cap-progress"><div id="di-cal-progress-fill" class="cap-progress-fill"></div></div>
         </div>
         <div class="ctrl">
-          <div class="ctrl-top"><span class="ctrl-lbl">INPUT TRIM</span><span class="ctrl-val" id="v-input_db">0.0 dB</span></div>
+          <div class="ctrl-top"><span class="ctrl-lbl">INPUT TRIM (GLOBAL)</span><span class="ctrl-val" id="v-input_db">0.0 dB</span></div>
           <input type="range" id="s-input_db" min="-18" max="18" step="0.5" oninput="setNum('input_db', this.value)" />
         </div>
         <div id="in-cal-box" onclick="resetInputPeak()" style="margin-top:8px;padding:8px 10px;border-radius:3px;background:#090a0d;border:1px solid #262832;cursor:pointer;" title="Tap to reset peak hold">
@@ -913,6 +926,26 @@
         </div>
       </div>
 
+      <div class="card" id="system-backup-card">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:#f59e0b"></span>Pi Power &amp; Rig Backup</div>
+          <div class="pill-row">
+            <button class="pill fx-on" onclick="exportRigBackup()" title="Download presets, setlist, MIDI map, active state &amp; custom IRs as .zip">BACKUP .ZIP</button>
+            <label class="pill ok-on" style="cursor:pointer;" title="Restore a previously exported Obsidian-7 rig backup .zip">
+              RESTORE .ZIP
+              <input type="file" id="rig-backup-input" accept=".zip,application/zip" style="display:none;" onchange="promptRestoreRigBackup(this)" />
+            </label>
+          </div>
+        </div>
+        <div class="sys-power-row">
+          <span class="sys-power-hint">Safe SD-card shutdown (wait for solid red LED before unplugging).</span>
+          <div class="pill-row">
+            <button class="pill warn-on" onclick="promptSystemPower('reboot')">REBOOT PI</button>
+            <button class="pill mute-on" onclick="promptSystemPower('poweroff')">SHUTDOWN PI</button>
+          </div>
+        </div>
+      </div>
+
       <div class="card" id="recorder-card">
         <div class="card-hd">
           <div class="card-title">
@@ -1043,6 +1076,18 @@
         </div>
       </div>
     </section>
+  </div>
+
+  <!-- CONFIRMATION MODAL (Safe Shutdown / Reboot / Rig Backup Restore) -->
+  <div class="sys-modal-backdrop" id="sys-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="sys-modal-title" style="display:none;" onclick="if(event.target===this)closeConfirmModal()">
+    <div class="sys-modal-card">
+      <div class="sys-modal-title" id="sys-modal-title">CONFIRM ACTION</div>
+      <div class="sys-modal-body" id="sys-modal-body">Are you sure?</div>
+      <div class="sys-modal-actions">
+        <button class="pill" id="sys-modal-cancel" onclick="closeConfirmModal()">CANCEL</button>
+        <button class="pill mute-on" id="sys-modal-ok" onclick="confirmModalAction()">CONFIRM</button>
+      </div>
+    </div>
   </div>
 
   <div class="toast" id="toast"></div>

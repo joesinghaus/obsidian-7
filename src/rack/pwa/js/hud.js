@@ -6,6 +6,7 @@ import {
   SCALE_LABELS,
   calcDelayMs,
   pad2,
+  patch,
   peakPct,
   send,
   showToast,
@@ -350,6 +351,7 @@ export function renderHudState() {
       subEl.className = 'sc-sub';
       subEl.textContent = badges.join(' • ');
 
+      btn.dataset.sceneIdx = String(i);
       btn.append(strip, head, nameEl, subEl);
       btn.onclick = () => send({ cmd: 'select_song_scene', song_idx: sIdx, scene_idx: i });
       grid.appendChild(btn);
@@ -358,6 +360,150 @@ export function renderHudState() {
     if (activeBtn && tier === 'scroll') {
       activeBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
+  }
+
+  renderHudFootswitchStrip();
+}
+
+const HUD_FS_ORDER = [
+  { action: 'looper_rec_play', label: 'LOOP', col: '#ef4444' },
+  { action: 'tuner', label: 'TUNER', col: '#3cd47e' },
+  { action: 'tap_tempo', label: 'TAP', col: '#4cc9f0' },
+  { action: 'click_toggle', label: 'CLICK', col: '#f59e0b' },
+  { action: 'boost', label: 'BOOST', col: '#3cd47e' },
+  { action: 'mark_eq', label: 'EQ', col: '#f2b63d' },
+  { action: 'harmonizer', label: 'HARM', col: '#f576b2' },
+  { action: 'delay', label: 'DLY', col: '#4cc9f0' },
+  { action: 'reverb', label: 'REV', col: '#8aa8ff' },
+  { action: 'compressor', label: 'COMP', col: '#38c9e0' },
+  { action: 'prev_song', label: '◀SNG', col: '#94a3b8' },
+  { action: 'next_song', label: 'SNG▶', col: '#94a3b8' },
+];
+
+let hudMidiLiveTimer = null;
+const hudFlashTimers = new Map();
+
+function isFsActionActive(action, p) {
+  switch (action) {
+    case 'tuner': return !!p.tuner_enabled;
+    case 'click_toggle': return !!p.click_enabled;
+    case 'boost': return !!p.boost;
+    case 'mark_eq': return !!p.mark_eq_enabled;
+    case 'harmonizer': return !!p.harm_enabled;
+    case 'delay': return !!p.delay_enabled;
+    case 'reverb': return !!p.reverb_enabled;
+    case 'compressor': return !!p.comp_enabled;
+    case 'looper_rec_play': {
+      const bar = document.getElementById('hud-looper-bar');
+      const st = bar ? bar.dataset.state : 'empty';
+      return st && st !== 'empty' && st !== 'stopped';
+    }
+    default: return false;
+  }
+}
+
+function triggerFsAction(action) {
+  const p = store.params;
+  switch (action) {
+    case 'looper_rec_play': send({ cmd: 'looper_rec_play' }); break;
+    case 'tuner': patch({ tuner_enabled: !p.tuner_enabled }); break;
+    case 'tap_tempo': send({ cmd: 'tap_tempo' }); break;
+    case 'click_toggle': patch({ click_enabled: !p.click_enabled }); break;
+    case 'boost': patch({ boost: !p.boost }); break;
+    case 'mark_eq': patch({ mark_eq_enabled: !p.mark_eq_enabled }); break;
+    case 'harmonizer': patch({ harm_enabled: !p.harm_enabled }); break;
+    case 'delay': patch({ delay_enabled: !p.delay_enabled }); break;
+    case 'reverb': patch({ reverb_enabled: !p.reverb_enabled }); break;
+    case 'compressor': patch({ comp_enabled: !p.comp_enabled }); break;
+    case 'prev_song': send({ cmd: 'step_song', delta: -1 }); break;
+    case 'next_song': send({ cmd: 'step_song', delta: 1 }); break;
+    default: break;
+  }
+}
+
+export function renderHudFootswitchStrip() {
+  const strip = document.getElementById('hud-fs-strip');
+  if (!strip) return;
+  const ccMap = (store.midiMap && store.midiMap.cc) || {};
+  const actionToCc = {};
+  Object.entries(ccMap).forEach(([ccNum, act]) => {
+    if (act && actionToCc[act] === undefined) {
+      actionToCc[act] = Number(ccNum);
+    }
+  });
+
+  const p = store.params || {};
+  const tag = document.createElement('span');
+  tag.className = 'hud-fs-tag';
+  tag.textContent = 'PEDALS';
+
+  const frag = document.createDocumentFragment();
+  frag.appendChild(tag);
+
+  let count = 0;
+  HUD_FS_ORDER.forEach(({ action, label, col }) => {
+    const cc = actionToCc[action];
+    if (cc === undefined) return;
+    count += 1;
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'hud-fs-chip' + (isFsActionActive(action, p) ? ' on' : '');
+    chip.style.setProperty('--fs-col', col);
+    chip.dataset.fsAction = action;
+    chip.dataset.fsCc = String(cc);
+    chip.title = `MIDI CC ${cc} → ${label} (tap to trigger)`;
+
+    const ccSpan = document.createElement('span');
+    ccSpan.className = 'fs-cc';
+    ccSpan.textContent = `CC${cc}`;
+    chip.append(ccSpan, document.createTextNode(label));
+    chip.onclick = () => triggerFsAction(action);
+    frag.appendChild(chip);
+  });
+
+  let liveEl = document.getElementById('hud-fs-live');
+  if (!liveEl) {
+    liveEl = document.createElement('span');
+    liveEl.id = 'hud-fs-live';
+    liveEl.className = 'hud-fs-live';
+  }
+  frag.appendChild(liveEl);
+
+  strip.style.display = count > 0 ? 'flex' : 'none';
+  strip.replaceChildren(frag);
+}
+
+function pulseHudEl(el, key) {
+  if (!el) return;
+  el.classList.add('midi-flash');
+  const prev = hudFlashTimers.get(key);
+  if (prev) clearTimeout(prev);
+  hudFlashTimers.set(key, setTimeout(() => {
+    el.classList.remove('midi-flash');
+    hudFlashTimers.delete(key);
+  }, 360));
+}
+
+export function flashHudFootswitch(ev) {
+  if (!ev) return;
+  const kind = String(ev.kind || '').toLowerCase();
+  const num = Number(ev.number);
+
+  const liveEl = document.getElementById('hud-fs-live');
+  if (liveEl) {
+    const label = `${kind.toUpperCase()} ${num}`;
+    liveEl.textContent = ev.mapped_action ? `MIDI ${label}` : `MIDI ${label}`;
+    liveEl.classList.add('show');
+    if (hudMidiLiveTimer) clearTimeout(hudMidiLiveTimer);
+    hudMidiLiveTimer = setTimeout(() => liveEl.classList.remove('show'), 900);
+  }
+
+  if (kind === 'pc' && store.setlist && store.setlist.song_mode_enabled) {
+    const pad = document.querySelector(`#hud-scenes .scene-pad[data-scene-idx="${num}"]`);
+    if (pad) pulseHudEl(pad, `pc:${num}`);
+  } else if (kind === 'cc') {
+    const chip = document.querySelector(`#hud-fs-strip .hud-fs-chip[data-fs-cc="${num}"]`);
+    if (chip) pulseHudEl(chip, `cc:${num}`);
   }
 }
 
@@ -489,6 +635,8 @@ export function renderHudTelemetry(t) {
     }
     const clrB = document.getElementById('hud-loop-clr');
     if (clrB) clrB.disabled = st === 'empty';
+    const fsLoop = document.querySelector('#hud-fs-strip .hud-fs-chip[data-fs-action="looper_rec_play"]');
+    if (fsLoop) fsLoop.classList.toggle('on', st !== 'empty' && st !== 'stopped');
   }
 
   if (store.params.tuner_enabled) {

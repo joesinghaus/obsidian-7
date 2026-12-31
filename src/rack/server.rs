@@ -4,6 +4,9 @@
 use crate::dsp::cab::{BuiltinCab, load_wav_ir};
 use crate::midi_map::MidiMap;
 use crate::preset::{ChannelBank, ObsidianPreset};
+use crate::rack::backup::{
+    MAX_BACKUP_ZIP_BYTES, export_rig_backup_zip, import_rig_backup_zip,
+};
 use crate::rack::diagnostics::{
     MAX_IR_FILE_BYTES, OfflineRenderRequest, lin_to_dbfs, render_offline_reamp,
     validate_confined_file, write_and_analyze_4tap,
@@ -112,7 +115,7 @@ const MANIFEST_JSON: &str = r##"{
 }"##;
 
 const SERVICE_WORKER_JS: &str = r#"
-const CACHE = 'obsidian7-pwa-v24';
+const CACHE = 'obsidian7-pwa-v25';
 const ASSETS = [
   '/',
   '/styles.css',
@@ -267,6 +270,13 @@ pub fn build_router(shared: Arc<RackShared>) -> Router {
         .route("/api/radio/status", get(api_radio_status))
         .route("/api/radio/silence", post(api_radio_silence))
         .route("/api/radio/enable", post(api_radio_enable))
+        .route("/api/system/power", post(api_system_power))
+        .route("/api/input/apply_global", post(api_apply_global_input_db))
+        .route("/api/backup/export", get(api_export_backup))
+        .route(
+            "/api/backup/import",
+            post(api_import_backup).layer(DefaultBodyLimit::max(MAX_BACKUP_ZIP_BYTES)),
+        )
         .route("/api/capture", post(api_capture_audio))
         .route("/api/telemetry_log", get(api_get_telemetry_log).post(api_toggle_telemetry_log))
         .route("/api/recorder", get(api_get_recorder).post(api_set_recorder))
@@ -1886,6 +1896,236 @@ async fn api_radio_enable(State(shared): State<Arc<RackShared>>) -> impl IntoRes
     )
 }
 
+#[derive(Debug, Deserialize)]
+struct ApplyGlobalInputReq {
+    input_db: f32,
+}
+
+/// Apply calibrated DI `input_db` globally (live rig + every saved user preset + every setlist scene).
+async fn api_apply_global_input_db(
+    State(shared): State<Arc<RackShared>>,
+    Json(req): Json<ApplyGlobalInputReq>,
+) -> impl IntoResponse {
+    if !req.input_db.is_finite() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Invalid input_db value" })),
+        );
+    }
+    match shared.apply_global_input_db(req.input_db) {
+        Ok((db, presets, scenes)) => {
+            shared.broadcast_notice(
+                "ok",
+                format!(
+                    "DI trim {:+.1} dB applied globally ({presets} presets, {scenes} scenes)",
+                    db
+                ),
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "input_db": db,
+                    "presets_updated": presets,
+                    "scenes_updated": scenes,
+                })),
+            )
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+/// Export complete rig configuration (`last_state.json`, `presets.json`, `setlist.json`,
+/// `midi_map.json`, and custom `.wav` cab IRs) as a single `.zip` archive.
+async fn api_export_backup(State(shared): State<Arc<RackShared>>) -> Response {
+    let shared_bg = shared.clone();
+    let res = tokio::task::spawn_blocking(move || export_rig_backup_zip(&shared_bg)).await;
+    match res {
+        Ok(Ok(bytes)) => {
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/zip"),
+            );
+            if let Ok(cd) = HeaderValue::from_str(&format!(
+                "attachment; filename=\"obsidian-7-rig-backup-{ts}.zip\""
+            )) {
+                headers.insert(header::CONTENT_DISPOSITION, cd);
+            }
+            (StatusCode::OK, headers, bytes).into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": format!("Backup task failed: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+/// Import & validate a rig backup `.zip` uploaded as raw binary bytes.
+async fn api_import_backup(
+    State(shared): State<Arc<RackShared>>,
+    body: Body,
+) -> impl IntoResponse {
+    let raw_bytes: Bytes = match axum::body::to_bytes(body, MAX_BACKUP_ZIP_BYTES).await {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(serde_json::json!({ "ok": false, "error": format!("Upload too large: {e}") })),
+            );
+        }
+    };
+
+    let shared_bg = shared.clone();
+    let res = tokio::task::spawn_blocking(move || import_rig_backup_zip(&shared_bg, &raw_bytes))
+        .await;
+    match res {
+        Ok(Ok(summary)) => {
+            shared.broadcast_notice(
+                "ok",
+                format!(
+                    "Rig restored ({} presets, {} songs, {} IRs)",
+                    summary.presets_count, summary.songs_count, summary.irs_count
+                ),
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::to_value(summary).unwrap_or_else(|_| serde_json::json!({"ok": true}))),
+            )
+        }
+        Ok(Err(e)) => {
+            let status = if e.contains("Read-Only Gig Mode") {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, Json(serde_json::json!({ "ok": false, "error": e })))
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": format!("Restore task failed: {e}") })),
+        ),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SystemPowerReq {
+    action: String,
+    #[serde(default)]
+    confirm: bool,
+}
+
+/// Confirmed safe shutdown or reboot of the Raspberry Pi 5 (requires explicit `confirm: true`).
+async fn api_system_power(
+    State(shared): State<Arc<RackShared>>,
+    Json(req): Json<SystemPowerReq>,
+) -> impl IntoResponse {
+    if !req.confirm {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Explicit confirmation required"
+            })),
+        );
+    }
+    let action = req.action.trim().to_ascii_lowercase();
+    if action != "poweroff" && action != "reboot" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Action must be 'poweroff' or 'reboot'"
+            })),
+        );
+    }
+
+    shared.save_last_state();
+
+    #[cfg(target_os = "linux")]
+    {
+        let is_poweroff = action == "poweroff";
+        let notice = if is_poweroff {
+            "Shutting down Raspberry Pi cleanly — wait for green LED to stop blinking before unplugging."
+        } else {
+            "Rebooting Raspberry Pi cleanly — reconnect in ~15 seconds."
+        };
+        shared.broadcast_notice("warn", notice);
+
+        let shared_bg = shared.clone();
+        let action_bg = action.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(550)).await;
+            let res = tokio::task::spawn_blocking(move || {
+                let r1 = std::process::Command::new("sudo")
+                    .args(["-n", "systemctl", &action_bg])
+                    .status();
+                if matches!(r1, Ok(s) if s.success()) {
+                    return Ok(());
+                }
+                let r2 = std::process::Command::new("sudo")
+                    .args(["-n", &action_bg])
+                    .status();
+                if matches!(r2, Ok(s) if s.success()) {
+                    Ok(())
+                } else {
+                    Err(format!("systemctl={r1:?}, {action_bg}={r2:?}"))
+                }
+            })
+            .await;
+            if let Ok(Err(detail)) = res {
+                eprintln!("System power '{action}' failed: {detail}");
+                shared_bg.broadcast_notice(
+                    "err",
+                    format!("Power {action} failed — refresh /etc/sudoers.d/obsidian-rfkill on the Pi"),
+                );
+            }
+        });
+
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "simulated": false,
+                "action": action,
+                "message": notice
+            })),
+        )
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let msg = if action == "poweroff" {
+            "Safe Shutdown simulated on desktop (on Raspberry Pi 5 this cleanly powers off the board)."
+        } else {
+            "Reboot simulated on desktop (on Raspberry Pi 5 this cleanly reboots the board)."
+        };
+        shared.broadcast_notice("ok", msg);
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "simulated": true,
+                "action": action,
+                "message": msg
+            })),
+        )
+    }
+}
+
 async fn ws_upgrade(
     ws: WebSocketUpgrade,
     State(shared): State<Arc<RackShared>>,
@@ -2937,5 +3177,73 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn system_power_requires_confirm_and_backup_and_input_apply_work() {
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_server_usability_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (shared, _rx, _rec) = RackShared::new_in_dir(dir.clone());
+
+        // Power endpoint must reject unconfirmed requests and invalid actions
+        let unconfirmed = api_system_power(
+            State(shared.clone()),
+            Json(SystemPowerReq {
+                action: "poweroff".to_string(),
+                confirm: false,
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(unconfirmed.status(), StatusCode::BAD_REQUEST);
+
+        let bad_action = api_system_power(
+            State(shared.clone()),
+            Json(SystemPowerReq {
+                action: "format_disk".to_string(),
+                confirm: true,
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(bad_action.status(), StatusCode::BAD_REQUEST);
+
+        // Apply global input trim endpoint updates live RT params & saved presets
+        shared.save_user_preset("StageRhy").unwrap();
+        let cal_resp = api_apply_global_input_db(
+            State(shared.clone()),
+            Json(ApplyGlobalInputReq { input_db: 5.0 }),
+        )
+        .await
+        .into_response();
+        assert_eq!(cal_resp.status(), StatusCode::OK);
+        assert!((shared.try_read_rt_params().unwrap().input_db - 5.0).abs() < 1e-5);
+
+        // Export backup ZIP -> import into fresh config dir
+        let exp = api_export_backup(State(shared.clone())).await;
+        assert_eq!(exp.status(), StatusCode::OK);
+        let zip_bytes = axum::body::to_bytes(exp.into_body(), MAX_BACKUP_ZIP_BYTES)
+            .await
+            .unwrap();
+        assert!(zip_bytes.starts_with(b"PK\x03\x04"));
+
+        let dir2 = dir.with_extension("restore");
+        let _ = std::fs::remove_dir_all(&dir2);
+        let (shared2, _rx2, _rec2) = RackShared::new_in_dir(dir2.clone());
+        let imp = api_import_backup(State(shared2.clone()), Body::from(zip_bytes))
+            .await
+            .into_response();
+        assert_eq!(imp.status(), StatusCode::OK);
+        assert!((shared2.params.read().unwrap().input_db - 5.0).abs() < 1e-5);
+        assert!(shared2.presets.read().unwrap().contains_key("StageRhy"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 }

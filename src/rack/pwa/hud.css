@@ -386,6 +386,85 @@ body.hud-mode .accent-bar { position: fixed; top: 0; left: 0; right: 0; z-index:
   font-size: 7.5px; font-family: ui-monospace, monospace; color: #73788b; flex-shrink: 0;
 }
 
+/* Live MIDI Footswitch Cheat-Sheet Strip */
+.hud-fs-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 3px;
+  background: #08090d;
+  border: 1px solid #222532;
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.hud-fs-strip::-webkit-scrollbar { display: none; }
+.hud-fs-tag {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 8px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #6f7589;
+  padding-right: 4px;
+  border-right: 1px solid #232634;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.hud-fs-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 2px;
+  border: 1px solid #262936;
+  background: #10121a;
+  color: #9ba1b4;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.12s, background 0.12s, color 0.12s, box-shadow 0.12s;
+}
+.hud-fs-chip .fs-cc {
+  color: #687088;
+  font-size: 8px;
+  font-weight: 900;
+}
+.hud-fs-chip.on {
+  border-color: var(--fs-col, var(--fx));
+  color: #f4f6fb;
+  background: color-mix(in srgb, var(--fs-col, var(--fx)) 18%, #0f1118);
+  box-shadow: inset 0 0 8px color-mix(in srgb, var(--fs-col, var(--fx)) 24%, transparent);
+}
+.hud-fs-chip.on .fs-cc {
+  color: var(--fs-col, var(--fx));
+}
+.hud-fs-chip.midi-flash,
+.hud-scenes .scene-pad.midi-flash {
+  border-color: #ffffff !important;
+  box-shadow: 0 0 14px rgba(255, 255, 255, 0.72), inset 0 0 12px rgba(255, 255, 255, 0.28) !important;
+}
+.hud-fs-live {
+  margin-left: auto;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 8.5px;
+  font-weight: 900;
+  color: #4cd982;
+  padding: 2px 6px;
+  border-radius: 2px;
+  background: rgba(60, 212, 126, 0.14);
+  border: 1px solid rgba(60, 212, 126, 0.45);
+  white-space: nowrap;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 0.22s ease;
+}
+.hud-fs-live.show { opacity: 1; }
+
 .hud-scenes {
   display: grid; grid-template-columns: repeat(var(--hud-cols, 4), 1fr); gap: 6px; flex-shrink: 0;
 }
@@ -465,6 +544,7 @@ body.hud-mode .accent-bar { position: fixed; top: 0; left: 0; right: 0; z-index:
   }
   .hud-top,
   .hud-main,
+  .hud-fs-strip,
   .hud-scenes {
     width: 100%;
     max-width: 1640px;
@@ -632,6 +712,16 @@ body.hud-mode .accent-bar { position: fixed; top: 0; left: 0; right: 0; z-index:
     font-size: clamp(9.5px, 0.78vw, 11.5px);
   }
 
+  .hud-fs-strip {
+    padding: 6px 10px;
+    gap: 6px;
+    border-radius: 5px;
+  }
+  .hud-fs-tag { font-size: 10px; padding-right: 8px; }
+  .hud-fs-chip { padding: 4px 9px; font-size: 11px; gap: 5px; border-radius: 3px; }
+  .hud-fs-chip .fs-cc { font-size: 9.5px; }
+  .hud-fs-live { font-size: 10.5px; padding: 3px 8px; }
+
   .hud-scenes { gap: clamp(8px, 0.8vw, 12px); }
   .hud-scenes .scene-pad {
     min-height: clamp(78px, 9.5vh, 106px);
@@ -686,43 +776,62 @@ body.hud-mode .accent-bar { position: fixed; top: 0; left: 0; right: 0; z-index:
   .hud-click-btn { padding: 3px 7px; font-size: 9px; }
 
   .hud-main {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto 1fr;
+    display: flex;
+    flex-direction: column;
     gap: 6px;
   }
-  .hud-panel { padding: 7px 9px; gap: 5px; }
+  .hud-panel { padding: 8px 9px; gap: 6px; }
+  .hud-hero-panel { flex: 1 1 auto; justify-content: space-between; }
+  .hud-telemetry-panel { flex: 0 0 auto; }
+  .rack-hud.tuner-open .hud-hero-panel { flex: 0 0 auto; }
+  .rack-hud.tuner-open .hud-telemetry-panel { flex: 1 1 auto; }
 
   .hud-song-bar { padding: 5px 7px; gap: 7px; }
   .hud-step-btn { width: 32px; height: 32px; font-size: 13px; }
-  .hud-song-top { font-size: 8.3px; gap: 4px; letter-spacing: 0.02em; }
+  .hud-song-top { font-size: 8.5px; gap: 4px; letter-spacing: 0.02em; }
   .hud-song-idx { white-space: nowrap; flex-shrink: 0; }
   .hud-song-meta { overflow: hidden; text-overflow: ellipsis; }
   .hud-song-title { font-size: 18px; }
 
-  .hud-ch-display { padding: 8px 12px; gap: 8px; }
-  .hud-ch-name { font-size: 30px; letter-spacing: 0.05em; }
-  .hud-scene-active { font-size: 12.5px; }
-  .hud-rig-line { font-size: 9.5px; }
+  .hud-ch-display {
+    flex: 1 1 auto;
+    min-height: 58px;
+    max-height: 112px;
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .hud-ch-name { font-size: clamp(32px, 8.6vw, 42px); letter-spacing: 0.05em; }
+  .hud-scene-active { font-size: 13px; }
+  .hud-rig-line { font-size: 10px; }
 
   .hud-chain { grid-template-columns: repeat(4, 1fr); gap: 4px; }
   .hud-led { padding: 6px 4px; font-size: 9px; }
 
-  .hud-meters { flex: 0 0 auto; gap: 5px; padding: 1px 0 2px; }
+  .hud-meters { flex: 0 0 auto; gap: 5px; padding: 1px 0 3px; }
   .hud-m-row { grid-template-columns: 54px 1fr 62px; font-size: 10px; }
-  .hud-m-track { height: 13px; }
+  .hud-m-track { height: 14px; }
   .hud-next-strip { padding: 5px 8px; font-size: 10px; }
 
-  .hud-tone-row { flex: 1; min-height: 0; grid-template-columns: 1.15fr 1fr; gap: 6px; padding-top: 7px; }
+  .hud-tone-row {
+    flex: 0 0 auto;
+    height: clamp(106px, 14.5vh, 132px);
+    grid-template-columns: 1.18fr 1fr;
+    gap: 6px;
+    padding-top: 7px;
+  }
   .hud-knobs { gap: 4px; }
-  .hud-knob { padding: 4px 4px; }
-  .hud-knob span { font-size: 8px; }
-  .hud-knob strong { font-size: 15px; }
+  .hud-knob { padding: 4px 4px; gap: 2px; }
+  .hud-knob span { font-size: 8.5px; }
+  .hud-knob strong { font-size: 17px; }
   .hud-mini-eq { padding: 5px 6px 4px; }
   .hud-mini-eq-lbls { font-size: 8px; }
 
+  .hud-fs-strip { padding: 4px 6px; gap: 4px; }
+  .hud-fs-chip { padding: 3px 6px; font-size: 8.8px; }
+
   .hud-scenes { grid-template-columns: 1fr 1fr; gap: 6px; }
   .hud-scenes[data-sc-count="1"] { grid-template-columns: 1fr; }
-  .hud-scenes .scene-pad { min-height: 76px; padding: 10px 10px 9px 14px; }
+  .hud-scenes .scene-pad { min-height: clamp(74px, 9.6vh, 94px); padding: 10px 10px 9px 14px; }
   .hud-scenes .sc-name { font-size: 15px; margin-top: 3px; }
   .hud-scenes .sc-sub { font-size: 10px; margin-top: 3px; }
 
@@ -754,7 +863,7 @@ body.hud-mode .accent-bar { position: fixed; top: 0; left: 0; right: 0; z-index:
   .hud-step-btn { width: 26px; height: 26px; font-size: 11px; }
   .hud-song-title { font-size: 15px; }
   .hud-next-strip { padding: 3px 7px; font-size: 9px; }
-  .hud-ch-display { padding: 5px 10px; gap: 6px; overflow: hidden; }
+  .hud-ch-display { min-height: 44px; max-height: 62px; padding: 5px 10px; gap: 6px; overflow: hidden; }
   .hud-ch-name { font-size: 26px; }
   .hud-ch-sub { gap: 2px; }
   .hud-scene-active { font-size: 11.5px; line-height: 1.1; }
@@ -768,11 +877,13 @@ body.hud-mode .accent-bar { position: fixed; top: 0; left: 0; right: 0; z-index:
   .hud-loop-mini { padding: 3px 5px; font-size: 8px; }
   .hud-chain { gap: 3px; }
   .hud-led { padding: 4px 3px; font-size: 8.5px; }
-  .hud-meters { gap: 4px; padding: 0; }
-  .hud-m-track { height: 11px; }
-  .hud-tone-row { padding-top: 6px; }
+  .hud-meters { gap: 3px; padding: 0; }
+  .hud-m-track { height: 10px; }
+  .hud-tone-row { height: 84px; padding-top: 5px; }
   .hud-knob strong { font-size: 13px; }
-  .hud-scenes .scene-pad { min-height: 50px; padding: 5px 8px 5px 11px; }
+  .hud-fs-strip { padding: 2px 5px; gap: 3px; }
+  .hud-fs-chip { padding: 2px 5px; font-size: 8px; }
+  .hud-scenes .scene-pad { min-height: 48px; padding: 5px 8px 5px 11px; }
   .hud-scenes .sc-name { font-size: 12.5px; }
   .hud-scenes[data-sc-tier="compact"] .scene-pad,
   .hud-scenes[data-sc-tier="scroll"] .scene-pad { min-height: 34px; padding: 3px 7px 3px 10px; }
@@ -783,5 +894,37 @@ body.hud-mode .accent-bar { position: fixed; top: 0; left: 0; right: 0; z-index:
   .hud-scenes[data-sc-tier="compact"] .sc-sub,
   .hud-scenes[data-sc-tier="scroll"] .sc-sub { font-size: 8px; margin-top: 0; }
   .hud-scenes[data-sc-tier="scroll"] { max-height: 126px; }
+}
+
+/* Compact Mobile Landscape HUD (e.g. 844x390) — ensures both FX rows & PEDALS strip fit with zero clip */
+@media (orientation: landscape) and (max-height: 460px) {
+  .rack-hud { padding: 4px max(8px, env(safe-area-inset-right, 0px)) max(5px, env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px)); gap: 4px; }
+  .hud-top { padding: 3px 8px; }
+  .hud-main { gap: 5px; }
+  .hud-panel { padding: 5px 8px; gap: 4px; }
+  .hud-panel::before, .hud-panel::after { display: none; }
+  .hud-song-bar { padding: 3px 6px; gap: 6px; }
+  .hud-step-btn { width: 24px; height: 24px; font-size: 11px; }
+  .hud-song-title { font-size: 14px; }
+  .hud-next-strip { padding: 3px 7px; font-size: 9px; }
+  .hud-ch-display { padding: 4px 10px; gap: 8px; }
+  .hud-ch-name { font-size: 30px; }
+  .hud-scene-active { font-size: 12px; }
+  .hud-rig-line { font-size: 9.5px; }
+  .hud-click-btn { padding: 2px 6px; font-size: 9px; }
+  .hud-looper-bar { padding: 2px 5px; gap: 4px; }
+  .hud-loop-main { padding: 2px 7px; font-size: 8.5px; }
+  .hud-loop-track { height: 17px; }
+  .hud-loop-mini { padding: 2px 5px; font-size: 8.5px; }
+  .hud-chain { gap: 3px; }
+  .hud-led { padding: 4px 2px; font-size: 8.5px; }
+  .hud-meters { gap: 4px; padding: 0; }
+  .hud-m-track { height: 11px; }
+  .hud-tone-row { padding-top: 6px; }
+  .hud-fs-strip { padding: 2px 6px; gap: 4px; }
+  .hud-fs-chip { padding: 2px 5px; font-size: 8.5px; }
+  .hud-scenes .scene-pad { min-height: 46px; padding: 4px 8px 4px 11px; }
+  .hud-scenes .sc-name { font-size: 12px; margin-top: 1px; }
+  .hud-scenes .sc-sub { font-size: 8.5px; margin-top: 1px; }
 }
 

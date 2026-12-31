@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod diagnostics;
 pub mod engine;
 pub mod fcb1010;

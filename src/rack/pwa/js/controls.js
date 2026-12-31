@@ -1,7 +1,7 @@
 // Amp, Mark V 5-band GEQ, Dual-Cab, Stereo FX, Presets, and live Telemetry rendering.
 
 import { renderHudState, renderHudTelemetry } from './hud.js';
-import { refreshRecorder, syncRecorderTelemetry } from './io.js';
+import { feedDiCalibrationTelemetry, refreshRecorder, syncRecorderTelemetry } from './io.js';
 import { renderStage } from './setlist.js';
 import {
   ACCENTS,
@@ -358,6 +358,7 @@ export function renderState() {
 }
 
 export function renderTelemetry(t) {
+  feedDiCalibrationTelemetry(t.in_peak, t.in_peak_hold);
   const mIn = document.getElementById('m-in');
   const mOut = document.getElementById('m-out');
   const pIn = peakPct(t.in_peak);

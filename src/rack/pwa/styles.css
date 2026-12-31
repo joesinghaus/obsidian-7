@@ -549,6 +549,10 @@ input[type="range"]:disabled { opacity: 0.42; cursor: not-allowed; }
 .cap-banner.analyzing {
   background: rgba(76, 201, 240, 0.12); border-color: #4cc9f0; color: #bae6fd;
 }
+.cap-banner.ok {
+  background: rgba(60, 212, 126, 0.14); border-color: #3cd47e; color: #bbf7d0;
+}
+.cap-banner.ok .cap-progress-fill { background: #3cd47e; width: 100%; }
 @keyframes rec-border-pulse {
   0%, 100% { box-shadow: 0 0 0 0 rgba(232, 36, 54, 0.35); }
   50% { box-shadow: 0 0 12px 1px rgba(232, 36, 54, 0.65); }
@@ -709,6 +713,7 @@ input[type="range"]:disabled { opacity: 0.42; cursor: not-allowed; }
   #page-io .preset-item { padding: 5px 8px; margin-top: 4px; font-size: 12px; }
   #page-io .text-in { padding: 5px 8px; font-size: 12px; }
   #page-io #recorder-card { grid-column: 1 / -1; order: 6; }
+  #page-io #system-backup-card { grid-column: 1 / -1; order: 5; }
   #page-io #midi-studio-card { grid-column: 1 / -1; order: 7; }
 
   .toast { bottom: 14px; left: calc(50% + 32px); }
@@ -1395,4 +1400,64 @@ input[type="range"]:disabled { opacity: 0.42; cursor: not-allowed; }
   .looper-controls { grid-template-columns: 1.5fr 1fr 1fr 1fr; gap: 5px; }
   .looper-main-btn { padding: 10px 6px; font-size: 11px; }
   .looper-act-btn { padding: 9px 4px; font-size: 9.5px; }
+}
+
+/* =========================================================================
+   PI POWER CONTROLS, RIG BACKUP & CONFIRMATION MODAL
+   ========================================================================= */
+.sys-power-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sys-power-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.sys-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 220;
+  background: rgba(4, 5, 8, 0.82);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+.sys-modal-card {
+  width: 100%;
+  max-width: 380px;
+  background: linear-gradient(180deg, #1b1d26 0%, #101118 100%);
+  border: 1px solid #44495e;
+  border-top: 2px solid #e82436;
+  border-radius: 6px;
+  padding: 16px 16px 14px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.85);
+}
+.sys-modal-title {
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #ffffff;
+  margin-bottom: 8px;
+}
+.sys-modal-body {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #c5cad8;
+  margin-bottom: 14px;
+}
+.sys-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.sys-modal-actions .pill {
+  padding: 8px 14px;
+  font-size: 11px;
 }

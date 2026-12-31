@@ -1070,7 +1070,32 @@ fn alsa_card_ids_matching_hint(cards: &[(String, String, String)], hint: &str) -
         .collect()
 }
 
-/// Check if a `cpal` device name matches a user `--audio-device <hint>` directly OR via
+/// Split a comma-separated `--audio-device` priority list (e.g. `"M4,Scarlett,USB"`) into
+/// ordered trimmed non-empty hints (earlier entries win).
+fn parse_device_hints(hint: &str) -> Vec<&str> {
+    hint.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Return the 0-based priority tier of the first hint in `hint` (comma-separated) that matches
+/// `name` directly OR via `/proc/asound/cards` ALSA `CARD=<id>`.
+fn device_hint_match_tier(
+    name: &str,
+    hint: &str,
+    cards: &[(String, String, String)],
+) -> Option<usize> {
+    for (tier, single) in parse_device_hints(hint).into_iter().enumerate() {
+        let alsa_ids = alsa_card_ids_matching_hint(cards, single);
+        if device_matches_hint(name, single, &alsa_ids) {
+            return Some(tier);
+        }
+    }
+    None
+}
+
+/// Check if a `cpal` device name matches a single `--audio-device <hint>` directly OR via
 /// Linux ALSA `CARD=<id>` resolved from `/proc/asound/cards` (e.g. `"Scarlett"` -> `CARD=USB`).
 fn device_matches_hint(name: &str, hint: &str, alsa_card_ids: &[String]) -> bool {
     let needle = hint.trim().to_lowercase();
@@ -1183,8 +1208,7 @@ pub fn is_safe_auto_input_device(
     }
     if let Some(hint) = device_hint {
         let cards = read_proc_asound_cards();
-        let alsa_ids = alsa_card_ids_matching_hint(&cards, hint);
-        if device_matches_hint(in_name, hint, &alsa_ids) {
+        if device_hint_match_tier(in_name, hint, &cards).is_some() {
             return true;
         }
     }
@@ -1202,8 +1226,8 @@ pub fn is_safe_auto_input_device(
     in_l.is_empty() || in_l != out_l
 }
 
-/// Return ranked audio device candidates (best ALSA PCM alias first):
-/// 1. Explicit `--audio-device <substring>` if provided (matches direct name OR `/proc/asound/cards` ALSA `CARD=<id>`)
+/// Return ranked audio device candidates `(device, matched_hint_tier)` (highest priority first):
+/// 1. Explicit `--audio-device <hint1,hint2,...>` if provided (priority-ordered, matches direct name OR `/proc/asound/cards` ALSA `CARD=<id>`)
 /// 2. Auto-prefer USB pro-audio interfaces (MOTU M4/M2, UMC404HD, Scarlett, Audient, SSL) over HDMI/built-in
 /// 3. OS default device fallback (skipped when `require_hint` is true so we keep watching for `M4`)
 fn pick_device_candidates<I: Iterator<Item = cpal::Device>>(
@@ -1212,25 +1236,22 @@ fn pick_device_candidates<I: Iterator<Item = cpal::Device>>(
     hint: Option<&str>,
     require_hint: bool,
     cards: &[(String, String, String)],
-) -> Vec<(cpal::Device, bool)> {
+) -> Vec<(cpal::Device, Option<usize>)> {
     let list: Vec<cpal::Device> = devices.map(|it| it.collect()).unwrap_or_default();
 
     if let Some(h) = hint {
-        let alsa_ids = alsa_card_ids_matching_hint(cards, h);
-        let mut matches: Vec<(u8, cpal::Device)> = list
+        let mut matches: Vec<(usize, u8, cpal::Device)> = list
             .iter()
             .filter_map(|d| {
                 let name = d.name().ok()?;
-                if !device_matches_hint(&name, h, &alsa_ids) {
-                    return None;
-                }
+                let tier = device_hint_match_tier(&name, h, cards)?;
                 let rank = alsa_pcm_rank(&name)?;
-                Some((rank, d.clone()))
+                Some((tier, rank, d.clone()))
             })
             .collect();
-        matches.sort_by_key(|(rank, _)| *rank);
+        matches.sort_by_key(|(tier, rank, _)| (*tier, *rank));
         if !matches.is_empty() {
-            return matches.into_iter().map(|(_, d)| (d, true)).collect();
+            return matches.into_iter().map(|(tier, _, d)| (d, Some(tier))).collect();
         }
         if require_hint {
             return Vec::new();
@@ -1262,12 +1283,12 @@ fn pick_device_candidates<I: Iterator<Item = cpal::Device>>(
         .collect();
     pro_matches.sort_by_key(|(rank, _)| *rank);
     if !pro_matches.is_empty() {
-        return pro_matches.into_iter().map(|(_, d)| (d, false)).collect();
+        return pro_matches.into_iter().map(|(_, d)| (d, None)).collect();
     }
 
     default_dev
         .or_else(|| list.into_iter().next())
-        .map(|d| vec![(d, false)])
+        .map(|d| vec![(d, None)])
         .unwrap_or_default()
 }
 
@@ -1343,7 +1364,7 @@ struct ActiveAudioSession {
     _out_stream: cpal::Stream,
     device_name: String,
     is_pro: bool,
-    matched_hint: bool,
+    matched_hint_tier: Option<usize>,
     broken: Arc<AtomicBool>,
     callbacks: Arc<AtomicU64>,
     last_callbacks: u64,
@@ -1470,12 +1491,17 @@ pub fn start_hardware(
                         drop_audio_reason = Some(format!("Audio unplugged: {}", sess.device_name));
                     } else if sess.stall_ticks >= 3 {
                         drop_audio_reason = Some(format!("Audio stream stalled on {}", sess.device_name));
-                    } else if !sess.matched_hint {
+                    } else if sess.matched_hint_tier != Some(0) {
                         if let Some(ref hint) = opts.device_hint {
-                            if sound_card_hint_ready(Some(hint))
-                                && any_device_matches(host.output_devices().ok(), hint)
+                            let hints = parse_device_hints(hint);
+                            let upper = sess.matched_hint_tier.unwrap_or(hints.len());
+                            let higher = hints[..upper].join(",");
+                            if !higher.is_empty()
+                                && sound_card_hint_ready(Some(&higher))
+                                && any_device_matches(host.output_devices().ok(), &higher)
                             {
-                                drop_audio_reason = Some(format!("Preferred audio '{hint}' appeared"));
+                                drop_audio_reason =
+                                    Some(format!("Preferred audio '{higher}' appeared"));
                             }
                         } else if !sess.is_pro && any_pro_device_present(host.output_devices().ok()) {
                             drop_audio_reason = Some("USB audio interface plugged in".to_string());
@@ -1626,12 +1652,14 @@ fn active_output_still_present(host: &cpal::Host, device_name: &str) -> bool {
 
 fn any_device_matches<I: Iterator<Item = cpal::Device>>(devices: Option<I>, hint: &str) -> bool {
     let cards = read_proc_asound_cards();
-    let alsa_ids = alsa_card_ids_matching_hint(&cards, hint);
     devices
         .map(|it| {
             it.into_iter().any(|d| {
                 d.name()
-                    .map(|n| alsa_pcm_rank(&n).is_some() && device_matches_hint(&n, hint, &alsa_ids))
+                    .map(|n| {
+                        alsa_pcm_rank(&n).is_some()
+                            && device_hint_match_tier(&n, hint, &cards).is_some()
+                    })
                     .unwrap_or(false)
             })
         })
@@ -1980,7 +2008,7 @@ fn open_audio_session(
     // alive gets `EBUSY` on `hw:CARD=...,DEV=0`! So always try opening capture directly on `&out_dev`
     // first (taking its already-opened capture handle), and only enumerate separate `host.input_devices()`
     // if `&out_dev` is playback-only (e.g. macOS headphones out + USB interface in).
-    for (out_dev, matched_hint) in out_candidates {
+    for (out_dev, matched_hint_tier) in out_candidates {
         let dev_name = out_dev.name().unwrap_or_else(|_| "Default Audio".to_string());
         let display_name = friendly_alsa_display_name(&dev_name, &cards);
         let is_pro = is_pro_audio_name(&dev_name) || is_pro_audio_name(&display_name);
@@ -2213,7 +2241,7 @@ fn open_audio_session(
             _out_stream: out_stream,
             device_name: dev_name,
             is_pro,
-            matched_hint,
+            matched_hint_tier,
             broken,
             callbacks,
             last_callbacks: 0,
@@ -2279,8 +2307,14 @@ fn linux_sound_card_ready(hint: Option<&str>) -> bool {
         return false;
     }
     if let Some(h) = hint {
-        let needle = h.to_lowercase();
-        cards.to_lowercase().contains(&needle)
+        let lower = cards.to_lowercase();
+        let hints = parse_device_hints(h);
+        if hints.is_empty() {
+            return true;
+        }
+        hints
+            .into_iter()
+            .any(|needle| lower.contains(&needle.to_lowercase()))
     } else {
         true
     }
@@ -3116,6 +3150,20 @@ mod tests {
         assert_eq!(
             friendly_alsa_display_name("hw:CARD=USB,DEV=0", &cards),
             "Scarlett 4i4 USB [hw:CARD=USB,DEV=0]"
+        );
+
+        // Comma-separated priority hints: M4 beats Scarlett/USB, HDMI matches neither
+        assert_eq!(
+            device_hint_match_tier("hw:CARD=M4,DEV=0", "M4,Scarlett", &cards),
+            Some(0)
+        );
+        assert_eq!(
+            device_hint_match_tier("hw:CARD=USB,DEV=0", "M4,Scarlett", &cards),
+            Some(1)
+        );
+        assert_eq!(
+            device_hint_match_tier("hw:CARD=vc4hdmi0,DEV=0", "M4,Scarlett", &cards),
+            None
         );
     }
 }

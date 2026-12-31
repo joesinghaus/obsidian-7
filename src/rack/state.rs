@@ -1181,7 +1181,8 @@ impl RackShared {
             let prev_ch = ChannelBank::canonical_channel(&p.tone.channel);
             *preserved_bank.get_mut(prev_ch) = p.tone.capture_channel_strip();
 
-            // Preserve soundcheck FOH/IEM routing, trims, mutes, live swell, click & utility modes.
+            // Preserve global DI input calibration, soundcheck FOH/IEM routing, trims, mutes, live swell, click & utility modes.
+            let input_db = p.input_db;
             let foh_trim_db = p.foh_trim_db;
             let foh_room_thump = p.foh_room_thump;
             let foh_mute = p.foh_mute;
@@ -1197,6 +1198,7 @@ impl RackShared {
             let reamp_captured_di = p.reamp_captured_di;
 
             let mut next = loaded;
+            next.input_db = input_db;
             next.foh_trim_db = foh_trim_db;
             next.foh_room_thump = foh_room_thump;
             next.foh_mute = foh_mute;
@@ -1352,11 +1354,13 @@ impl RackShared {
         let cab_b = preset.builtin_cab_b_enum();
         let ch_tag = preset.channel.clone();
         if let Ok(mut p) = self.params.write() {
+            let input_db = p.input_db;
             let prev_ch = ChannelBank::canonical_channel(&p.tone.channel).to_string();
             let prev_strip = p.tone.capture_channel_strip();
             *p.channel_bank.get_mut(&prev_ch) = prev_strip;
 
             p.tone = preset;
+            p.tone.input_db = input_db;
             p.clamp_all();
             let strip = p.tone.capture_channel_strip();
             let ch = p.tone.channel.clone();
@@ -1379,7 +1383,9 @@ impl RackShared {
         let cab_b = default_tone.builtin_cab_b_enum();
         let ch_tag = default_tone.channel.clone();
         if let Ok(mut p) = self.params.write() {
+            let input_db = p.input_db;
             p.tone = default_tone;
+            p.tone.input_db = input_db;
             p.channel_bank = ChannelBank::default();
             p.bpm = 120.0;
             p.swell_pedal = 1.0;
@@ -1393,6 +1399,116 @@ impl RackShared {
         self.load_builtin_cab(cab);
         self.load_builtin_cab_b(cab_b);
         self.save_last_state();
+        self.broadcast_state();
+    }
+
+    /// Set the calibrated DI `input_db` globally and stamp it into every saved user preset
+    /// and every setlist song scene so exported patches and DAW presets match your active guitar.
+    pub fn apply_global_input_db(&self, input_db: f32) -> Result<(f32, usize, usize), String> {
+        let clamped = if input_db.is_finite() {
+            (input_db.clamp(-18.0, 18.0) * 2.0).round() / 2.0
+        } else {
+            0.0
+        };
+        if let Ok(mut p) = self.params.write() {
+            p.input_db = clamped;
+            p.clamp_all();
+        }
+        self.publish_rt_params();
+        self.save_last_state();
+
+        let mut presets_updated = 0usize;
+        if let Ok(mut map) = self.presets.write() {
+            for preset in map.values_mut() {
+                preset.input_db = clamped;
+                presets_updated += 1;
+            }
+            if presets_updated > 0 {
+                let _ = save_presets_disk(&self.presets_path, &map);
+            }
+        }
+
+        let mut scenes_updated = 0usize;
+        if let Ok(mut sl) = self.setlist.write() {
+            for song in &mut sl.songs {
+                for scene in &mut song.scenes {
+                    scene.params.input_db = clamped;
+                    scenes_updated += 1;
+                }
+            }
+            if scenes_updated > 0 {
+                let _ = save_setlist_disk(&self.setlist_path, &sl);
+            }
+        }
+
+        self.broadcast_state();
+        Ok((clamped, presets_updated, scenes_updated))
+    }
+
+    /// Reload `last_state.json`, `presets.json`, `setlist.json`, `midi_map.json`, and active cab IRs
+    /// from disk after restoring a rig backup `.zip`.
+    pub fn reload_from_backup_disk(&self) {
+        let mut loaded_params = load_last_state_disk(&self.last_state_path);
+        loaded_params.demo_loop = false;
+        loaded_params.reamp_captured_di = false;
+        loaded_params.tuner_enabled = false;
+        loaded_params.click_enabled = false;
+        loaded_params.clamp_all();
+
+        let cab = loaded_params.builtin_cab_enum();
+        let custom_ir = loaded_params.custom_ir_path.clone();
+        let cab_b = loaded_params.builtin_cab_b_enum();
+        let custom_ir_b = loaded_params.custom_ir_b_path.clone();
+        let loaded_channel = loaded_params.channel.clone();
+
+        let loaded_presets = load_presets_disk(&self.presets_path);
+        let loaded_setlist = load_setlist_disk(&self.setlist_path);
+        let loaded_midi = MidiMap::load_or_default(&self.midi_map_path);
+        let compiled_midi = loaded_midi.compile();
+
+        if let Ok(mut p) = self.params.write() {
+            *p = loaded_params;
+        }
+        if let Ok(mut m) = self.presets.write() {
+            *m = loaded_presets;
+        }
+        if let Ok(mut s) = self.setlist.write() {
+            *s = loaded_setlist;
+        }
+        if let Ok(mut mm) = self.midi_map.write() {
+            *mm = loaded_midi;
+        }
+        if let Ok(mut cm) = self.compiled_midi_map.write() {
+            *cm = compiled_midi;
+        }
+
+        self.publish_rt_params();
+        self.recorder.set_channel_tag(&loaded_channel);
+        let sr = self
+            .telemetry
+            .sample_rate
+            .load(Ordering::Relaxed)
+            .max(8000.0) as f64;
+        if let Some(ref path_str) = custom_ir {
+            if let Ok(ir) = load_wav_ir(std::path::Path::new(path_str), sr) {
+                self.push_ir(ir.samples);
+            } else {
+                self.clear_stale_custom_ir_a(cab);
+                self.load_builtin_cab(cab);
+            }
+        } else {
+            self.load_builtin_cab(cab);
+        }
+        if let Some(ref path_str) = custom_ir_b {
+            if let Ok(ir_b) = load_wav_ir(std::path::Path::new(path_str), sr) {
+                self.push_ir_b(ir_b.samples);
+            } else {
+                self.clear_stale_custom_ir_b(cab_b);
+                self.load_builtin_cab_b(cab_b);
+            }
+        } else {
+            self.load_builtin_cab_b(cab_b);
+        }
         self.broadcast_state();
     }
 
@@ -1442,7 +1558,8 @@ impl RackShared {
             let prev_align = p.cab_auto_align;
             let live_bpm = p.bpm;
 
-            // Preserve soundcheck FOH/IEM trims, routing & IEM click across every song/scene change!
+            // Preserve global DI input trim, soundcheck FOH/IEM trims, routing & IEM click across every song/scene change!
+            target.input_db = p.input_db;
             target.foh_trim_db = p.foh_trim_db;
             target.foh_room_thump = p.foh_room_thump;
             target.foh_mute = p.foh_mute;
@@ -3248,6 +3365,43 @@ mod tests {
         );
         assert!(saved_ir.is_file(), "existing valid IR must not be deleted");
         assert_eq!(std::fs::read(&saved_ir).unwrap(), wav_bytes);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn input_db_stays_global_across_presets_and_scenes_and_applies_to_all() {
+        let dir = std::env::temp_dir().join("obsidian7_global_input_db_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (shared, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+
+        // Save a user preset with 0.0 dB input trim
+        shared.save_user_preset("OldPatch").unwrap();
+
+        // Calibrate global DI trim to +4.5 dB
+        let (db, presets_n, scenes_n) = shared.apply_global_input_db(4.6).unwrap();
+        assert!((db - 4.5).abs() < 1e-5);
+        assert!(presets_n >= 1);
+        assert!(scenes_n >= 1);
+
+        // Factory preset, user preset, reset, and song scene recalls must all preserve +4.5 dB!
+        shared.load_factory_preset("death_8100").unwrap();
+        assert!((shared.params.read().unwrap().input_db - 4.5).abs() < 1e-5);
+
+        shared.load_user_preset("OldPatch").unwrap();
+        assert!((shared.params.read().unwrap().input_db - 4.5).abs() < 1e-5);
+
+        shared.recall_song_scene(0, 0, false).unwrap();
+        assert!((shared.params.read().unwrap().input_db - 4.5).abs() < 1e-5);
+
+        shared.reset_to_default();
+        assert!((shared.params.read().unwrap().input_db - 4.5).abs() < 1e-5);
+
+        // Verify saved user preset & setlist scenes were stamped with +4.5 dB
+        let saved = shared.presets.read().unwrap().get("OldPatch").unwrap().input_db;
+        assert!((saved - 4.5).abs() < 1e-5);
+        let sc_db = shared.setlist.read().unwrap().songs[0].scenes[0].params.input_db;
+        assert!((sc_db - 4.5).abs() < 1e-5);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

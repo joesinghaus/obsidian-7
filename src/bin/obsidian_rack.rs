@@ -35,10 +35,11 @@ OPTIONS:
   -h, --help                 Print this help message and exit
   -p, --port <PORT>          HTTP/WebSocket server port (default: 8080; 0 = ephemeral)
       --bind <IP>            Bind IPv4/IPv6 address (default: 127.0.0.1 on macOS/Windows, 0.0.0.0 on Linux)
-      --audio-device <HINT>  Preferred audio device substring (e.g. \"M4\", \"Scarlett\")
+      --audio-device <HINT>  Preferred audio device substring or priority list (e.g. \"M4,Scarlett\")
       --buffer-size <FRAMES> Audio buffer size in frames, clamped 16..=2048 (default: 128)
       --sample-rate <HZ>     Sample rate in Hz, clamped 44100..=96000 (default: 48000)
       --audio-core <CPU>     Linux CPU core index for audio thread pinning
+      --config-dir <DIR>     Config directory (overrides OBSIDIAN7_CONFIG_DIR)
       --midi-map <PATH>      Custom midi_map.json path (overrides OBSIDIAN_MIDI_MAP)
       --telemetry-log        Enable buffered JSONL session telemetry logging
       --log-dir <DIR>        Telemetry log directory (overrides OBSIDIAN_LOG_DIR)
@@ -46,7 +47,8 @@ OPTIONS:
       --record-dir <DIR>     Recorder output directory (overrides OBSIDIAN_RECORD_DIR)
       --record-dry           Also record paired mono dry DI WAV (default)
       --no-record-dry        Record stereo wet WAV only (skip dry DI)
-      --headless-audio       Run internal DSP simulator without opening audio hardware
+      --headless, --headless-audio
+                             Run internal DSP simulator without opening audio hardware
       --no-input             Output-only mode (do not open audio capture device)"
     );
 }
@@ -106,6 +108,7 @@ async fn main() {
         "0.0.0.0".to_string()
     };
     let mut audio_opts = AudioOptions::default();
+    let mut config_dir_override: Option<PathBuf> = None;
     let mut midi_map_path: Option<PathBuf> = None;
     let mut log_dir_path: Option<PathBuf> = std::env::var("OBSIDIAN_LOG_DIR")
         .ok()
@@ -212,6 +215,11 @@ async fn main() {
                 };
                 i += 2;
             }
+            "--config-dir" => {
+                let raw = next_val(arg, i, &args);
+                config_dir_override = non_empty_path(&raw);
+                i += 2;
+            }
             "--midi-map" => {
                 let raw = next_val(arg, i, &args);
                 midi_map_path = non_empty_path(&raw);
@@ -243,7 +251,7 @@ async fn main() {
                 record_dry_di = false;
                 i += 1;
             }
-            "--headless-audio" => {
+            "--headless" | "--headless-audio" => {
                 audio_opts.headless = true;
                 i += 1;
             }
@@ -277,7 +285,7 @@ async fn main() {
             .map(PathBuf::from)
     });
     let (shared, ir_rx, ir_recycle_tx) = RackShared::new_with_all_options(
-        default_config_dir(),
+        config_dir_override.unwrap_or_else(default_config_dir),
         midi_override,
         log_dir_path,
         record_dir_path,

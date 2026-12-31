@@ -1,6 +1,6 @@
 // I/O & Rig: MIDI Map, Show Mode, Custom Cab IR A/B uploads, and Tone Lab 4-Tap Capture.
 
-import { ACCENTS, pad2, showToast, store, updateSliderFill } from './state.js';
+import { ACCENTS, pad2, send, showToast, store, updateSliderFill } from './state.js';
 
 const MIDI_ACTION_LABELS = {
   wah: 'Wah',
@@ -1363,4 +1363,309 @@ export function syncRecorderTelemetry(t) {
   if (takeCountChanged || justFinishedTake) {
     scheduleRecorderRefresh();
   }
+}
+
+// =========================================================================
+// DI AUTO-CALIBRATION WIZARD (3-2-1 COUNT-IN + 3s PEAK LISTEN + GLOBAL APPLY)
+// =========================================================================
+let diCalPhase = 'idle'; // 'idle' | 'countin' | 'listening'
+let diCalTimer = null;
+let diCalHideTimer = null;
+let diCalMaxPeak = 0;
+let diCalListenStartMs = 0;
+
+function setDiCalBanner(mode, title, sub, pct) {
+  const banner = document.getElementById('di-cal-banner');
+  if (!banner) return;
+  if (!mode) {
+    banner.className = 'cap-banner';
+    return;
+  }
+  banner.className = `cap-banner show ${mode}`;
+  const tEl = document.getElementById('di-cal-banner-txt');
+  if (tEl) tEl.textContent = title;
+  const sEl = document.getElementById('di-cal-banner-sub');
+  if (sEl) sEl.textContent = sub || '';
+  const fEl = document.getElementById('di-cal-progress-fill');
+  if (fEl && typeof pct === 'number') {
+    fEl.style.width = Math.max(0, Math.min(100, pct)) + '%';
+  }
+}
+
+function resetDiCalBtn() {
+  const btn = document.getElementById('btn-di-cal');
+  if (btn) {
+    btn.className = 'pill fx-on';
+    btn.textContent = 'AUTO-CALIBRATE';
+    btn.disabled = false;
+  }
+}
+
+export function feedDiCalibrationTelemetry(inPeak, inPeakHold) {
+  if (diCalPhase !== 'listening') return;
+  const inst = Number(inPeak) || 0;
+  // Wait 180 ms after reset_peak_hold before trusting in_peak_hold so pre-calibration peaks don't leak in
+  const hold = (performance.now() - diCalListenStartMs) > 180 ? (Number(inPeakHold) || 0) : 0;
+  const v = Math.max(inst, hold);
+  if (v > diCalMaxPeak) diCalMaxPeak = v;
+}
+
+export function cancelDiCalibration() {
+  if (diCalTimer) { clearInterval(diCalTimer); diCalTimer = null; }
+  diCalPhase = 'idle';
+  diCalMaxPeak = 0;
+  setDiCalBanner(null);
+  resetDiCalBtn();
+}
+
+async function finishDiCalibration() {
+  if (diCalTimer) { clearInterval(diCalTimer); diCalTimer = null; }
+  const peak = diCalMaxPeak;
+  diCalPhase = 'idle';
+  resetDiCalBtn();
+
+  if (peak < 0.004) {
+    setDiCalBanner(
+      'countin',
+      'NO GUITAR SIGNAL DETECTED',
+      'Peak below -48 dBFS — check guitar volume, cable, or interface gain',
+      0,
+    );
+    showToast('No guitar signal detected during calibration');
+    if (diCalHideTimer) clearTimeout(diCalHideTimer);
+    diCalHideTimer = setTimeout(() => setDiCalBanner(null), 5500);
+    return;
+  }
+
+  const peakDb = 20 * Math.log10(Math.max(peak, 1e-5));
+  const curTrim = Number(store.params.input_db || 0);
+  const rawDb = peakDb - curTrim;
+  // Target -9.0 dBFS (dead center of -12..-6 dBFS calibration sweet spot)
+  const targetTrim = Math.max(-18.0, Math.min(18.0, Math.round((-9.0 - rawDb) * 2) / 2));
+  const adcHot = peak >= 0.995;
+
+  try {
+    const res = await fetch('/api/input/apply_global', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input_db: targetTrim }),
+    });
+    const d = await res.json();
+    if (d && d.ok) {
+      playCapDoneBlip();
+      const trimTxt = `${d.input_db >= 0 ? '+' : ''}${Number(d.input_db).toFixed(1)} dB`;
+      const warn = adcHot ? ' • ADC HOT: lower interface gain knob slightly' : '';
+      setDiCalBanner(
+        adcHot ? 'countin' : 'ok',
+        `CALIBRATED → ${trimTxt} (GLOBAL)`,
+        `Peak ${peakDb.toFixed(1)} dBFS • stamped ${d.presets_updated} presets & ${d.scenes_updated} scenes${warn}`,
+        100,
+      );
+      if (diCalHideTimer) clearTimeout(diCalHideTimer);
+      diCalHideTimer = setTimeout(() => setDiCalBanner(null), 8000);
+    } else {
+      showToast('Calibration failed: ' + ((d && d.error) || 'unknown'));
+      setDiCalBanner(null);
+    }
+  } catch (_) {
+    showToast('Calibration request failed');
+    setDiCalBanner(null);
+  }
+}
+
+export function runDiCalibration() {
+  if (diCalPhase !== 'idle') {
+    cancelDiCalibration();
+    showToast('DI calibration cancelled');
+    return;
+  }
+  if (diCalHideTimer) { clearTimeout(diCalHideTimer); diCalHideTimer = null; }
+  ensureCapAudioCtx();
+
+  const btn = document.getElementById('btn-di-cal');
+  diCalPhase = 'countin';
+  let rem = 3;
+
+  const updateCountIn = () => {
+    if (btn) {
+      btn.className = 'pill warn-on';
+      btn.textContent = `CANCEL (${rem}s)`;
+    }
+    setDiCalBanner(
+      'countin',
+      `GET READY ${rem}...`,
+      'Grab guitar & pick — prepare to chug your loudest low B',
+      ((3 - rem + 1) / 3) * 100,
+    );
+  };
+
+  updateCountIn();
+  playCapPip(880, 25, 0.18, 0);
+
+  diCalTimer = setInterval(() => {
+    rem -= 1;
+    if (rem > 0) {
+      updateCountIn();
+      playCapPip(880, 25, 0.18, 0);
+    } else {
+      clearInterval(diCalTimer);
+      diCalTimer = null;
+      playCapPip(1320, 40, 0.24, 0);
+
+      // Phase 2: 3-second peak listening window (reset RT 48 kHz peak-hold for sample-accurate detection)
+      send({ cmd: 'reset_peak_hold' });
+      diCalPhase = 'listening';
+      diCalMaxPeak = 0;
+      const started = performance.now();
+      diCalListenStartMs = started;
+      const listenMs = 3000;
+      if (btn) {
+        btn.className = 'pill rec-on';
+        btn.textContent = 'CANCEL';
+      }
+      setDiCalBanner('recording', 'CHUG HARDEST LOW-B (3.0s)...', 'Listening for peak DI level...', 0);
+
+      diCalTimer = setInterval(() => {
+        const elapsed = performance.now() - started;
+        const left = Math.max(0, (listenMs - elapsed) / 1000);
+        const pct = Math.min(100, (elapsed / listenMs) * 100);
+        const pkTxt = diCalMaxPeak > 0.004
+          ? `Peak ${(20 * Math.log10(diCalMaxPeak)).toFixed(1)} dBFS`
+          : 'Waiting for guitar signal...';
+        if (elapsed >= listenMs) {
+          finishDiCalibration();
+        } else {
+          setDiCalBanner('recording', `CHUG HARDEST LOW-B (${left.toFixed(1)}s)...`, pkTxt, pct);
+        }
+      }, 100);
+    }
+  }, 1000);
+}
+
+export async function applyInputDbAll() {
+  const cur = Number(store.params.input_db || 0);
+  try {
+    const res = await fetch('/api/input/apply_global', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input_db: cur }),
+    });
+    const d = await res.json();
+    if (!d || !d.ok) {
+      showToast('Apply failed: ' + ((d && d.error) || 'unknown'));
+    }
+  } catch (_) {
+    showToast('Failed to apply global input trim');
+  }
+}
+
+// =========================================================================
+// CONFIRMED PI POWER CONTROLS & RIG BACKUP (.ZIP)
+// =========================================================================
+let pendingModalAction = null;
+
+function openConfirmModal({ title, body, okLabel, okClass, onConfirm }) {
+  const modal = document.getElementById('sys-confirm-modal');
+  const titleEl = document.getElementById('sys-modal-title');
+  const bodyEl = document.getElementById('sys-modal-body');
+  const okBtn = document.getElementById('sys-modal-ok');
+  if (!modal || !titleEl || !bodyEl || !okBtn) return;
+
+  pendingModalAction = onConfirm;
+  titleEl.textContent = title;
+  bodyEl.textContent = body;
+  okBtn.textContent = okLabel || 'CONFIRM';
+  okBtn.className = 'pill ' + (okClass || 'mute-on');
+  okBtn.disabled = false;
+  modal.style.display = 'flex';
+}
+
+export function closeConfirmModal() {
+  const modal = document.getElementById('sys-confirm-modal');
+  if (modal) modal.style.display = 'none';
+  pendingModalAction = null;
+  const fileIn = document.getElementById('rig-backup-input');
+  if (fileIn) fileIn.value = '';
+}
+
+export async function confirmModalAction() {
+  const fn = pendingModalAction;
+  const okBtn = document.getElementById('sys-modal-ok');
+  if (!fn) {
+    closeConfirmModal();
+    return;
+  }
+  if (okBtn) okBtn.disabled = true;
+  try {
+    await fn();
+  } finally {
+    closeConfirmModal();
+  }
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && pendingModalAction) closeConfirmModal();
+});
+
+export function promptSystemPower(action) {
+  const isPoweroff = action === 'poweroff';
+  openConfirmModal({
+    title: isPoweroff ? 'CONFIRM SAFE SHUTDOWN' : 'CONFIRM PI REBOOT',
+    body: isPoweroff
+      ? 'Cleanly shut down the Raspberry Pi 5? Audio will stop and the UI will disconnect. Wait ~5 seconds until the green LED stops blinking (solid red) before unplugging power.'
+      : 'Cleanly reboot the Raspberry Pi 5? Audio will pause for ~15 seconds and the UI will reconnect automatically once back online.',
+    okLabel: isPoweroff ? 'SHUTDOWN PI' : 'REBOOT PI',
+    okClass: isPoweroff ? 'mute-on' : 'warn-on',
+    onConfirm: async () => {
+      try {
+        const res = await fetch('/api/system/power', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action, confirm: true }),
+        });
+        const d = await res.json();
+        showToast((d && (d.message || d.error)) || 'Power command sent');
+      } catch (_) {
+        showToast('Failed to send power command');
+      }
+    },
+  });
+}
+
+export function exportRigBackup() {
+  const a = document.createElement('a');
+  a.href = '/api/backup/export';
+  a.download = 'obsidian-7-rig-backup.zip';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  showToast('Downloading rig backup .zip...');
+}
+
+export function promptRestoreRigBackup(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  openConfirmModal({
+    title: 'RESTORE RIG BACKUP',
+    body: `Restore "${file.name}"? This replaces your current presets, setlist, MIDI map, active state, and custom cab IRs on this rack.`,
+    okLabel: 'RESTORE RIG',
+    okClass: 'ok-on',
+    onConfirm: async () => {
+      try {
+        const res = await fetch('/api/backup/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/zip' },
+          body: file,
+        });
+        const d = await res.json();
+        if (d && d.ok) {
+          showToast(`Restored ${d.presets_count} presets, ${d.songs_count} songs, ${d.irs_count} IRs`);
+        } else {
+          showToast('Restore failed: ' + ((d && d.error) || 'invalid backup'));
+        }
+      } catch (_) {
+        showToast('Backup restore request failed');
+      }
+    },
+  });
 }

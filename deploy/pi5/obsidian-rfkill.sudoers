@@ -1,4 +1,5 @@
-# Least-privilege sudoers rule enabling the Obsidian-7 PWA "Show Mode / Radio Silence"
-# button to turn off/on the Raspberry Pi 5 Wi-Fi radio without prompting for a password.
+# Least-privilege sudoers rule enabling the Obsidian-7 PWA:
+# 1. "Show Mode / Radio Silence" Wi-Fi toggle (rfkill / nmcli)
+# 2. Confirmed Safe Shutdown / Reboot Pi controls (systemctl / poweroff / reboot)
 # Installed to /etc/sudoers.d/obsidian-rfkill (mode 0440).
-%audio ALL=(root) NOPASSWD: /usr/sbin/rfkill block wifi, /usr/sbin/rfkill unblock wifi, /usr/bin/rfkill block wifi, /usr/bin/rfkill unblock wifi, /usr/bin/nmcli radio wifi off, /usr/bin/nmcli radio wifi on
+%audio ALL=(root) NOPASSWD: /usr/sbin/rfkill block wifi, /usr/sbin/rfkill unblock wifi, /usr/bin/rfkill block wifi, /usr/bin/rfkill unblock wifi, /usr/bin/nmcli radio wifi off, /usr/bin/nmcli radio wifi on, /usr/bin/systemctl poweroff, /usr/bin/systemctl reboot, /usr/sbin/poweroff, /usr/sbin/reboot, /sbin/poweroff, /sbin/reboot
