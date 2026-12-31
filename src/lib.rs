@@ -26,13 +26,15 @@ mod plugin_host {
 use crate::dsp::amp::{AmpChannel, AmpControl, MetalAmp};
 use crate::dsp::cab::{
     BuiltinCab, CabConvolver, IrSwapPacket, align_ir_to_reference, load_wav_ir,
-    mix_dual_cab_stereo, synthesize_builtin_ir,
+    mix_dual_cab_stereo, synthesize_builtin_ir, synthesize_builtin_stereo_ir,
 };
+use crate::dsp::chorus::ChorusMode;
 use crate::dsp::compressor::PreAmpCompressor;
 use crate::dsp::delay::DelaySubdivision;
 use crate::dsp::fx_chain::{StereoFxChain, StereoFxParams};
 use crate::dsp::gate::NoiseGate;
 use crate::dsp::harmonizer::{HarmInterval, HarmScale, TwinHarmonyRig};
+use crate::dsp::reverb::ReverbMode;
 use crate::dsp::tremolo::TremMode;
 use crate::dsp::mark_eq::MarkGraphicEq;
 use crate::dsp::sneap_eq::PostCabPolish;
@@ -188,11 +190,15 @@ fn sync_cabs_off_rt(
         } else {
             None
         };
-        Some(loaded.unwrap_or_else(|| {
+        Some(loaded.map(|s| (s, None)).unwrap_or_else(|| {
             if let Ok(mut label) = telemetry.active_ir_label.lock() {
                 *label = cab_a_preset.name().to_string();
             }
-            synthesize_builtin_ir(cab_a_preset, sr)
+            if let Some((ir_l, ir_r)) = synthesize_builtin_stereo_ir(cab_a_preset, sr) {
+                (ir_l, Some(ir_r))
+            } else {
+                (synthesize_builtin_ir(cab_a_preset, sr), None)
+            }
         }))
     } else {
         None
@@ -233,8 +239,13 @@ fn sync_cabs_off_rt(
     };
 
     match (new_ir_a, new_ir_b) {
-        (Some(ir_a), Some(ir_b_raw)) => ir_bridge.send_both_irs(ir_a, ir_b_raw, auto_align),
-        (Some(ir_a), None) => ir_bridge.send_ir(ir_a, auto_align),
+        (Some((ir_a_l, ir_a_r)), Some(ir_b_raw)) => {
+            ir_bridge.send_both_stereo_irs(ir_a_l, ir_a_r, ir_b_raw, auto_align)
+        }
+        (Some((ir_a_l, Some(ir_a_r))), None) => {
+            ir_bridge.send_stereo_ir(ir_a_l, ir_a_r, auto_align)
+        }
+        (Some((ir_a, None)), None) => ir_bridge.send_ir(ir_a, auto_align),
         (None, Some(ir_b_raw)) => ir_bridge.send_ir_b(ir_b_raw, auto_align),
         (None, None) if align_changed => ir_bridge.realign_b(auto_align),
         (None, None) => {}
@@ -305,6 +316,7 @@ pub struct Obsidian7 {
     // Pre-allocated audio-thread work buffers & active IO layout mode
     block_buf: [Vec<f32>; 2],
     block_buf_b: [Vec<f32>; 2],
+    cab_stereo_active: bool,
     sample_rate: f32,
     mono_input: bool,
     input_hold_samples: u32,
@@ -372,6 +384,7 @@ impl Default for Obsidian7 {
             last_state_epoch: STATE_RESTORE_EPOCH.load(Ordering::Acquire),
             block_buf: [Vec::new(), Vec::new()],
             block_buf_b: [Vec::new(), Vec::new()],
+            cab_stereo_active: default_cab_a.is_stereo_acoustic(),
             sample_rate: sr,
             mono_input: false,
             input_hold_samples: 0,
@@ -380,9 +393,10 @@ impl Default for Obsidian7 {
 }
 
 impl Obsidian7 {
-    /// Load either the persisted custom `.wav` IR or the selected built-in studio cab IR.
-    /// Clears `custom_ir_path` on load failure so UI & DAW automation stay consistent.
-    fn build_initial_ir(&self, sample_rate: f64) -> (Vec<f32>, Option<String>) {
+    /// Load either the persisted custom `.wav` IR or the selected built-in studio cab IR
+    /// (returning `(ir_l, Option<ir_r>, resolved_custom_path)` so built-in stereo acoustic cabs
+    /// automatically run true dual-mic L/R convolution).
+    fn build_initial_ir(&self, sample_rate: f64) -> (Vec<f32>, Option<Vec<f32>>, Option<String>) {
         let saved_path = self
             .params
             .custom_ir_path
@@ -399,7 +413,7 @@ impl Obsidian7 {
                     if let Ok(mut status) = self.telemetry.ir_status_msg.lock() {
                         *status = "Custom .WAV IR restored".to_string();
                     }
-                    return (loaded.samples, Some(path_str));
+                    return (loaded.samples, None, Some(path_str));
                 }
                 Err(err) => {
                     if let Ok(mut p) = self.params.custom_ir_path.lock() {
@@ -416,7 +430,11 @@ impl Obsidian7 {
         if let Ok(mut label) = self.telemetry.active_ir_label.lock() {
             *label = preset.name().to_string();
         }
-        (synthesize_builtin_ir(preset, sample_rate), None)
+        if let Some((ir_l, ir_r)) = synthesize_builtin_stereo_ir(preset, sample_rate) {
+            (ir_l, Some(ir_r), None)
+        } else {
+            (synthesize_builtin_ir(preset, sample_rate), None, None)
+        }
     }
 
     fn build_initial_ir_b(&self, sample_rate: f64, ref_ir_a: &[f32]) -> (Vec<f32>, Option<String>) {
@@ -531,7 +549,9 @@ impl Obsidian7 {
         self.ir_gui_handle.clear_pending();
 
         let max_len = max_buffer_size.max(256);
-        let (initial_ir, resolved_custom_a) = self.build_initial_ir(self.sample_rate as f64);
+        let (initial_ir, initial_ir_r, resolved_custom_a) =
+            self.build_initial_ir(self.sample_rate as f64);
+        self.cab_stereo_active = initial_ir_r.is_some();
         if let Ok(mut a) = self.ir_gui_handle.last_ir_a.lock() {
             *a = initial_ir.clone();
         }
@@ -564,7 +584,14 @@ impl Obsidian7 {
             self.comps[ch].set_sample_rate(self.sample_rate);
             self.amps[ch].set_sample_rate(self.sample_rate as f64);
             self.mark_eqs[ch].set_sample_rate(self.sample_rate as f64);
-            self.cabs[ch].prepare(max_len, &initial_ir);
+            self.cabs[ch].prepare(
+                max_len,
+                if ch == 1 {
+                    initial_ir_r.as_deref().unwrap_or(&initial_ir)
+                } else {
+                    &initial_ir
+                },
+            );
             self.cabs_b[ch].prepare(max_len, &initial_ir_b);
             self.post_eqs[ch].set_sample_rate(self.sample_rate);
             self.block_buf[ch].resize(max_len, 0.0);
@@ -593,26 +620,26 @@ impl Obsidian7 {
         if self.ir_recycle_tx.slots() >= 2 {
             let [slot_a, slot_b] = self.ir_gui_handle.try_take_pending();
             let mut trigger_fade = false;
-            if let Some(ir_a) = slot_a {
-                self.cabs[0].set_ir_realtime(&ir_a);
-                self.cabs[1].set_ir_realtime(&ir_a);
-                self.twin_harm.set_ir_realtime(&ir_a);
+            if let Some(pkt_a) = slot_a {
+                self.cabs[0].set_ir_realtime(&pkt_a.samples);
+                if let Some(ref ir_r) = pkt_a.samples_r {
+                    self.cabs[1].set_ir_realtime(ir_r);
+                    self.cab_stereo_active = true;
+                } else {
+                    self.cabs[1].set_ir_realtime(&pkt_a.samples);
+                    self.cab_stereo_active = false;
+                }
+                self.twin_harm.set_ir_realtime(&pkt_a.samples);
                 trigger_fade = true;
-                let _ = self.ir_recycle_tx.push(IrSwapPacket {
-                    slot: 0,
-                    samples: ir_a,
-                });
+                let _ = self.ir_recycle_tx.push(pkt_a);
             }
-            if let Some(ir_b) = slot_b {
-                self.cabs_b[0].set_ir_realtime(&ir_b);
-                self.cabs_b[1].set_ir_realtime(&ir_b);
+            if let Some(pkt_b) = slot_b {
+                self.cabs_b[0].set_ir_realtime(&pkt_b.samples);
+                self.cabs_b[1].set_ir_realtime(&pkt_b.samples);
                 if cab_enabled && dual_cab {
                     trigger_fade = true;
                 }
-                let _ = self.ir_recycle_tx.push(IrSwapPacket {
-                    slot: 1,
-                    samples: ir_b,
-                });
+                let _ = self.ir_recycle_tx.push(pkt_b);
             }
             if trigger_fade {
                 self.switch_hold_pre_fx = self.prev_pre_fx;
@@ -818,14 +845,23 @@ impl Obsidian7 {
             }
 
             // Step B: Zero-latency Partitioned FFT Cabinet Convolution (Cab B skipped when off!)
+            let stereo_acoustic_mono_in =
+                cab_enabled && !dual_cab && self.cab_stereo_active && self.mono_input && num_channels >= 2;
             if cab_enabled {
-                for ch in 0..pre_cab_channels {
-                    if dual_cab {
-                        self.block_buf_b[ch][..chunk].copy_from_slice(&self.block_buf[ch][..chunk]);
-                        self.cabs[ch].process_block_in_place(&mut self.block_buf[ch][..chunk]);
-                        self.cabs_b[ch].process_block_in_place(&mut self.block_buf_b[ch][..chunk]);
-                    } else {
-                        self.cabs[ch].process_block_in_place(&mut self.block_buf[ch][..chunk]);
+                if stereo_acoustic_mono_in {
+                    let [buf_l, buf_r] = &mut self.block_buf;
+                    buf_r[..chunk].copy_from_slice(&buf_l[..chunk]);
+                    self.cabs[0].process_block_in_place(&mut buf_l[..chunk]);
+                    self.cabs[1].process_block_in_place(&mut buf_r[..chunk]);
+                } else {
+                    for ch in 0..pre_cab_channels {
+                        if dual_cab {
+                            self.block_buf_b[ch][..chunk].copy_from_slice(&self.block_buf[ch][..chunk]);
+                            self.cabs[ch].process_block_in_place(&mut self.block_buf[ch][..chunk]);
+                            self.cabs_b[ch].process_block_in_place(&mut self.block_buf_b[ch][..chunk]);
+                        } else {
+                            self.cabs[ch].process_block_in_place(&mut self.block_buf[ch][..chunk]);
+                        }
                     }
                 }
             }
@@ -906,7 +942,7 @@ impl Obsidian7 {
                         );
                         [m, m]
                     }
-                } else if self.mono_input && num_channels >= 2 {
+                } else if self.mono_input && num_channels >= 2 && !stereo_acoustic_mono_in {
                     [self.block_buf[0][i], self.block_buf[0][i]]
                 } else {
                     [self.block_buf[0][i], self.block_buf[1][i]]
@@ -925,6 +961,8 @@ impl Obsidian7 {
                     ch_out[ch] = polished * swell_gain;
                 }
 
+                let chorus_mode: ChorusMode = self.params.chorus_mode.value().into();
+                let reverb_mode: ReverbMode = self.params.reverb_mode.value().into();
                 let fx_params = StereoFxParams {
                     harm_enabled: harm_on && !harm_twin_rig,
                     harm_key,
@@ -945,6 +983,7 @@ impl Obsidian7 {
                     doubler_enabled: doubler_on && num_channels >= 2,
                     doubler_spread_ms: spread_ms,
                     chorus_enabled: chorus_on,
+                    chorus_mode,
                     chorus_rate_hz: chorus_rate,
                     chorus_depth,
                     chorus_mix,
@@ -954,6 +993,7 @@ impl Obsidian7 {
                     delay_mix,
                     delay_duck,
                     reverb_enabled: reverb_on,
+                    reverb_mode,
                     reverb_decay: rev_decay,
                     reverb_tone_hz: rev_tone,
                     reverb_mix: rev_mix,
@@ -1692,15 +1732,13 @@ mod tests {
             BuiltinCab::ObsidianV30,
             BuiltinCab::ShadowDark,
             BuiltinCab::GlassOpen,
+            BuiltinCab::AlnicoBlue,
             BuiltinCab::GreenbackVintage,
             BuiltinCab::AcousticDread,
+            BuiltinCab::AcousticConcert,
         ] {
             let ir = synthesize_builtin_ir(cab, sr);
-            let expected_len = if cab == BuiltinCab::AcousticDread {
-                4096
-            } else {
-                2048
-            };
+            let expected_len = if cab.is_stereo_acoustic() { 8192 } else { 2048 };
             assert_eq!(ir.len(), expected_len);
             assert!(ir.iter().all(|s| s.is_finite()));
             let energy: f32 = ir.iter().map(|s| s * s).sum();

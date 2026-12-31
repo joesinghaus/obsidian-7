@@ -6,12 +6,12 @@
 //! `Live Stereo Doubler -> Analog BBD Chorus -> Ducking Tape Delay (Trails) ->`
 //! `Dattorro Studio + Shimmer Reverb (Trails)`
 
-use crate::dsp::chorus::StereoChorus;
+use crate::dsp::chorus::{ChorusMode, StereoChorus};
 use crate::dsp::delay::DuckingStereoDelay;
 use crate::dsp::doubler::StereoDoubler;
 use crate::dsp::harmonizer::{DiatonicHarmonizer, HarmInterval, HarmScale};
 use crate::dsp::phaser::StereoPhaser;
-use crate::dsp::reverb::StudioReverb;
+use crate::dsp::reverb::{ReverbMode, StudioReverb};
 use crate::dsp::tremolo::{StereoTremolo, TremMode};
 
 #[derive(Debug, Clone, Copy)]
@@ -39,6 +39,7 @@ pub struct StereoFxParams {
     pub doubler_spread_ms: f32,
 
     pub chorus_enabled: bool,
+    pub chorus_mode: ChorusMode,
     pub chorus_rate_hz: f32,
     pub chorus_depth: f32,
     pub chorus_mix: f32,
@@ -50,6 +51,7 @@ pub struct StereoFxParams {
     pub delay_duck: f32,
 
     pub reverb_enabled: bool,
+    pub reverb_mode: ReverbMode,
     pub reverb_decay: f32,
     pub reverb_tone_hz: f32,
     pub reverb_mix: f32,
@@ -148,10 +150,11 @@ impl StereoFxChain {
         let (dl, dr) = self
             .doubler
             .process(trl, trr, p.doubler_enabled, p.doubler_spread_ms);
-        let (cl, cr) = self.chorus.process(
+        let (cl, cr) = self.chorus.process_with_mode(
             dl,
             dr,
             p.chorus_enabled,
+            p.chorus_mode,
             p.chorus_rate_hz,
             p.chorus_depth,
             p.chorus_mix,
@@ -165,10 +168,11 @@ impl StereoFxChain {
             p.delay_mix,
             p.delay_duck,
         );
-        let (left, right) = self.reverb.process(
+        let (left, right) = self.reverb.process_with_mode(
             tl,
             tr,
             p.reverb_enabled,
+            p.reverb_mode,
             p.reverb_decay,
             p.reverb_tone_hz,
             p.reverb_mix,

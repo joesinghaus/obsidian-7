@@ -5,7 +5,9 @@
 //! - Instant offline re-amp renderer (`POST /api/render`) using the exact `RackDspProcessor`
 //!   so both the user and an AI assistant can A/B test tones and inspect spectral diffs in ~30 ms.
 
-use crate::dsp::cab::{align_ir_to_reference, load_wav_ir, synthesize_builtin_ir};
+use crate::dsp::cab::{
+    align_ir_to_reference, load_wav_ir, synthesize_builtin_ir, synthesize_builtin_stereo_ir,
+};
 use crate::rack::engine::{RackDspProcessor, build_demo_riff};
 use crate::rack::state::{RackParams, RackShared, TelemetrySnapshot};
 use serde::{Deserialize, Serialize};
@@ -814,16 +816,34 @@ pub fn render_offline_reamp(
 
     // 3. Build matching cab IRs (Cab A + optional Cab B, confined to `<config_dir>/irs/`)
     let ir_roots = [shared.config_dir.join("irs")];
-    let ir = if let Some(ref p) = cand.custom_ir_path {
+    let (ir, ir_r) = if let Some(ref p) = cand.custom_ir_path {
         match validate_confined_file(Path::new(p), &ir_roots, MAX_IR_FILE_BYTES) {
-            Ok(safe_ir) => load_wav_ir(&safe_ir, sr as f64)
-                .map(|l| l.samples)
-                .unwrap_or_else(|_| synthesize_builtin_ir(cand.builtin_cab_enum(), sr as f64)),
+            Ok(safe_ir) => {
+                if let Ok(loaded) = load_wav_ir(&safe_ir, sr as f64) {
+                    (loaded.samples, None)
+                } else if let Some((l, r)) =
+                    synthesize_builtin_stereo_ir(cand.builtin_cab_enum(), sr as f64)
+                {
+                    (l, Some(r))
+                } else {
+                    (synthesize_builtin_ir(cand.builtin_cab_enum(), sr as f64), None)
+                }
+            }
             Err(err) if patched_custom_ir => return Err(err),
-            Err(_) => synthesize_builtin_ir(cand.builtin_cab_enum(), sr as f64),
+            Err(_) => {
+                if let Some((l, r)) =
+                    synthesize_builtin_stereo_ir(cand.builtin_cab_enum(), sr as f64)
+                {
+                    (l, Some(r))
+                } else {
+                    (synthesize_builtin_ir(cand.builtin_cab_enum(), sr as f64), None)
+                }
+            }
         }
+    } else if let Some((l, r)) = synthesize_builtin_stereo_ir(cand.builtin_cab_enum(), sr as f64) {
+        (l, Some(r))
     } else {
-        synthesize_builtin_ir(cand.builtin_cab_enum(), sr as f64)
+        (synthesize_builtin_ir(cand.builtin_cab_enum(), sr as f64), None)
     };
     let raw_ir_b = if let Some(ref p) = cand.custom_ir_b_path {
         match validate_confined_file(Path::new(p), &ir_roots, MAX_IR_FILE_BYTES) {
@@ -856,6 +876,9 @@ pub fn render_offline_reamp(
     )));
     let (iso_shared, _rx, _rec) = RackShared::new_in_dir(scratch_guard.0.clone());
     let mut dsp = RackDspProcessor::new(sr as f32, &ir);
+    if let Some(ref r) = ir_r {
+        dsp.set_stereo_ir_realtime(&ir, r);
+    }
     dsp.set_ir_b_realtime(&ir_b);
 
     let total = di_samples.len();

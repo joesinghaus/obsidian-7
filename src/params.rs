@@ -2,8 +2,10 @@
 
 use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
 use crate::dsp::cab::{BuiltinCab, IrSwapPacket, align_ir_to_reference};
+use crate::dsp::chorus::ChorusMode;
 use crate::dsp::delay::DelaySubdivision;
 use crate::dsp::harmonizer::{HarmInterval, HarmScale};
+use crate::dsp::reverb::ReverbMode;
 use crate::dsp::tremolo::TremMode;
 use crate::preset::ChannelBank;
 use nice_plug::prelude::*;
@@ -107,12 +109,18 @@ pub enum CabPresetParam {
     #[id = "glass_open"]
     #[name = "Glass 2x12 Open"]
     GlassOpen,
+    #[id = "alnico_blue"]
+    #[name = "Alnico 2x12 Blue"]
+    AlnicoBlue,
     #[id = "greenback_4x12"]
     #[name = "Greenback 4x12 Vintage"]
     GreenbackVintage,
     #[id = "acoustic_dread"]
     #[name = "Acoustic Dreadnought"]
     AcousticDread,
+    #[id = "acoustic_concert"]
+    #[name = "Acoustic Concert"]
+    AcousticConcert,
 }
 
 impl From<CabPresetParam> for BuiltinCab {
@@ -121,8 +129,48 @@ impl From<CabPresetParam> for BuiltinCab {
             CabPresetParam::ObsidianV30 => BuiltinCab::ObsidianV30,
             CabPresetParam::ShadowDark => BuiltinCab::ShadowDark,
             CabPresetParam::GlassOpen => BuiltinCab::GlassOpen,
+            CabPresetParam::AlnicoBlue => BuiltinCab::AlnicoBlue,
             CabPresetParam::GreenbackVintage => BuiltinCab::GreenbackVintage,
             CabPresetParam::AcousticDread => BuiltinCab::AcousticDread,
+            CabPresetParam::AcousticConcert => BuiltinCab::AcousticConcert,
+        }
+    }
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChorusModeParam {
+    #[id = "stereo"]
+    #[name = "Stereo BBD"]
+    Stereo,
+    #[id = "jc120"]
+    #[name = "JC-120 Split"]
+    Jc120,
+}
+
+impl From<ChorusModeParam> for ChorusMode {
+    fn from(value: ChorusModeParam) -> Self {
+        match value {
+            ChorusModeParam::Stereo => ChorusMode::Stereo,
+            ChorusModeParam::Jc120 => ChorusMode::Jc120,
+        }
+    }
+}
+
+#[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReverbModeParam {
+    #[id = "hall"]
+    #[name = "Studio Hall"]
+    Hall,
+    #[id = "spring"]
+    #[name = "Twin Spring"]
+    Spring,
+}
+
+impl From<ReverbModeParam> for ReverbMode {
+    fn from(value: ReverbModeParam) -> Self {
+        match value {
+            ReverbModeParam::Hall => ReverbMode::Hall,
+            ReverbModeParam::Spring => ReverbMode::Spring,
         }
     }
 }
@@ -365,7 +413,7 @@ pub struct LoadedIrMeta {
 ///   zero allocations) and pushes consumed `IrSwapPacket`s into `from_audio` so deallocation
 ///   NEVER happens on the real-time audio thread.
 pub struct IrSwapGuiHandle {
-    pending_slots: Mutex<[Option<Vec<f32>>; 2]>,
+    pending_slots: Mutex<[Option<IrSwapPacket>; 2]>,
     pub from_audio: Mutex<rtrb::Consumer<IrSwapPacket>>,
     pub last_ir_a: Mutex<Vec<f32>>,
     pub last_ir_b_raw: Mutex<Vec<f32>>,
@@ -403,7 +451,7 @@ impl IrSwapGuiHandle {
     /// Non-blocking real-time take of pending slot updates (`[slot_a, slot_b]`).
     /// Never blocks or allocates; returns `[None, None]` if the producer briefly holds the mailbox lock.
     #[inline]
-    pub fn try_take_pending(&self) -> [Option<Vec<f32>>; 2] {
+    pub fn try_take_pending(&self) -> [Option<IrSwapPacket>; 2] {
         if let Ok(mut slots) = self.pending_slots.try_lock() {
             [slots[0].take(), slots[1].take()]
         } else {
@@ -411,30 +459,48 @@ impl IrSwapGuiHandle {
         }
     }
 
-    fn set_slot(&self, slot: usize, samples: Vec<f32>) {
+    fn set_slot(&self, slot: usize, packet: IrSwapPacket) {
         self.drain_recycled();
         if let Ok(mut slots) = self.pending_slots.lock() {
-            slots[slot] = Some(samples);
+            slots[slot] = Some(packet);
         }
     }
 
     pub fn send_ir(&self, ir: Vec<f32>, auto_align: bool) {
+        self.send_ir_optional_stereo(ir, None, auto_align);
+    }
+
+    pub fn send_stereo_ir(&self, ir_l: Vec<f32>, ir_r: Vec<f32>, auto_align: bool) {
+        self.send_ir_optional_stereo(ir_l, Some(ir_r), auto_align);
+    }
+
+    fn send_ir_optional_stereo(
+        &self,
+        ir_l: Vec<f32>,
+        ir_r: Option<Vec<f32>>,
+        auto_align: bool,
+    ) {
         if let Ok(mut a) = self.last_ir_a.lock() {
-            *a = ir.clone();
+            *a = ir_l.clone();
         }
+        let pkt_a = IrSwapPacket {
+            slot: 0,
+            samples: ir_l,
+            samples_r: ir_r,
+        };
         if auto_align {
             let raw_b = self.last_ir_b_raw.lock().map(|v| v.clone()).unwrap_or_default();
             if !raw_b.is_empty() {
-                let aligned_b = align_ir_to_reference(&ir, &raw_b);
+                let aligned_b = align_ir_to_reference(&pkt_a.samples, &raw_b);
                 self.drain_recycled();
                 if let Ok(mut slots) = self.pending_slots.lock() {
-                    slots[0] = Some(ir);
-                    slots[1] = Some(aligned_b);
+                    slots[0] = Some(pkt_a);
+                    slots[1] = Some(IrSwapPacket::mono(1, aligned_b));
                 }
                 return;
             }
         }
-        self.set_slot(0, ir);
+        self.set_slot(0, pkt_a);
     }
 
     pub fn send_ir_b(&self, ir_b_raw: Vec<f32>, auto_align: bool) {
@@ -451,27 +517,41 @@ impl IrSwapGuiHandle {
         } else {
             ir_b_raw
         };
-        self.set_slot(1, to_send);
+        self.set_slot(1, IrSwapPacket::mono(1, to_send));
     }
 
     /// Atomically publish both Cab A and Cab B IRs in a single latest-wins handoff,
     /// aligning the new Cab B directly against the new Cab A (zero wasted alignment on stale Cab B).
     pub fn send_both_irs(&self, ir_a: Vec<f32>, ir_b_raw: Vec<f32>, auto_align: bool) {
-        let ir_b = if auto_align && !ir_a.is_empty() {
-            align_ir_to_reference(&ir_a, &ir_b_raw)
+        self.send_both_stereo_irs(ir_a, None, ir_b_raw, auto_align);
+    }
+
+    pub fn send_both_stereo_irs(
+        &self,
+        ir_a_l: Vec<f32>,
+        ir_a_r: Option<Vec<f32>>,
+        ir_b_raw: Vec<f32>,
+        auto_align: bool,
+    ) {
+        let ir_b = if auto_align && !ir_a_l.is_empty() {
+            align_ir_to_reference(&ir_a_l, &ir_b_raw)
         } else {
             ir_b_raw.clone()
         };
         if let Ok(mut a) = self.last_ir_a.lock() {
-            *a = ir_a.clone();
+            *a = ir_a_l.clone();
         }
         if let Ok(mut b) = self.last_ir_b_raw.lock() {
             *b = ir_b_raw;
         }
         self.drain_recycled();
         if let Ok(mut slots) = self.pending_slots.lock() {
-            slots[0] = Some(ir_a);
-            slots[1] = Some(ir_b);
+            slots[0] = Some(IrSwapPacket {
+                slot: 0,
+                samples: ir_a_l,
+                samples_r: ir_a_r,
+            });
+            slots[1] = Some(IrSwapPacket::mono(1, ir_b));
         }
     }
 
@@ -490,7 +570,7 @@ impl IrSwapGuiHandle {
         } else {
             raw_b
         };
-        self.set_slot(1, to_send);
+        self.set_slot(1, IrSwapPacket::mono(1, to_send));
     }
 }
 
@@ -606,6 +686,9 @@ pub struct ObsidianParams {
     #[id = "chorus_on"]
     pub chorus_enabled: BoolParam,
 
+    #[id = "chorus_mode"]
+    pub chorus_mode: EnumParam<ChorusModeParam>,
+
     #[id = "chorus_rate"]
     pub chorus_rate_hz: FloatParam,
 
@@ -635,6 +718,9 @@ pub struct ObsidianParams {
 
     #[id = "rev_on"]
     pub reverb_enabled: BoolParam,
+
+    #[id = "rev_mode"]
+    pub reverb_mode: EnumParam<ReverbModeParam>,
 
     #[id = "rev_decay"]
     pub reverb_decay: FloatParam,
@@ -972,6 +1058,8 @@ impl Default for ObsidianParams {
 
             chorus_enabled: BoolParam::new("Analog Chorus", false),
 
+            chorus_mode: EnumParam::new("Chorus Mode", ChorusModeParam::Stereo),
+
             chorus_rate_hz: FloatParam::new(
                 "Chorus Rate",
                 0.65,
@@ -1054,6 +1142,8 @@ impl Default for ObsidianParams {
             .with_string_to_value(formatters::s2v_f32_percentage()),
 
             reverb_enabled: BoolParam::new("Studio Reverb", false),
+
+            reverb_mode: EnumParam::new("Reverb Mode", ReverbModeParam::Hall),
 
             reverb_decay: FloatParam::new(
                 "Reverb Decay",
@@ -1326,8 +1416,8 @@ mod tests {
             handle.send_both_irs(vec![i as f32; 8], vec![(i * 10) as f32; 8], false);
         }
         let [a, b] = handle.try_take_pending();
-        assert_eq!(a.unwrap()[0], 25.0);
-        assert_eq!(b.unwrap()[0], 250.0);
+        assert_eq!(a.unwrap().samples[0], 25.0);
+        assert_eq!(b.unwrap().samples[0], 250.0);
         // Second take is empty
         let [a2, b2] = handle.try_take_pending();
         assert!(a2.is_none() && b2.is_none());

@@ -5,10 +5,13 @@
 use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
 use crate::dsp::cab::{
     BuiltinCab, IrSwapPacket, align_ir_to_reference, load_wav_ir, synthesize_builtin_ir,
+    synthesize_builtin_stereo_ir,
 };
+use crate::dsp::chorus::ChorusMode;
 use crate::dsp::harmonizer::{HarmInterval, HarmScale};
 use crate::dsp::looper::{LooperCommand, LooperState};
 use crate::dsp::metronome::MetronomeMeter;
+use crate::dsp::reverb::ReverbMode;
 use crate::dsp::tremolo::TremMode;
 use crate::midi_map::{
     CompiledMidiMap, MidiCcAction, MidiMap, atomic_write_bytes, backup_corrupt_json, channel_name,
@@ -219,6 +222,7 @@ pub struct RtRackParams {
     pub doubler_enabled: bool,
     pub doubler_spread_ms: f32,
     pub chorus_enabled: bool,
+    pub chorus_mode: ChorusMode,
     pub chorus_rate_hz: f32,
     pub chorus_depth: f32,
     pub chorus_mix: f32,
@@ -228,6 +232,7 @@ pub struct RtRackParams {
     pub delay_mix: f32,
     pub delay_duck: f32,
     pub reverb_enabled: bool,
+    pub reverb_mode: ReverbMode,
     pub reverb_decay: f32,
     pub reverb_tone_hz: f32,
     pub reverb_mix: f32,
@@ -309,6 +314,7 @@ impl From<&RackParams> for RtRackParams {
             doubler_enabled: p.doubler_enabled,
             doubler_spread_ms: p.doubler_spread_ms,
             chorus_enabled: p.chorus_enabled,
+            chorus_mode: p.chorus_mode_enum(),
             chorus_rate_hz: p.chorus_rate_hz,
             chorus_depth: p.chorus_depth,
             chorus_mix: p.chorus_mix,
@@ -318,6 +324,7 @@ impl From<&RackParams> for RtRackParams {
             delay_mix: p.delay_mix,
             delay_duck: p.delay_duck,
             reverb_enabled: p.reverb_enabled,
+            reverb_mode: p.reverb_mode_enum(),
             reverb_decay: p.reverb_decay,
             reverb_tone_hz: p.reverb_tone_hz,
             reverb_mix: p.reverb_mix,
@@ -1009,21 +1016,38 @@ impl RackShared {
             })
     }
 
+    /// Build the boot-time Cab A IR pair (`(ir_l, Option<ir_r>)`): restores persisted custom
+    /// `.wav` IR if set & readable, otherwise synthesizes the selected built-in cabinet IR
+    /// (including true stereo dual-mic L/R pairs for built-in acoustic body cabs).
+    pub fn build_initial_ir_pair(&self, sample_rate: f64) -> (Vec<f32>, Option<Vec<f32>>) {
+        let snap = self.params.read().map(|p| p.clone()).unwrap_or_default();
+        let (ir_l, ir_r) = if let Some(ref path_str) = snap.custom_ir_path {
+            if let Ok(loaded) = load_wav_ir(std::path::Path::new(path_str), sample_rate) {
+                (loaded.samples, None)
+            } else if let Some((l, r)) =
+                synthesize_builtin_stereo_ir(snap.builtin_cab_enum(), sample_rate)
+            {
+                (l, Some(r))
+            } else {
+                (synthesize_builtin_ir(snap.builtin_cab_enum(), sample_rate), None)
+            }
+        } else if let Some((l, r)) =
+            synthesize_builtin_stereo_ir(snap.builtin_cab_enum(), sample_rate)
+        {
+            (l, Some(r))
+        } else {
+            (synthesize_builtin_ir(snap.builtin_cab_enum(), sample_rate), None)
+        };
+        if let Ok(mut a) = self.last_ir_a.lock() {
+            *a = ir_l.clone();
+        }
+        (ir_l, ir_r)
+    }
+
     /// Build the boot-time Cab A IR: restores persisted custom `.wav` IR if set & readable,
     /// otherwise synthesizes the selected built-in cabinet IR.
     pub fn build_initial_ir(&self, sample_rate: f64) -> Vec<f32> {
-        let snap = self.params.read().map(|p| p.clone()).unwrap_or_default();
-        let ir = if let Some(ref path_str) = snap.custom_ir_path {
-            load_wav_ir(std::path::Path::new(path_str), sample_rate)
-                .map(|l| l.samples)
-                .unwrap_or_else(|_| synthesize_builtin_ir(snap.builtin_cab_enum(), sample_rate))
-        } else {
-            synthesize_builtin_ir(snap.builtin_cab_enum(), sample_rate)
-        };
-        if let Ok(mut a) = self.last_ir_a.lock() {
-            *a = ir.clone();
-        }
-        ir
+        self.build_initial_ir_pair(sample_rate).0
     }
 
     /// Build the boot-time Cab B IR (auto phase-aligned to Cab A when `cab_auto_align` is on).
@@ -1063,12 +1087,16 @@ impl RackShared {
         }
     }
 
-    fn push_ir_packet(&self, slot: u8, samples: Vec<f32>) {
+    fn push_ir_packet(&self, slot: u8, samples: Vec<f32>, samples_r: Option<Vec<f32>>) {
         if let Ok(mut rx) = self.ir_recycle_rx.lock() {
             while rx.pop().is_ok() {}
         }
         if let Ok(mut tx) = self.ir_tx.lock() {
-            let _ = tx.push(IrSwapPacket { slot, samples });
+            let _ = tx.push(IrSwapPacket {
+                slot,
+                samples,
+                samples_r,
+            });
         }
     }
 
@@ -1076,7 +1104,18 @@ impl RackShared {
         if let Ok(mut a) = self.last_ir_a.lock() {
             *a = samples.clone();
         }
-        self.push_ir_packet(0, samples);
+        self.push_ir_packet(0, samples, None);
+        let auto_align = self.params.read().map(|p| p.cab_auto_align).unwrap_or(true);
+        if auto_align {
+            self.realign_cab_b();
+        }
+    }
+
+    pub fn push_stereo_ir(&self, samples_l: Vec<f32>, samples_r: Vec<f32>) {
+        if let Ok(mut a) = self.last_ir_a.lock() {
+            *a = samples_l.clone();
+        }
+        self.push_ir_packet(0, samples_l, Some(samples_r));
         let auto_align = self.params.read().map(|p| p.cab_auto_align).unwrap_or(true);
         if auto_align {
             self.realign_cab_b();
@@ -1098,7 +1137,7 @@ impl RackShared {
         } else {
             raw_samples
         };
-        self.push_ir_packet(1, to_send);
+        self.push_ir_packet(1, to_send, None);
     }
 
     /// Re-send Cab B IR (aligned to Cab A if `cab_auto_align` is true, raw otherwise).
@@ -1122,7 +1161,7 @@ impl RackShared {
         } else {
             raw_b
         };
-        self.push_ir_packet(1, to_send);
+        self.push_ir_packet(1, to_send, None);
     }
 
     /// Replace the lock-free IR hot-swap queues cleanly when the hardware watchdog
@@ -1141,8 +1180,12 @@ impl RackShared {
 
     pub fn load_builtin_cab(&self, cab: BuiltinCab) {
         let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
-        let ir = synthesize_builtin_ir(cab, sr);
-        self.push_ir(ir);
+        if let Some((ir_l, ir_r)) = synthesize_builtin_stereo_ir(cab, sr) {
+            self.push_stereo_ir(ir_l, ir_r);
+        } else {
+            let ir = synthesize_builtin_ir(cab, sr);
+            self.push_ir(ir);
+        }
     }
 
     pub fn load_builtin_cab_b(&self, cab: BuiltinCab) {

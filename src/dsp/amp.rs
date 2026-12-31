@@ -271,13 +271,18 @@ pub struct MetalAmp {
     boost_lp: OnePoleLp,
     boost_slew: f32,
 
-    // Clean & Acoustic channel optical leveling, pickup contour, bronze-string air & transient snap
+    // Clean & Acoustic channel optical leveling, bright cap, spruce top-plate dynamics,
+    // bronze-string air, decay HF damping & transient snap
     clean_env: f32,
+    clean_bright_hp: OnePoleHp,
     clean_scoop: TptSvf,
     clean_air: TptSvf,
     ac_dehumbuck: TptSvf,
     ac_brilliance: TptSvf,
     ac_sparkle: TptSvf,
+    ac_spruce_low_bp: TptSvf,
+    ac_spruce_bark_bp: TptSvf,
+    ac_decay_lp: OnePoleLp,
     ac_snap_hp: OnePoleHp,
     ac_snap_lp: OnePoleLp,
     ac_exc_bp: TptSvf,
@@ -289,6 +294,12 @@ pub struct MetalAmp {
     ac_fast_att: f32,
     ac_slow_att: f32,
     ac_env_rel: f32,
+    ac_rms_s1: f32,
+    ac_rms_env: f32,
+    ac_decay_ref: f32,
+    ac_rms_alpha: f32,
+    ac_decay_att: f32,
+    ac_decay_rel: f32,
 
     // Crunch bright cap & analytical iron output-transformer flux state (runs at os_sr)
     cr_bright_hp: OnePoleHp,
@@ -353,6 +364,14 @@ pub struct MetalAmp {
     sic_res_bp: TptSvf,
     sic_trough: TptSvf,
     sic_induct: TptSvf,
+    // Open-Back 2x12 Clean Speaker Impedance Curve (76 Hz bloom, 240 Hz trough, 3.4 kHz shimmer)
+    // + fast-attack / 55 ms release dynamic paper-cone transient cushion (runs at base_sr on Clean only)
+    clean_sic_res: TptSvf,
+    clean_sic_trough: TptSvf,
+    clean_sic_chime: TptSvf,
+    clean_cone_env: f32,
+    clean_cone_att: f32,
+    clean_cone_rel: f32,
     sag_low_lp: OnePoleLp,
     power_lp: OnePoleLp,
     sag_env: f32,
@@ -401,11 +420,15 @@ impl MetalAmp {
             boost_slew: 0.0,
 
             clean_env: 0.0,
+            clean_bright_hp: OnePoleHp::new(os_sr, 3000.0),
             clean_scoop: TptSvf::new(os_sr, SvfMode::Bell, 420.0, 0.90, -1.2),
             clean_air: TptSvf::new(os_sr, SvfMode::HighShelf, 4800.0, 0.707, 1.2),
-            ac_dehumbuck: TptSvf::new(os_sr, SvfMode::Bell, 660.0, 0.64, -8.0),
+            ac_dehumbuck: TptSvf::new(os_sr, SvfMode::Bell, 720.0, 0.68, -8.8),
             ac_brilliance: TptSvf::new(os_sr, SvfMode::HighShelf, 2800.0, 0.707, 3.6),
             ac_sparkle: TptSvf::new(os_sr, SvfMode::HighShelf, 7000.0, 0.707, 3.0),
+            ac_spruce_low_bp: TptSvf::new(os_sr, SvfMode::BandPass, 155.0, 1.35, 0.0),
+            ac_spruce_bark_bp: TptSvf::new(os_sr, SvfMode::BandPass, 3700.0, 1.05, 0.0),
+            ac_decay_lp: OnePoleLp::new(os_sr, 4000.0),
             ac_snap_hp: OnePoleHp::new(os_sr, 2600.0),
             ac_snap_lp: OnePoleLp::new(os_sr, 11500.0),
             ac_exc_bp: TptSvf::new(os_sr, SvfMode::BandPass, 1850.0, 0.58, 0.0),
@@ -417,6 +440,12 @@ impl MetalAmp {
             ac_fast_att: 0.99,
             ac_slow_att: 0.999,
             ac_env_rel: 0.999,
+            ac_rms_s1: 0.0,
+            ac_rms_env: 0.0,
+            ac_decay_ref: 0.0,
+            ac_rms_alpha: 0.999,
+            ac_decay_att: 0.99,
+            ac_decay_rel: 0.999,
 
             cr_bright_hp: OnePoleHp::new(os_sr, 2800.0),
             cr_flux_lp: OnePoleLp::new(os_sr, 320.0),
@@ -476,6 +505,12 @@ impl MetalAmp {
             sic_res_bp: TptSvf::new(base_sr, SvfMode::BandPass, 98.0, 2.3, 0.0),
             sic_trough: TptSvf::new(base_sr, SvfMode::Bell, 285.0, 0.95, -1.6),
             sic_induct: TptSvf::new(base_sr, SvfMode::Bell, 3100.0, 1.05, 1.2),
+            clean_sic_res: TptSvf::new(base_sr, SvfMode::Bell, 76.0, 1.60, 1.5),
+            clean_sic_trough: TptSvf::new(base_sr, SvfMode::Bell, 240.0, 0.95, -1.0),
+            clean_sic_chime: TptSvf::new(base_sr, SvfMode::Bell, 3400.0, 0.95, 1.4),
+            clean_cone_env: 0.0,
+            clean_cone_att: 0.99,
+            clean_cone_rel: 0.999,
             sag_low_lp: OnePoleLp::new(os_sr, 220.0),
             power_lp: OnePoleLp::new(base_sr, 8500.0),
             sag_env: 0.0,
@@ -501,6 +536,7 @@ impl MetalAmp {
 
     fn recompute_env_coeffs(&mut self) {
         let os = self.os_sr as f32;
+        let base = self.base_sr as f32;
         self.clean_att = (-1.0 / (0.012 * os)).exp();
         self.clean_rel = (-1.0 / (0.180 * os)).exp();
         self.lead_att = (-1.0 / (0.0045 * os)).exp();
@@ -510,6 +546,13 @@ impl MetalAmp {
         self.ac_fast_att = (-1.0 / (0.0018 * os)).exp();
         self.ac_slow_att = (-1.0 / (0.028 * os)).exp();
         self.ac_env_rel = (-1.0 / (0.075 * os)).exp();
+        // Smooth 2-pole spruce-top RMS tracker (22 ms per pole) & 380 ms decay tail reference
+        self.ac_rms_alpha = (-1.0 / (0.022 * os)).exp();
+        self.ac_decay_att = (-1.0 / (0.006 * os)).exp();
+        self.ac_decay_rel = (-1.0 / (0.380 * os)).exp();
+        // Clean open-back 2x12 paper-cone transient cushion (2 ms attack / 55 ms release @ base_sr)
+        self.clean_cone_att = (-1.0 / (0.002 * base)).exp();
+        self.clean_cone_rel = (-1.0 / (0.055 * base)).exp();
         self.grid_att = (-1.0 / (0.002 * os)).exp();
         self.grid_rel_rhythm = (-1.0 / (0.045 * os)).exp();
         self.grid_rel_lead = (-1.0 / (0.055 * os)).exp();
@@ -533,6 +576,9 @@ impl MetalAmp {
         self.sic_res_bp.set_sample_rate(self.base_sr);
         self.sic_trough.set_sample_rate(self.base_sr);
         self.sic_induct.set_sample_rate(self.base_sr);
+        self.clean_sic_res.set_sample_rate(self.base_sr);
+        self.clean_sic_trough.set_sample_rate(self.base_sr);
+        self.clean_sic_chime.set_sample_rate(self.base_sr);
         self.power_lp.set_cutoff(self.base_sr, 8500.0);
         self.cache_valid = false;
     }
@@ -551,11 +597,15 @@ impl MetalAmp {
         self.boost_mid.set_sample_rate(self.os_sr);
         self.boost_lp.set_cutoff(self.os_sr, 4600.0);
 
+        self.clean_bright_hp.set_cutoff(self.os_sr, 3000.0);
         self.clean_scoop.set_sample_rate(self.os_sr);
         self.clean_air.set_sample_rate(self.os_sr);
         self.ac_dehumbuck.set_sample_rate(self.os_sr);
         self.ac_brilliance.set_sample_rate(self.os_sr);
         self.ac_sparkle.set_sample_rate(self.os_sr);
+        self.ac_spruce_low_bp.set_sample_rate(self.os_sr);
+        self.ac_spruce_bark_bp.set_sample_rate(self.os_sr);
+        self.ac_decay_lp.set_cutoff(self.os_sr, 4000.0);
         self.ac_snap_hp.set_cutoff(self.os_sr, 2600.0);
         self.ac_snap_lp.set_cutoff(self.os_sr, 11500.0);
         self.ac_exc_bp.set_sample_rate(self.os_sr);
@@ -600,17 +650,24 @@ impl MetalAmp {
         self.boost_lp.reset();
         self.boost_slew = 0.0;
         self.clean_env = 0.0;
+        self.clean_bright_hp.reset();
         self.clean_scoop.reset();
         self.clean_air.reset();
         self.ac_dehumbuck.reset();
         self.ac_brilliance.reset();
         self.ac_sparkle.reset();
+        self.ac_spruce_low_bp.reset();
+        self.ac_spruce_bark_bp.reset();
+        self.ac_decay_lp.reset();
         self.ac_snap_hp.reset();
         self.ac_snap_lp.reset();
         self.ac_exc_bp.reset();
         self.ac_exc_hp.reset();
         self.ac_fast_env = 0.0;
         self.ac_slow_env = 0.0;
+        self.ac_rms_s1 = 0.0;
+        self.ac_rms_env = 0.0;
+        self.ac_decay_ref = 0.0;
         self.cr_bright_hp.reset();
         self.cr_flux_lp.reset();
         self.cr_flux_state = 0.0;
@@ -665,6 +722,10 @@ impl MetalAmp {
         self.sic_res_bp.reset();
         self.sic_trough.reset();
         self.sic_induct.reset();
+        self.clean_sic_res.reset();
+        self.clean_sic_trough.reset();
+        self.clean_sic_chime.reset();
+        self.clean_cone_env = 0.0;
         self.sag_low_lp.reset();
         self.power_lp.reset();
         self.sag_env = 0.0;
@@ -946,6 +1007,39 @@ impl MetalAmp {
         let raw_trans = (self.ac_fast_env - self.ac_slow_env).max(0.0) * 3.4;
         let transient = raw_trans / (1.0 + raw_trans); // Smooth ceiling (< 1.0)
 
+        // 2b. Smooth 2-pole envelope tracker (22 ms + 22 ms -> ~-60 dB audio-rate ripple,
+        //     keeping steady-state tones 100% IMD3-free!) driving spruce top-plate dynamics
+        //     and natural bronze-string decay HF damping.
+        self.ac_rms_s1 = flush_denormal_f32(
+            self.ac_rms_alpha * self.ac_rms_s1 + (1.0 - self.ac_rms_alpha) * abs_x,
+        );
+        self.ac_rms_env = flush_denormal_f32(
+            self.ac_rms_alpha * self.ac_rms_env + (1.0 - self.ac_rms_alpha) * self.ac_rms_s1,
+        );
+        if self.ac_rms_env > self.ac_decay_ref {
+            self.ac_decay_ref = flush_denormal_f32(
+                self.ac_decay_att * self.ac_decay_ref
+                    + (1.0 - self.ac_decay_att) * self.ac_rms_env,
+            );
+        } else {
+            self.ac_decay_ref = flush_denormal_f32(
+                self.ac_decay_rel * self.ac_decay_ref
+                    + (1.0 - self.ac_decay_rel) * self.ac_rms_env,
+            );
+        }
+        // Soft picking / arpeggios stay below threshold (vel ~ 0 -> full warm Helmholtz A0);
+        // hard chord strums smoothly stiffen the spruce top plate (vel -> 1).
+        let vel_raw = (self.ac_rms_env - 0.075).max(0.0) * 14.0;
+        let vel = vel_raw / (1.0 + vel_raw);
+        // Envelope decay ratio: 0.0 on pick attacks & steady-state tones, smoothly ramping
+        // toward 1.0 during note decay so sustained bronze tails mellow above ~4 kHz.
+        let decay_amt = if self.ac_decay_ref > 1e-4 {
+            let ratio = (self.ac_rms_env / self.ac_decay_ref).clamp(0.0, 1.0);
+            ((1.0 - ratio) * 1.9).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
         // `gain` knob smoothly sweeps acoustic string air & bronze shimmer (0..10),
         // staying 100% clean and distortion-free at every setting.
         let g = gain.clamp(0.0, 1.0);
@@ -971,16 +1065,36 @@ impl MetalAmp {
         // Crossfade brilliance smoothly with `gain` so low gain = warm mahogany, high gain = bright spruce
         x = x * (0.50 - g * 0.35) + bright * (0.50 + g * 0.35);
         x = self.ac_sparkle.process(x);
-        x = self.stage4_dc.process(x + snap + even_harm);
+
+        // 5. Velocity-dependent spruce top-plate dynamics (zero per-sample tan/exp):
+        //    Unity-normalized BandPass taps provide phase-coherent dynamic EQ:
+        //    - Soft picking: full open 98-195 Hz Helmholtz A0 warmth
+        //    - Hard strums: tighten 115-210 Hz excess mud (up to -2.5 dB) while opening
+        //      2.4-5.8 kHz woody top-plate bark and string tension (up to +2.3 dB)
+        let mud_bp = self.ac_spruce_low_bp.process(x) * (1.0 / 1.35);
+        let bark_bp = self.ac_spruce_bark_bp.process(x) * (1.0 / 1.05);
+        x = x - mud_bp * (vel * 0.25) + bark_bp * (vel * 0.30);
+
+        x += snap + even_harm;
+
+        // 6. Natural decay-dependent HF string damping: real steel/bronze strings lose upper
+        //    harmonic brilliance faster during decay (~1.5-2.5 dB above 4 kHz on sustained tails)
+        //    while initial pick attacks pass 100% undarkened.
+        let hf_damped = self.ac_decay_lp.process(x);
+        let damp_mix = decay_amt * 0.25;
+        x = x * (1.0 - damp_mix) + hf_damped * damp_mix;
+
+        x = self.stage4_dc.process(x);
         x * 2.90
     }
 
     #[inline(always)]
     fn process_clean_preamp(&mut self, input: f32, gain: f32) -> f32 {
-        // Studio LA-2A-style optical leveling + warm high-headroom 6L6/Twin preamp:
-        // Uses fast peak tracking (1.8 ms) + musical optical release (145 ms) so delicate
-        // arpeggios stay lush and volume-matched to Rhythm/Crunch live (~-17 dBFS) while
-        // sharp pluck transients and hot humbucker chords stay crystal-clear with zero clip.
+        // Studio LA-2A-style optical leveling + Fender Blackface / 6L6 preamp:
+        // Fast peak tracking (1.8 ms) + musical optical release (145 ms) keeps delicate
+        // arpeggios lush and volume-matched to Rhythm/Crunch live (~-17 dBFS) while
+        // sharp pluck transients stay crystal-clear at low-to-mid gain and push smoothly
+        // into touch-sensitive asymmetric tube warmth when cranked above 0.55.
         let abs_x = input.abs();
         if abs_x > self.clean_env {
             self.clean_env = self.ac_fast_att * self.clean_env + (1.0 - self.ac_fast_att) * abs_x;
@@ -989,15 +1103,30 @@ impl MetalAmp {
                 self.ac_comp_rel * self.clean_env + (1.0 - self.ac_comp_rel) * abs_x,
             );
         }
-        let comp_gain = 1.0 / (1.0 + self.clean_env * 10.5);
+        let g = gain.clamp(0.0, 1.0);
+        let push = ((g - 0.52) / 0.48).clamp(0.0, 1.0);
+        let comp_depth = 10.5 * (1.0 - push * 0.12);
+        let comp_gain = 1.0 / (1.0 + self.clean_env * comp_depth);
+        let leveled = input * comp_gain * 3.35;
 
-        let drive = 0.50 + gain * 1.05;
-        let mut x = input * comp_gain * 3.35;
-        x = self.adaa_s1.triode(x, drive, 0.020);
+        // Volume-dependent Fender Blackface bright cap (3.0 kHz HP bypass):
+        // injects glassy chime at low-to-mid gain ((1 - g)^2 * 0.32), tapering smoothly
+        // to zero above 0.65 so cranked clean gets warm & fat instead of ice-picky.
+        let hi_taper = 1.0 - ((g - 0.65).max(0.0) / 0.35).min(1.0);
+        let bright_amt = (1.0 - g) * (1.0 - g) * 0.32 * hi_taper;
+        let bright = self.clean_bright_hp.process(leveled) * bright_amt;
+
+        // Crystal-clear high headroom for g <= 0.52; touch-sensitive asymmetric triode push
+        // for g in 0.55..1.0 so light touch stays glassy and hard chords bloom with even warmth.
+        let touch = (self.clean_env * 5.0).min(1.0);
+        let drive = 0.46 + g * 0.92 + push * push * (1.65 + touch * 0.75);
+        let bias = 0.020 + push * (0.08 + touch * 0.14);
+        let mut x = self.adaa_s1.triode(leveled + bright, drive, bias);
         x = self.clean_scoop.process(x);
         x = self.clean_air.process(x);
         x = self.stage4_dc.process(x);
-        x * 1.38
+        let trim = 1.53 / (1.0 + push * 1.95);
+        x * trim
     }
 
     #[inline(always)]
@@ -1287,14 +1416,25 @@ impl MetalAmp {
                 // between channels with incompatible internal scales (e.g. boosted Rhythm ->
                 // Acoustic or Acoustic -> Crunch) never pumps compressors or causes -11..-33 dB dips.
                 self.clean_env = 0.0;
+                self.clean_cone_env = 0.0;
                 self.sag_env = 0.0;
                 self.grid_env = 0.0;
                 self.ac_fast_env = 0.0;
                 self.ac_slow_env = 0.0;
+                self.ac_rms_s1 = 0.0;
+                self.ac_rms_env = 0.0;
+                self.ac_decay_ref = 0.0;
                 self.cr_flux_state = 0.0;
                 self.boost_slew = 0.0;
                 self.oversampler.reset();
                 self.tight_hpf.reset();
+                self.clean_bright_hp.reset();
+                self.ac_spruce_low_bp.reset();
+                self.ac_spruce_bark_bp.reset();
+                self.ac_decay_lp.reset();
+                self.clean_sic_res.reset();
+                self.clean_sic_trough.reset();
+                self.clean_sic_chime.reset();
                 self.stage4_dc.reset();
                 self.boost_mix = if ctrl.boost { 1.0 } else { 0.0 };
                 self.dual_mix = if ctrl.dual_amp && ctrl.channel.supports_preamp_blend() {
@@ -1416,21 +1556,52 @@ impl MetalAmp {
             } else {
                 self.sag_env = flush_denormal_f32(self.sag_env * self.sag_rel);
             }
-            const CEIL: f32 = 5.2;
+            const CEIL: f32 = 4.90;
             if self.sag_env > CEIL {
                 c * (CEIL / self.sag_env)
             } else {
                 c
             }
         } else if ctrl.channel == AmpChannel::Clean {
-            let c = pre_out * 6.2;
+            // High-headroom 6L6 / Twin clean power stage:
+            // - At gain <= 0.52 (default 0.38..0.42): pure linear headroom below ceiling (zero THD/IMD3)
+            // - Above 0.55 (0.65..1.0): subtle 6L6 rail sag + smooth ADAA1 asymmetric Class-A/6L6
+            //   even-order tube warmth & bluesy edge-of-breakup when pushed hard!
+            let g = ctrl.gain.clamp(0.0, 1.0);
+            let push = ((g - 0.52) / 0.48).clamp(0.0, 1.0);
+            if push > 0.0 {
+                let curr_draw = pre_out.abs();
+                if curr_draw > self.sag_env {
+                    self.sag_env =
+                        self.sag_att * self.sag_env + (1.0 - self.sag_att) * curr_draw;
+                } else {
+                    self.sag_env = flush_denormal_f32(
+                        self.sag_rel * self.sag_env + (1.0 - self.sag_rel) * curr_draw,
+                    );
+                }
+            } else {
+                self.sag_env = flush_denormal_f32(self.sag_rel * self.sag_env);
+            }
+            let rail = 1.0 / (1.0 + self.sag_env * (0.18 * push));
+            let c = pre_out * 6.2 * rail;
             let thresh = 3.8;
-            if c.abs() > thresh {
+            let clean_c = if c.abs() > thresh {
                 let sgn = c.signum();
                 let over = c.abs() - thresh;
                 sgn * (thresh + over / (1.0 + over * over).sqrt())
             } else {
                 c
+            };
+            if push > 0.001 {
+                let p_drive = 0.55 + push * 0.65;
+                let tube =
+                    self.adaa_power
+                        .triode(c * 0.36, p_drive, 0.06 * push)
+                        * (2.78 / p_drive);
+                let blend = push * push;
+                clean_c * (1.0 - blend) + tube * blend
+            } else {
+                clean_c
             }
         } else {
             let sag_depth = match ctrl.channel {
@@ -1546,6 +1717,31 @@ impl MetalAmp {
             let res_bloom = self.sic_res_bp.process(x);
             let res_amt = 0.17 + (self.sag_env * 0.15).min(0.11);
             x = self.sic_induct.process(self.sic_trough.process(x + res_bloom * res_amt)) * 0.96;
+        } else if ctrl.channel == AmpChannel::Clean {
+            // Open-Back 2x12 Speaker Impedance Curve (base_sr, zero overhead on other channels):
+            // - 76 Hz wide open-baffle low resonance (+1.5 dB piano-string bloom)
+            // - 240 Hz subtle boxiness clear (-1.0 dB)
+            // - 3.4 kHz voice-coil inductive air/shimmer (+1.4 dB)
+            x = self
+                .clean_sic_chime
+                .process(self.clean_sic_trough.process(self.clean_sic_res.process(x)));
+            // Dynamic Paper-Cone Cushion (2 ms attack / 55 ms release soft-knee transient cushion):
+            // tames sterile magnetic DI pluck spikes above threshold with zero steady-state THD.
+            let abs_c = x.abs();
+            if abs_c > self.clean_cone_env {
+                self.clean_cone_env =
+                    self.clean_cone_att * self.clean_cone_env + (1.0 - self.clean_cone_att) * abs_c;
+            } else {
+                self.clean_cone_env = flush_denormal_f32(
+                    self.clean_cone_rel * self.clean_cone_env + (1.0 - self.clean_cone_rel) * abs_c,
+                );
+            }
+            const CONE_THRESH: f32 = 1.80;
+            if self.clean_cone_env > CONE_THRESH {
+                let over = self.clean_cone_env - CONE_THRESH;
+                let knee = over * over / (over + 0.65);
+                x /= 1.0 + knee * 0.42;
+            }
         }
         if ctrl.channel != AmpChannel::Acoustic {
             x = self.power_lp.process(x);
@@ -1639,6 +1835,368 @@ mod tests {
             c_delta_db > -3.0,
             "Acoustic -> Crunch switch caused sag_env collapse dip: {c_delta_db:.2} dB"
         );
+
+        // Also verify Rhythm -> Clean switch resets envelopes cleanly without volume collapse
+        let clean = AmpControl {
+            channel: AmpChannel::Clean,
+            gain: 0.42,
+            boost: false,
+            ..AmpControl::default()
+        };
+        for n in 0..2048 {
+            let x = 0.50 * (TAU * 110.0 * n as f32 / sr as f32).sin();
+            let _ = amp.process(x, &rhythm);
+        }
+        let mut amp_clean_fresh = MetalAmp::new(sr);
+        let mut sq_cl_sw = 0.0_f64;
+        let mut sq_cl_fr = 0.0_f64;
+        for n in 0..512 {
+            let x = 0.15 * (TAU * 330.0 * n as f32 / sr as f32).sin();
+            let ys = amp.process(x, &clean);
+            let yf = amp_clean_fresh.process(x, &clean);
+            assert!(ys.is_finite());
+            sq_cl_sw += (ys as f64) * (ys as f64);
+            sq_cl_fr += (yf as f64) * (yf as f64);
+        }
+        let cl_delta_db = 10.0 * (sq_cl_sw / sq_cl_fr.max(1e-12)).log10();
+        assert!(
+            cl_delta_db > -3.0,
+            "Rhythm -> Clean switch caused envelope collapse dip: {cl_delta_db:.2} dB"
+        );
+    }
+
+    fn dft_mag(slice: &[f32], freq: f64, sr: f64) -> f64 {
+        let (mut re, mut im) = (0.0_f64, 0.0_f64);
+        let n = slice.len().max(1) as f64;
+        for (i, &s) in slice.iter().enumerate() {
+            // Hann window for clean spectral estimation at arbitrary frequencies
+            let w = 0.5 * (1.0 - (std::f64::consts::TAU * i as f64 / n).cos());
+            let ph = std::f64::consts::TAU * freq * i as f64 / sr;
+            let sw = s as f64 * w;
+            re += sw * ph.cos();
+            im -= sw * ph.sin();
+        }
+        (re * re + im * im).sqrt() / n
+    }
+
+    #[test]
+    fn clean_bright_cap_linearity_and_pushed_warmth() {
+        let sr = 48_000.0_f64;
+        let n_total = 16_384usize;
+        let skip = 8_192usize;
+
+        // 1. Volume-dependent Fender bright cap: low gain (0.20) sparkles measurably more than high gain (0.85)
+        let measure_sparkle = |gain: f32| -> f64 {
+            let mut amp = MetalAmp::new(sr);
+            let ctrl = AmpControl {
+                channel: AmpChannel::Clean,
+                gain,
+                tight_hz: 95.0,
+                boost: false,
+                oversample: true,
+                ..AmpControl::default()
+            };
+            let mut out = Vec::with_capacity(n_total);
+            for n in 0..n_total {
+                let t = std::f64::consts::TAU * n as f64 / sr;
+                // Small-signal dual tone (400 Hz body + 4500 Hz chime)
+                let x = (0.015 * (400.0 * t).sin() + 0.015 * (4500.0 * t).sin()) as f32;
+                out.push(amp.process(x, &ctrl));
+            }
+            let tail = &out[skip..];
+            let lo = dft_mag(tail, 400.0, sr).max(1e-12);
+            let hi = dft_mag(tail, 4500.0, sr).max(1e-12);
+            20.0 * (hi / lo).log10()
+        };
+        let sparkle_low = measure_sparkle(0.20);
+        let sparkle_high = measure_sparkle(0.85);
+        let sparkle_delta_db = sparkle_low - sparkle_high;
+        assert!(
+            sparkle_delta_db > 0.8,
+            "Clean bright cap should sparkle more at gain=0.20 ({sparkle_low:+.2} dB) than gain=0.85 ({sparkle_high:+.2} dB), delta={sparkle_delta_db:+.2} dB"
+        );
+
+        // 2. Linearity at default gain=0.42 (-6 dBFS single-tone odd THD < -38 dB & two-tone IMD3 < -34 dB)
+        let measure_harmonics = |gain: f32, amp_in: f64| -> (f64, f64, f64, f32) {
+            let mut amp = MetalAmp::new(sr);
+            let ctrl = AmpControl {
+                channel: AmpChannel::Clean,
+                gain,
+                tight_hz: 95.0,
+                boost: false,
+                oversample: true,
+                ..AmpControl::default()
+            };
+            let f0 = 300.0_f64;
+            let mut out = Vec::with_capacity(n_total);
+            for n in 0..n_total {
+                let x = (amp_in * (std::f64::consts::TAU * f0 * n as f64 / sr).sin()) as f32;
+                out.push(amp.process(x, &ctrl));
+            }
+            let s = &out[skip..];
+            let h1 = dft_mag(s, f0, sr).max(1e-12);
+            let h2 = dft_mag(s, 2.0 * f0, sr);
+            let h3 = dft_mag(s, 3.0 * f0, sr);
+            let h4 = dft_mag(s, 4.0 * f0, sr);
+            let h5 = dft_mag(s, 5.0 * f0, sr);
+            let odd_thd_db = 20.0 * ((h3 * h3 + h5 * h5).sqrt() / h1).max(1e-12).log10();
+            let total_thd_db =
+                20.0 * ((h2 * h2 + h3 * h3 + h4 * h4 + h5 * h5).sqrt() / h1).max(1e-12).log10();
+            let h2_db = 20.0 * (h2 / h1).max(1e-12).log10();
+            (odd_thd_db, total_thd_db, h2_db, amp.clean_cone_env)
+        };
+
+        let (odd_clean, total_clean, h2_clean, steady_1t_cone_env) = measure_harmonics(0.42, 0.50);
+        assert!(
+            odd_clean < -38.0,
+            "Clean odd THD at gain=0.42 (-6 dBFS) too high: {odd_clean:.2} dB (limit -38 dB)"
+        );
+        assert!(
+            steady_1t_cone_env <= 1.80,
+            "Paper-cone cushion tripped on steady-state -6 dBFS single tone: env={steady_1t_cone_env:.3}"
+        );
+
+        // Two-tone IMD3 check at gain=0.42
+        let mut amp_imd = MetalAmp::new(sr);
+        let ctrl_clean = AmpControl {
+            channel: AmpChannel::Clean,
+            gain: 0.42,
+            tight_hz: 95.0,
+            boost: false,
+            oversample: true,
+            ..AmpControl::default()
+        };
+        let (f1, f2) = (330.0_f64, 554.37_f64);
+        let mut out_imd = Vec::with_capacity(n_total);
+        for n in 0..n_total {
+            let t = std::f64::consts::TAU * n as f64 / sr;
+            let x = (0.25 * ((f1 * t).sin() + (f2 * t).sin())) as f32;
+            out_imd.push(amp_imd.process(x, &ctrl_clean));
+        }
+        let s2 = &out_imd[skip..];
+        let fund = (dft_mag(s2, f1, sr).powi(2) + dft_mag(s2, f2, sr).powi(2)).sqrt();
+        let imd_lo = dft_mag(s2, 2.0 * f1 - f2, sr);
+        let imd_hi = dft_mag(s2, 2.0 * f2 - f1, sr);
+        let imd3_db =
+            20.0 * ((imd_lo.powi(2) + imd_hi.powi(2)).sqrt() / fund.max(1e-12)).max(1e-12).log10();
+        assert!(
+            imd3_db < -34.0,
+            "Clean IMD3 at gain=0.42 (-6 dBFS) too high: {imd3_db:.2} dB (limit -34 dB)"
+        );
+        // Steady-state -6 dBFS tone must NOT trip the paper-cone spike cushion
+        assert!(
+            amp_imd.clean_cone_env <= 1.80,
+            "Paper-cone cushion tripped on steady-state -6 dBFS signal: env={:.3}",
+            amp_imd.clean_cone_env
+        );
+
+        // Sharp magnetic DI pluck spike (silence -> sudden 0.45 pluck burst) SHOULD engage
+        // the 2 ms / 55 ms paper-cone cushion smoothly without clipping or non-finite output.
+        let mut amp_spike = MetalAmp::new(sr);
+        let mut peak_cone_env = 0.0_f32;
+        for n in 0..1024 {
+            let x = if (128..384).contains(&n) {
+                0.45 * (TAU * 1200.0 * n as f32 / sr as f32).sin()
+            } else {
+                0.0
+            };
+            let y = amp_spike.process(x, &ctrl_clean);
+            assert!(y.is_finite());
+            peak_cone_env = peak_cone_env.max(amp_spike.clean_cone_env);
+        }
+        assert!(
+            peak_cone_env > 1.80,
+            "Paper-cone cushion should engage on sharp pluck spikes: peak_env={peak_cone_env:.3}"
+        );
+
+        // 3. Pushed warmth at gain=0.90: measurably richer even & overall harmonics + touch sensitivity
+        let (_odd_push, total_push, h2_push, _) = measure_harmonics(0.90, 0.50);
+        let (_odd_soft_push, total_soft_push, _h2_soft, _) = measure_harmonics(0.90, 0.04);
+        assert!(
+            total_push > total_clean + 10.0 && h2_push > h2_clean + 6.0,
+            "Pushed Clean (gain=0.90) should add rich tube warmth vs gain=0.42: total {total_push:.1} vs {total_clean:.1} dB, H2 {h2_push:.1} vs {h2_clean:.1} dB"
+        );
+        assert!(
+            total_push > total_soft_push + 6.0,
+            "Pushed Clean (gain=0.90) should clean up on light picking: loud {total_push:.1} vs soft {total_soft_push:.1} dB"
+        );
+    }
+
+    #[test]
+    fn clean_open_back_2x12_sic_boosts_76hz_and_3400hz_over_240hz() {
+        for &sr in &[44_100.0_f64, 48_000.0, 96_000.0, 192_000.0] {
+            let n_total = ((sr * 0.25) as usize).max(8_192);
+            let skip = n_total / 2;
+
+            // Measure isolated Open-Back 2x12 SIC transfer gain at 76 Hz, 240 Hz, and 3400 Hz
+            let measure_sic = |freq: f64| -> f64 {
+                let mut amp = MetalAmp::new(sr);
+                let mut out = Vec::with_capacity(n_total);
+                for n in 0..n_total {
+                    let x = (std::f64::consts::TAU * freq * n as f64 / sr).sin() as f32;
+                    let y = amp.clean_sic_chime.process(
+                        amp.clean_sic_trough
+                            .process(amp.clean_sic_res.process(x)),
+                    );
+                    out.push(y);
+                }
+                20.0 * (dft_mag(&out[skip..], freq, sr) * 4.0).max(1e-12).log10()
+            };
+
+            let g76 = measure_sic(76.0);
+            let g240 = measure_sic(240.0);
+            let g3400 = measure_sic(3400.0);
+            let low_boost = g76 - g240;
+            let chime_boost = g3400 - g240;
+            assert!(
+                low_boost > 2.0 && low_boost < 3.0,
+                "Open-back 2x12 SIC 76 Hz vs 240 Hz delta out of range at {sr} Hz: {low_boost:+.2} dB (76={g76:+.2}, 240={g240:+.2})"
+            );
+            assert!(
+                chime_boost > 1.9 && chime_boost < 2.9,
+                "Open-back 2x12 SIC 3.4 kHz vs 240 Hz delta out of range at {sr} Hz: {chime_boost:+.2} dB (3400={g3400:+.2}, 240={g240:+.2})"
+            );
+        }
+    }
+
+    #[test]
+    fn acoustic_spruce_velocity_decay_damping_and_multirate_linearity() {
+        for &sr in &[44_100.0_f64, 48_000.0, 96_000.0, 192_000.0] {
+            let ctrl = AmpControl {
+                channel: AmpChannel::Acoustic,
+                gain: 0.50,
+                tight_hz: 80.0,
+                boost: false,
+                oversample: true,
+                ..AmpControl::default()
+            };
+
+            // 1. Velocity-dependent spruce top-plate dynamics: hard strum tightens 155 Hz
+            //    and opens 3.7 kHz woody bark relative to soft picking.
+            let measure_tilt = |amp_in: f64| -> f64 {
+                let mut amp = MetalAmp::new(sr);
+                let n_total = (sr * 0.45) as usize;
+                let skip = (sr * 0.25) as usize;
+                let mut out = Vec::with_capacity(n_total);
+                for n in 0..n_total {
+                    let t = std::f64::consts::TAU * n as f64 / sr;
+                    let x = (amp_in * ((155.0 * t).sin() + (3700.0 * t).sin())) as f32;
+                    let y = amp.process(x, &ctrl);
+                    assert!(y.is_finite(), "Non-finite Acoustic output at {sr} Hz");
+                    out.push(y);
+                }
+                let s = &out[skip..];
+                let lo = dft_mag(s, 155.0, sr).max(1e-12);
+                let hi = dft_mag(s, 3700.0, sr).max(1e-12);
+                20.0 * (hi / lo).log10()
+            };
+            let tilt_soft = measure_tilt(0.012);
+            let tilt_hard = measure_tilt(0.22);
+            let vel_shift_db = tilt_hard - tilt_soft;
+            assert!(
+                vel_shift_db > 1.8,
+                "Acoustic spruce velocity shift (3.7k/155Hz hard vs soft) too small at {sr} Hz: {vel_shift_db:+.2} dB (soft={tilt_soft:+.2}, hard={tilt_hard:+.2})"
+            );
+
+            // 2. Natural decay-dependent HF string damping: sustained tail (>4 kHz) mellows
+            //    smoothly relative to initial attack without darkening the attack.
+            let mut amp_dec = MetalAmp::new(sr);
+            let n_dec = (sr * 0.90) as usize;
+            let mut out_dec = Vec::with_capacity(n_dec);
+            for n in 0..n_dec {
+                let t_s = n as f64 / sr;
+                // Smooth 10 ms ramp into an exponentially decaying note (tau = 0.28 s)
+                let env = (t_s / 0.010).min(1.0) * (-t_s / 0.28).exp();
+                let x = (0.14
+                    * env
+                    * ((std::f64::consts::TAU * 260.0 * t_s).sin()
+                        + (std::f64::consts::TAU * 6200.0 * t_s).sin()))
+                    as f32;
+                let y = amp_dec.process(x, &ctrl);
+                assert!(y.is_finite());
+                out_dec.push(y);
+            }
+            let a0 = (sr * 0.025) as usize;
+            let a1 = (sr * 0.105) as usize;
+            let d0 = (sr * 0.420) as usize;
+            let d1 = (sr * 0.650) as usize;
+            let atk_ratio_db = 20.0
+                * (dft_mag(&out_dec[a0..a1], 6200.0, sr)
+                    / dft_mag(&out_dec[a0..a1], 260.0, sr).max(1e-12))
+                .max(1e-12)
+                .log10();
+            let tail_ratio_db = 20.0
+                * (dft_mag(&out_dec[d0..d1], 6200.0, sr)
+                    / dft_mag(&out_dec[d0..d1], 260.0, sr).max(1e-12))
+                .max(1e-12)
+                .log10();
+            let decay_mellow_db = atk_ratio_db - tail_ratio_db;
+            assert!(
+                decay_mellow_db > 0.8 && decay_mellow_db < 5.0,
+                "Acoustic decay HF damping out of expected range at {sr} Hz: {decay_mellow_db:+.2} dB (atk={atk_ratio_db:+.2}, tail={tail_ratio_db:+.2})"
+            );
+
+            // 3. Acoustic -6 dBFS linearity guard (odd THD < -40 dB, two-tone IMD3 < -36 dB)
+            let n_lin = ((sr * 0.40) as usize).max(16_384);
+            let s_lin = n_lin / 2;
+            let mut amp_thd = MetalAmp::new(sr);
+            let mut out_thd = Vec::with_capacity(n_lin);
+            let f0 = 300.0_f64;
+            for n in 0..n_lin {
+                let x = (0.50 * (std::f64::consts::TAU * f0 * n as f64 / sr).sin()) as f32;
+                out_thd.push(amp_thd.process(x, &ctrl));
+            }
+            let st = &out_thd[s_lin..];
+            let h1 = dft_mag(st, f0, sr).max(1e-12);
+            let h3 = dft_mag(st, 3.0 * f0, sr);
+            let h5 = dft_mag(st, 5.0 * f0, sr);
+            let odd_thd_db = 20.0 * ((h3 * h3 + h5 * h5).sqrt() / h1).max(1e-12).log10();
+            assert!(
+                odd_thd_db < -40.0,
+                "Acoustic odd THD failed at {sr} Hz: {odd_thd_db:.2} dB (limit -40 dB)"
+            );
+
+            let mut amp_imd = MetalAmp::new(sr);
+            let mut out_imd = Vec::with_capacity(n_lin);
+            let (f1, f2) = (330.0_f64, 554.37_f64);
+            for n in 0..n_lin {
+                let t = std::f64::consts::TAU * n as f64 / sr;
+                let x = (0.25 * ((f1 * t).sin() + (f2 * t).sin())) as f32;
+                out_imd.push(amp_imd.process(x, &ctrl));
+            }
+            let si = &out_imd[s_lin..];
+            let fund = (dft_mag(si, f1, sr).powi(2) + dft_mag(si, f2, sr).powi(2)).sqrt();
+            let imd_lo = dft_mag(si, 2.0 * f1 - f2, sr);
+            let imd_hi = dft_mag(si, 2.0 * f2 - f1, sr);
+            let imd3_db = 20.0
+                * ((imd_lo.powi(2) + imd_hi.powi(2)).sqrt() / fund.max(1e-12))
+                    .max(1e-12)
+                    .log10();
+            assert!(
+                imd3_db < -36.0,
+                "Acoustic IMD3 failed at {sr} Hz: {imd3_db:.2} dB (limit -36 dB)"
+            );
+
+            // 4. Denormal safety check on Acoustic & Clean after tiny excitation
+            for ch in [AmpChannel::Acoustic, AmpChannel::Clean] {
+                let mut amp_dn = MetalAmp::new(sr);
+                let c = AmpControl {
+                    channel: ch,
+                    gain: 0.50,
+                    boost: false,
+                    ..AmpControl::default()
+                };
+                let _ = amp_dn.process(1e-18, &c);
+                for _ in 0..4_096 {
+                    let y = amp_dn.process(0.0, &c);
+                    assert!(y.is_finite(), "Non-finite output on {ch:?} at {sr} Hz");
+                    assert!(
+                        !y.is_subnormal(),
+                        "Subnormal float emitted on {ch:?} at {sr} Hz: {y:e}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

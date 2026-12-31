@@ -8,7 +8,9 @@ use obsidian_7::dsp::cab::{
     BuiltinCab, CabConvolver, align_ir_to_reference, mix_dual_cab_stereo, synthesize_builtin_ir,
 };
 use obsidian_7::dsp::compressor::PreAmpCompressor;
+use obsidian_7::dsp::chorus::ChorusMode;
 use obsidian_7::dsp::fx_chain::{StereoFxChain, StereoFxParams};
+use obsidian_7::dsp::reverb::ReverbMode;
 use obsidian_7::dsp::gate::NoiseGate;
 use obsidian_7::dsp::harmonizer::{HarmInterval, HarmScale};
 use obsidian_7::dsp::mark_eq::MarkGraphicEq;
@@ -81,6 +83,7 @@ fn main() {
             doubler_enabled: all_fx,
             doubler_spread_ms: 15.0,
             chorus_enabled: all_fx,
+            chorus_mode: ChorusMode::Stereo,
             chorus_rate_hz: 0.65,
             chorus_depth: 0.55,
             chorus_mix: 0.42,
@@ -90,6 +93,7 @@ fn main() {
             delay_mix: 0.32,
             delay_duck: 0.65,
             reverb_enabled: all_fx,
+            reverb_mode: ReverbMode::Hall,
             reverb_decay: 0.65,
             reverb_tone_hz: 4200.0,
             reverb_mix: 0.25,

@@ -1,11 +1,13 @@
 //! Custom dark-metal boutique amplifier head & 2-tab rack GUI built with `egui` and `nice-plug-egui`.
 
-use crate::dsp::cab::{BuiltinCab, load_wav_ir, synthesize_builtin_ir};
+use crate::dsp::cab::{
+    BuiltinCab, load_wav_ir, synthesize_builtin_ir, synthesize_builtin_stereo_ir,
+};
 use crate::dsp::delay::DelaySubdivision;
 use crate::params::{
-    BoostModeParam, CabPresetParam, ChannelParam, DelaySyncParam, DualVoiceParam,
-    HarmIntervalParam, HarmScaleParam, IrSwapGuiHandle, KEY_NAMES, ObsidianParams, SharedTelemetry,
-    TremModeParam, midi_note_name,
+    BoostModeParam, CabPresetParam, ChannelParam, ChorusModeParam, DelaySyncParam, DualVoiceParam,
+    HarmIntervalParam, HarmScaleParam, IrSwapGuiHandle, KEY_NAMES, ObsidianParams, ReverbModeParam,
+    SharedTelemetry, TremModeParam, midi_note_name,
 };
 use crate::preset::ObsidianPreset;
 use egui::{
@@ -290,7 +292,7 @@ impl ObsidianEguiApp {
             }
             None
         };
-        let ir_a = ir_a.unwrap_or_else(|| {
+        let (ir_a_l, ir_a_r) = ir_a.map(|s| (s, None)).unwrap_or_else(|| {
             let cab: BuiltinCab = cab_a_preset.into();
             if let Ok(mut path) = self.params.custom_ir_path.lock() {
                 *path = None;
@@ -298,7 +300,11 @@ impl ObsidianEguiApp {
             if let Ok(mut label) = self.telemetry.active_ir_label.lock() {
                 *label = cab.name().to_string();
             }
-            synthesize_builtin_ir(cab, sr)
+            if let Some((l, r)) = synthesize_builtin_stereo_ir(cab, sr) {
+                (l, Some(r))
+            } else {
+                (synthesize_builtin_ir(cab, sr), None)
+            }
         });
 
         let ir_b = if let Some(ref p) = custom_b_path
@@ -336,7 +342,8 @@ impl ObsidianEguiApp {
             synthesize_builtin_ir(cab, sr)
         });
 
-        self.ir_bridge.send_both_irs(ir_a, ir_b, auto_align);
+        self.ir_bridge
+            .send_both_stereo_irs(ir_a_l, ir_a_r, ir_b, auto_align);
         self.update_loaded_meta();
         if let Some(msg) = err_note
             && let Ok(mut status) = self.telemetry.ir_status_msg.lock()
@@ -358,9 +365,13 @@ impl ObsidianEguiApp {
     fn apply_builtin_cab(&self, preset: CabPresetParam) {
         let sr = self.telemetry.sample_rate.load(Ordering::Relaxed).max(8000.0) as f64;
         let cab: BuiltinCab = preset.into();
-        let ir = synthesize_builtin_ir(cab, sr);
-        self.ir_bridge
-            .send_ir(ir, self.params.cab_auto_align.value());
+        let align = self.params.cab_auto_align.value();
+        if let Some((ir_l, ir_r)) = synthesize_builtin_stereo_ir(cab, sr) {
+            self.ir_bridge.send_stereo_ir(ir_l, ir_r, align);
+        } else {
+            let ir = synthesize_builtin_ir(cab, sr);
+            self.ir_bridge.send_ir(ir, align);
+        }
 
         if let Ok(mut path) = self.params.custom_ir_path.lock() {
             *path = None;
@@ -1642,9 +1653,11 @@ impl ObsidianEguiApp {
                         for (preset, short_name) in [
                             (CabPresetParam::ObsidianV30, "V30"),
                             (CabPresetParam::ShadowDark, "Dark"),
-                            (CabPresetParam::GlassOpen, "Clean"),
+                            (CabPresetParam::GlassOpen, "Glass"),
+                            (CabPresetParam::AlnicoBlue, "Alnico"),
                             (CabPresetParam::GreenbackVintage, "Greenback"),
-                            (CabPresetParam::AcousticDread, "Acoustic"),
+                            (CabPresetParam::AcousticDread, "Dread"),
+                            (CabPresetParam::AcousticConcert, "Concert"),
                         ] {
                             let selected =
                                 !has_custom && self.params.builtin_cab.value() == preset;
@@ -1693,9 +1706,11 @@ impl ObsidianEguiApp {
                         for (preset, short_name) in [
                             (CabPresetParam::ObsidianV30, "V30"),
                             (CabPresetParam::ShadowDark, "Dark"),
-                            (CabPresetParam::GlassOpen, "Clean"),
+                            (CabPresetParam::GlassOpen, "Glass"),
+                            (CabPresetParam::AlnicoBlue, "Alnico"),
                             (CabPresetParam::GreenbackVintage, "Greenback"),
-                            (CabPresetParam::AcousticDread, "Acoustic"),
+                            (CabPresetParam::AcousticDread, "Dread"),
+                            (CabPresetParam::AcousticConcert, "Concert"),
                         ] {
                             let selected = dual_cab_on
                                 && !has_custom_b
@@ -2069,16 +2084,28 @@ impl ObsidianEguiApp {
                 // ANALOG BBD CHORUS (256 x 126, inner 236 x 86)
                 let ch_col = Color32::from_rgb(72, 224, 185);
                 let ch_on = self.params.chorus_enabled.value();
+                let ch_mode = self.params.chorus_mode.value();
                 if fx_panel_with_toggle(ui, "CHORUS", 256.0, 126.0, ch_on, ch_col, |ui| {
-                    ui.add_space(5.0);
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(22.0);
-                        draw_knob(ui, &self.params.chorus_rate_hz, setter, "RATE", 44.0, ch_col);
-                        ui.add_space(26.0);
-                        draw_knob(ui, &self.params.chorus_depth, setter, "DEPTH", 44.0, ch_col);
-                        ui.add_space(26.0);
-                        draw_knob(ui, &self.params.chorus_mix, setter, "MIX", 44.0, ch_col);
+                        ui.add_space(6.0);
+                        ui.vertical(|ui| {
+                            ui.add_space(8.0);
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            if sized_pill(ui, "STEREO", 52.0, ch_mode == ChorusModeParam::Stereo, ch_col) {
+                                self.set_param(setter, &self.params.chorus_mode, ChorusModeParam::Stereo);
+                            }
+                            if sized_pill(ui, "JC-120", 52.0, ch_mode == ChorusModeParam::Jc120, ch_col) {
+                                self.set_param(setter, &self.params.chorus_mode, ChorusModeParam::Jc120);
+                            }
+                        });
+                        ui.add_space(10.0);
+                        draw_knob(ui, &self.params.chorus_rate_hz, setter, "RATE", 42.0, ch_col);
+                        ui.add_space(14.0);
+                        draw_knob(ui, &self.params.chorus_depth, setter, "DEPTH", 42.0, ch_col);
+                        ui.add_space(14.0);
+                        draw_knob(ui, &self.params.chorus_mix, setter, "MIX", 42.0, ch_col);
                     });
                 }) {
                     self.set_param(setter, &self.params.chorus_enabled, !ch_on);
@@ -2162,21 +2189,33 @@ impl ObsidianEguiApp {
                     self.set_param(setter, &self.params.delay_enabled, !dly_on);
                 }
 
-                // 2. DATTORRO STUDIO + SHIMMER REVERB w/ TRAILS (380 x 126, inner 360 x 86)
+                // 2. DATTORRO STUDIO + SHIMMER + TWIN SPRING REVERB w/ TRAILS (380 x 126, inner 360 x 86)
                 let rev_col = Color32::from_rgb(138, 168, 255);
                 let rev_on = self.params.reverb_enabled.value();
+                let rev_mode = self.params.reverb_mode.value();
                 if fx_panel_with_toggle(ui, "REVERB", 380.0, 126.0, rev_on, rev_col, |ui| {
-                    ui.add_space(5.0);
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(32.0);
-                        draw_knob(ui, &self.params.reverb_decay, setter, "DECAY", 46.0, rev_col);
-                        ui.add_space(34.0);
-                        draw_knob(ui, &self.params.reverb_tone_hz, setter, "TONE", 46.0, rev_col);
-                        ui.add_space(34.0);
-                        draw_knob(ui, &self.params.reverb_shimmer, setter, "SHIM", 46.0, Color32::from_rgb(186, 146, 255));
-                        ui.add_space(34.0);
-                        draw_knob(ui, &self.params.reverb_mix, setter, "MIX", 46.0, rev_col);
+                        ui.add_space(8.0);
+                        ui.vertical(|ui| {
+                            ui.add_space(8.0);
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            if sized_pill(ui, "HALL", 52.0, rev_mode == ReverbModeParam::Hall, rev_col) {
+                                self.set_param(setter, &self.params.reverb_mode, ReverbModeParam::Hall);
+                            }
+                            if sized_pill(ui, "SPRING", 52.0, rev_mode == ReverbModeParam::Spring, rev_col) {
+                                self.set_param(setter, &self.params.reverb_mode, ReverbModeParam::Spring);
+                            }
+                        });
+                        ui.add_space(16.0);
+                        draw_knob(ui, &self.params.reverb_decay, setter, "DECAY", 44.0, rev_col);
+                        ui.add_space(24.0);
+                        draw_knob(ui, &self.params.reverb_tone_hz, setter, "TONE", 44.0, rev_col);
+                        ui.add_space(24.0);
+                        draw_knob(ui, &self.params.reverb_shimmer, setter, "SHIM", 44.0, Color32::from_rgb(186, 146, 255));
+                        ui.add_space(24.0);
+                        draw_knob(ui, &self.params.reverb_mix, setter, "MIX", 44.0, rev_col);
                     });
                 }) {
                     self.set_param(setter, &self.params.reverb_enabled, !rev_on);

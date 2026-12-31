@@ -2461,8 +2461,10 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             let builtin = match cab.as_str() {
                 "shadow_dark" => BuiltinCab::ShadowDark,
                 "glass_open" => BuiltinCab::GlassOpen,
+                "alnico_blue" => BuiltinCab::AlnicoBlue,
                 "greenback_4x12" => BuiltinCab::GreenbackVintage,
                 "acoustic_dread" => BuiltinCab::AcousticDread,
+                "acoustic_concert" => BuiltinCab::AcousticConcert,
                 _ => BuiltinCab::ObsidianV30,
             };
             if let Ok(mut p) = shared.params.write() {
@@ -2479,8 +2481,10 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             let builtin = match cab.as_str() {
                 "shadow_dark" => BuiltinCab::ShadowDark,
                 "glass_open" => BuiltinCab::GlassOpen,
+                "alnico_blue" => BuiltinCab::AlnicoBlue,
                 "greenback_4x12" => BuiltinCab::GreenbackVintage,
                 "acoustic_dread" => BuiltinCab::AcousticDread,
+                "acoustic_concert" => BuiltinCab::AcousticConcert,
                 _ => BuiltinCab::ObsidianV30,
             };
             if let Ok(mut p) = shared.params.write() {

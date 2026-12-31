@@ -261,6 +261,9 @@ export function renderState() {
   setFxBtn('btn-doubler', p.doubler_enabled, 'fx-on');
   setSlider('doubler_spread_ms', p.doubler_spread_ms, p.doubler_spread_ms.toFixed(1) + ' ms');
   setFxBtn('btn-chorus', p.chorus_enabled, 'ok-on');
+  document.querySelectorAll('[data-chm]').forEach((b) => {
+    b.className = 'pill ' + (b.dataset.chm === (p.chorus_mode || 'stereo') ? 'ok-on' : '');
+  });
   setSlider('chorus_rate_hz', p.chorus_rate_hz, p.chorus_rate_hz.toFixed(2) + ' Hz');
   setSlider('chorus_depth', p.chorus_depth, Math.round(p.chorus_depth * 100) + '%');
   setSlider('chorus_mix', p.chorus_mix, Math.round(p.chorus_mix * 100) + '%');
@@ -299,6 +302,9 @@ export function renderState() {
   setSlider('looper_level_db', loopLvl, (loopLvl >= 0 ? '+' : '') + loopLvl.toFixed(1) + ' dB');
 
   setFxBtn('btn-reverb', p.reverb_enabled, 'fx-on');
+  document.querySelectorAll('[data-rvm]').forEach((b) => {
+    b.className = 'pill ' + (b.dataset.rvm === (p.reverb_mode || 'hall') ? 'fx-on' : '');
+  });
   setSlider('reverb_decay', p.reverb_decay, Math.round(p.reverb_decay * 100) + '%');
   setSlider('reverb_tone_hz', p.reverb_tone_hz, Math.round(p.reverb_tone_hz) + ' Hz');
   setSlider('reverb_shimmer', p.reverb_shimmer ?? 0.0, Math.round((p.reverb_shimmer ?? 0.0) * 100) + '%');

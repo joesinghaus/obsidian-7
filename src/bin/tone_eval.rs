@@ -12,7 +12,9 @@
 //!   tone-eval --name exp_01 --compare eval/runs/baseline_main/scorecard.json
 //!   tone-eval --name exp_rhythm --preset modern_rhythm --patch '{"treble":0.52,"gain":0.76}'
 
-use obsidian_7::dsp::cab::{align_ir_to_reference, load_wav_ir, synthesize_builtin_ir};
+use obsidian_7::dsp::cab::{
+    align_ir_to_reference, load_wav_ir, synthesize_builtin_ir, synthesize_builtin_stereo_ir,
+};
 use obsidian_7::preset::ObsidianPreset;
 use obsidian_7::rack::diagnostics::{
     SpectralProfile, StageMetrics, analyze_spectrum, analyze_stage_mono, analyze_stage_stereo,
@@ -190,12 +192,18 @@ fn run_dsp(
     sr: u32,
     params: &RackParams,
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>, f32, f32) {
-    let ir = if let Some(ref p) = params.custom_ir_path {
-        load_wav_ir(Path::new(p), sr as f64)
-            .map(|l| l.samples)
-            .unwrap_or_else(|_| synthesize_builtin_ir(params.builtin_cab_enum(), sr as f64))
+    let (ir, ir_r) = if let Some(ref p) = params.custom_ir_path {
+        if let Ok(l) = load_wav_ir(Path::new(p), sr as f64) {
+            (l.samples, None)
+        } else if let Some((l, r)) = synthesize_builtin_stereo_ir(params.builtin_cab_enum(), sr as f64) {
+            (l, Some(r))
+        } else {
+            (synthesize_builtin_ir(params.builtin_cab_enum(), sr as f64), None)
+        }
+    } else if let Some((l, r)) = synthesize_builtin_stereo_ir(params.builtin_cab_enum(), sr as f64) {
+        (l, Some(r))
     } else {
-        synthesize_builtin_ir(params.builtin_cab_enum(), sr as f64)
+        (synthesize_builtin_ir(params.builtin_cab_enum(), sr as f64), None)
     };
     let raw_ir_b = if let Some(ref p) = params.custom_ir_b_path {
         load_wav_ir(Path::new(p), sr as f64)
@@ -223,6 +231,9 @@ fn run_dsp(
     )));
     let (shared, _rx, _rec) = RackShared::new_in_dir(scratch_guard.0.clone());
     let mut dsp = RackDspProcessor::new(sr as f32, &ir);
+    if let Some(ref r) = ir_r {
+        dsp.set_stereo_ir_realtime(&ir, r);
+    }
     dsp.set_ir_b_realtime(&ir_b);
 
     let total = di.len();

@@ -45,6 +45,8 @@ pub struct RackDspProcessor {
     amp: MetalAmp,
     mark_eq: MarkGraphicEq,
     cab: CabConvolver,
+    cab_r: CabConvolver,
+    cab_stereo_active: bool,
     cab_b: CabConvolver,
     twin_harm: TwinHarmonyRig,
     // Independent FOH (Mix Cut) and IEM (Room Thump) post-cab stereo chains
@@ -58,6 +60,7 @@ pub struct RackDspProcessor {
     cab_blend_smooth: f32,
     cab_spread_smooth: f32,
     block_buf: Vec<f32>,
+    block_buf_r: Vec<f32>,
     block_buf_b: Vec<f32>,
     raw_in_buf: Vec<f32>,
     pre_cab_buf: Vec<f32>,
@@ -124,6 +127,8 @@ impl RackDspProcessor {
         let sr = sample_rate.max(8000.0);
         let mut cab = CabConvolver::new();
         cab.prepare(1024, initial_ir);
+        let mut cab_r = CabConvolver::new();
+        cab_r.prepare(1024, initial_ir);
         let mut cab_b = CabConvolver::new();
         let default_ir_b = synthesize_builtin_ir(BuiltinCab::GreenbackVintage, sr as f64);
         cab_b.prepare(1024, &default_ir_b);
@@ -139,6 +144,8 @@ impl RackDspProcessor {
             amp: MetalAmp::new(sr as f64),
             mark_eq: MarkGraphicEq::new(sr as f64),
             cab,
+            cab_r,
+            cab_stereo_active: false,
             cab_b,
             twin_harm,
             foh_polish: PostCabPolish::new(sr),
@@ -151,6 +158,7 @@ impl RackDspProcessor {
             cab_blend_smooth: 0.5,
             cab_spread_smooth: 0.0,
             block_buf: vec![0.0; MAX_DSP_SUBBLOCK],
+            block_buf_r: vec![0.0; MAX_DSP_SUBBLOCK],
             block_buf_b: vec![0.0; MAX_DSP_SUBBLOCK],
             raw_in_buf: vec![0.0; MAX_DSP_SUBBLOCK],
             pre_cab_buf: vec![0.0; MAX_DSP_SUBBLOCK],
@@ -224,8 +232,17 @@ impl RackDspProcessor {
 
     pub fn set_ir_realtime(&mut self, ir: &[f32]) {
         self.cab.set_ir_realtime(ir);
+        self.cab_stereo_active = false;
         self.twin_harm.set_ir_realtime(ir);
         // Trigger smooth 6 ms click-free hold-and-crossfade across cab IR hot-swap
+        self.trigger_switch_fade();
+    }
+
+    pub fn set_stereo_ir_realtime(&mut self, ir_l: &[f32], ir_r: &[f32]) {
+        self.cab.set_ir_realtime(ir_l);
+        self.cab_r.set_ir_realtime(ir_r);
+        self.cab_stereo_active = true;
+        self.twin_harm.set_ir_realtime(ir_l);
         self.trigger_switch_fade();
     }
 
@@ -236,7 +253,11 @@ impl RackDspProcessor {
 
     pub fn apply_ir_packet(&mut self, pkt: &IrSwapPacket) {
         if pkt.slot == 0 {
-            self.set_ir_realtime(&pkt.samples);
+            if let Some(ref ir_r) = pkt.samples_r {
+                self.set_stereo_ir_realtime(&pkt.samples, ir_r);
+            } else {
+                self.set_ir_realtime(&pkt.samples);
+            }
         } else {
             self.set_ir_b_realtime(&pkt.samples);
         }
@@ -250,6 +271,7 @@ impl RackDspProcessor {
         self.amp.reset();
         self.mark_eq.reset();
         self.cab.reset();
+        self.cab_r.reset();
         self.cab_b.reset();
         self.twin_harm.reset();
         self.foh_polish.reset();
@@ -431,6 +453,7 @@ impl RackDspProcessor {
             doubler_enabled: p.doubler_enabled,
             doubler_spread_ms: p.doubler_spread_ms,
             chorus_enabled: p.chorus_enabled,
+            chorus_mode: p.chorus_mode,
             chorus_rate_hz: p.chorus_rate_hz,
             chorus_depth: p.chorus_depth,
             chorus_mix: p.chorus_mix,
@@ -440,6 +463,7 @@ impl RackDspProcessor {
             delay_mix: p.delay_mix,
             delay_duck: p.delay_duck,
             reverb_enabled: p.reverb_enabled,
+            reverb_mode: p.reverb_mode,
             reverb_decay: p.reverb_decay,
             reverb_tone_hz: p.reverb_tone_hz,
             reverb_mix: p.reverb_mix,
@@ -534,14 +558,20 @@ impl RackDspProcessor {
         }
         drop(reamp_guard);
 
-        // Stage B: Partitioned FFT Cab Convolver (Cab B skipped when disabled -> 0% extra CPU)
+        // Stage B: Partitioned FFT Cab Convolver (Cab B / stereo R skipped when disabled -> 0% extra CPU)
         let dual_cab = p.cab_enabled && p.dual_cab_enabled;
+        let stereo_acoustic = p.cab_enabled && !dual_cab && self.cab_stereo_active;
         if p.cab_enabled {
             if dual_cab {
                 self.block_buf_b[..frames].copy_from_slice(&self.block_buf[..frames]);
                 self.cab.process_block_in_place(&mut self.block_buf[..frames]);
                 self.cab_b
                     .process_block_in_place(&mut self.block_buf_b[..frames]);
+            } else if stereo_acoustic {
+                self.block_buf_r[..frames].copy_from_slice(&self.block_buf[..frames]);
+                self.cab.process_block_in_place(&mut self.block_buf[..frames]);
+                self.cab_r
+                    .process_block_in_place(&mut self.block_buf_r[..frames]);
             } else {
                 self.cab.process_block_in_place(&mut self.block_buf[..frames]);
             }
@@ -607,6 +637,15 @@ impl RackDspProcessor {
                     self.cab_spread_smooth,
                 );
                 (l, r, self.cab_spread_smooth > 1e-4)
+            } else if stereo_acoustic {
+                let cab_r_raw = self.block_buf_r[i];
+                let cab_r = if cab_r_raw.is_finite() {
+                    cab_r_raw
+                } else {
+                    nan_detected = true;
+                    0.0
+                };
+                (cab_a, cab_r, true)
             } else {
                 (cab_a, cab_a, false)
             };
@@ -2210,9 +2249,12 @@ fn open_audio_session(
         let (tlog_tx, local_tlog_rx) =
             rtrb::RingBuffer::<TelemetryWindow>::new(TELEMETRY_RING_CAPACITY);
 
-        let init_ir = shared.build_initial_ir(sr as f64);
+        let (init_ir, init_ir_r) = shared.build_initial_ir_pair(sr as f64);
         let init_ir_b = shared.build_initial_ir_b(sr as f64);
         let mut dsp = RackDspProcessor::new(sr, &init_ir);
+        if let Some(ref ir_r) = init_ir_r {
+            dsp.set_stereo_ir_realtime(&init_ir, ir_r);
+        }
         dsp.set_ir_b_realtime(&init_ir_b);
         dsp.tlog_tx = Some(tlog_tx);
         dsp.tlog_accum.reset();
@@ -2314,9 +2356,12 @@ fn spawn_headless_dsp_thread(
     let thread = std::thread::spawn(move || {
         let sr = sample_rate.clamp(8_000, 384_000) as f32;
         let block = (buffer_size as usize).clamp(16, MAX_DSP_SUBBLOCK);
-        let init_ir = shared.build_initial_ir(sr as f64);
+        let (init_ir, init_ir_r) = shared.build_initial_ir_pair(sr as f64);
         let init_ir_b = shared.build_initial_ir_b(sr as f64);
         let mut dsp = RackDspProcessor::new(sr, &init_ir);
+        if let Some(ref ir_r) = init_ir_r {
+            dsp.set_stereo_ir_realtime(&init_ir, ir_r);
+        }
         dsp.set_ir_b_realtime(&init_ir_b);
         dsp.attach_telemetry_log(&shared);
         dsp.attach_recorder(&shared);

@@ -6,13 +6,15 @@
 
 use crate::dsp::amp::{AmpChannel, BoostMode, DualAmpVoice};
 use crate::dsp::cab::BuiltinCab;
+use crate::dsp::chorus::ChorusMode;
 use crate::dsp::delay::DelaySubdivision;
 use crate::dsp::harmonizer::{HarmInterval, HarmScale};
+use crate::dsp::reverb::ReverbMode;
 use crate::dsp::tremolo::TremMode;
 #[cfg(feature = "plugin")]
 use crate::params::{
-    BoostModeParam, CabPresetParam, ChannelParam, DelaySyncParam, DualVoiceParam,
-    HarmIntervalParam, HarmScaleParam, ObsidianParams, TremModeParam,
+    BoostModeParam, CabPresetParam, ChannelParam, ChorusModeParam, DelaySyncParam, DualVoiceParam,
+    HarmIntervalParam, HarmScaleParam, ObsidianParams, ReverbModeParam, TremModeParam,
 };
 #[cfg(feature = "plugin")]
 use nice_plug::prelude::*;
@@ -204,8 +206,10 @@ impl ChannelStrip {
         match self.builtin_cab.as_str() {
             "shadow_dark" => BuiltinCab::ShadowDark,
             "glass_open" => BuiltinCab::GlassOpen,
+            "alnico_blue" => BuiltinCab::AlnicoBlue,
             "greenback_4x12" => BuiltinCab::GreenbackVintage,
             "acoustic_dread" => BuiltinCab::AcousticDread,
+            "acoustic_concert" => BuiltinCab::AcousticConcert,
             _ => BuiltinCab::ObsidianV30,
         }
     }
@@ -214,8 +218,10 @@ impl ChannelStrip {
         match self.builtin_cab_b.as_str() {
             "shadow_dark" => BuiltinCab::ShadowDark,
             "glass_open" => BuiltinCab::GlassOpen,
+            "alnico_blue" => BuiltinCab::AlnicoBlue,
             "greenback_4x12" => BuiltinCab::GreenbackVintage,
             "acoustic_dread" => BuiltinCab::AcousticDread,
+            "acoustic_concert" => BuiltinCab::AcousticConcert,
             _ => BuiltinCab::ObsidianV30,
         }
     }
@@ -245,8 +251,10 @@ impl ChannelStrip {
         match self.builtin_cab.as_str() {
             "shadow_dark" => CabPresetParam::ShadowDark,
             "glass_open" => CabPresetParam::GlassOpen,
+            "alnico_blue" => CabPresetParam::AlnicoBlue,
             "greenback_4x12" => CabPresetParam::GreenbackVintage,
             "acoustic_dread" => CabPresetParam::AcousticDread,
+            "acoustic_concert" => CabPresetParam::AcousticConcert,
             _ => CabPresetParam::ObsidianV30,
         }
     }
@@ -256,8 +264,10 @@ impl ChannelStrip {
         match self.builtin_cab_b.as_str() {
             "shadow_dark" => CabPresetParam::ShadowDark,
             "glass_open" => CabPresetParam::GlassOpen,
+            "alnico_blue" => CabPresetParam::AlnicoBlue,
             "greenback_4x12" => CabPresetParam::GreenbackVintage,
             "acoustic_dread" => CabPresetParam::AcousticDread,
+            "acoustic_concert" => CabPresetParam::AcousticConcert,
             _ => CabPresetParam::ObsidianV30,
         }
     }
@@ -426,7 +436,7 @@ pub struct ObsidianPreset {
     pub mark_eq_2200: f32,
     pub mark_eq_6600: f32,
 
-    // Cabinet IR ("obsidian_v30" | "shadow_dark" | "glass_open" | "greenback_4x12" | "acoustic_dread")
+    // Cabinet IR ("obsidian_v30" | "shadow_dark" | "glass_open" | "alnico_blue" | "greenback_4x12" | "acoustic_dread" | "acoustic_concert")
     pub cab_enabled: bool,
     pub builtin_cab: String,
     pub active_ir_name: String,
@@ -449,6 +459,7 @@ pub struct ObsidianPreset {
     pub doubler_enabled: bool,
     pub doubler_spread_ms: f32,
     pub chorus_enabled: bool,
+    pub chorus_mode: String,
     pub chorus_rate_hz: f32,
     pub chorus_depth: f32,
     pub chorus_mix: f32,
@@ -459,6 +470,7 @@ pub struct ObsidianPreset {
     pub delay_mix: f32,
     pub delay_duck: f32,
     pub reverb_enabled: bool,
+    pub reverb_mode: String,
     pub reverb_decay: f32,
     pub reverb_tone_hz: f32,
     pub reverb_mix: f32,
@@ -539,6 +551,7 @@ impl Default for ObsidianPreset {
             doubler_enabled: false,
             doubler_spread_ms: 15.0,
             chorus_enabled: false,
+            chorus_mode: "stereo".to_string(),
             chorus_rate_hz: 0.65,
             chorus_depth: 0.55,
             chorus_mix: 0.42,
@@ -549,6 +562,7 @@ impl Default for ObsidianPreset {
             delay_mix: 0.30,
             delay_duck: 0.65,
             reverb_enabled: false,
+            reverb_mode: "hall".to_string(),
             reverb_decay: 0.62,
             reverb_tone_hz: 4200.0,
             reverb_mix: 0.24,
@@ -615,6 +629,7 @@ impl ObsidianPreset {
         self.chug_tamer = clamp_finite(self.chug_tamer, 0.0, 1.0, def.chug_tamer);
         self.doubler_spread_ms =
             clamp_finite(self.doubler_spread_ms, 6.0, 28.0, def.doubler_spread_ms);
+        self.chorus_mode = canonical_chorus_mode(&self.chorus_mode).to_string();
         self.chorus_rate_hz = clamp_finite(self.chorus_rate_hz, 0.15, 4.0, def.chorus_rate_hz);
         self.chorus_depth = clamp_finite(self.chorus_depth, 0.0, 1.0, def.chorus_depth);
         self.chorus_mix = clamp_finite(self.chorus_mix, 0.0, 1.0, def.chorus_mix);
@@ -625,6 +640,7 @@ impl ObsidianPreset {
         self.delay_feedback = clamp_finite(self.delay_feedback, 0.0, 0.75, def.delay_feedback);
         self.delay_mix = clamp_finite(self.delay_mix, 0.0, 0.65, def.delay_mix);
         self.delay_duck = clamp_finite(self.delay_duck, 0.0, 1.0, def.delay_duck);
+        self.reverb_mode = canonical_reverb_mode(&self.reverb_mode).to_string();
         self.reverb_decay = clamp_finite(self.reverb_decay, 0.20, 0.90, def.reverb_decay);
         self.reverb_tone_hz = clamp_finite(self.reverb_tone_hz, 1500.0, 8000.0, def.reverb_tone_hz);
         self.reverb_mix = clamp_finite(self.reverb_mix, 0.0, 0.60, def.reverb_mix);
@@ -681,8 +697,10 @@ impl ObsidianPreset {
             CabPresetParam::ObsidianV30 => "obsidian_v30",
             CabPresetParam::ShadowDark => "shadow_dark",
             CabPresetParam::GlassOpen => "glass_open",
+            CabPresetParam::AlnicoBlue => "alnico_blue",
             CabPresetParam::GreenbackVintage => "greenback_4x12",
             CabPresetParam::AcousticDread => "acoustic_dread",
+            CabPresetParam::AcousticConcert => "acoustic_concert",
         }
         .to_string();
 
@@ -690,8 +708,22 @@ impl ObsidianPreset {
             CabPresetParam::ObsidianV30 => "obsidian_v30",
             CabPresetParam::ShadowDark => "shadow_dark",
             CabPresetParam::GlassOpen => "glass_open",
+            CabPresetParam::AlnicoBlue => "alnico_blue",
             CabPresetParam::GreenbackVintage => "greenback_4x12",
             CabPresetParam::AcousticDread => "acoustic_dread",
+            CabPresetParam::AcousticConcert => "acoustic_concert",
+        }
+        .to_string();
+
+        let chorus_mode = match params.chorus_mode.value() {
+            ChorusModeParam::Stereo => "stereo",
+            ChorusModeParam::Jc120 => "jc120",
+        }
+        .to_string();
+
+        let reverb_mode = match params.reverb_mode.value() {
+            ReverbModeParam::Hall => "hall",
+            ReverbModeParam::Spring => "spring",
         }
         .to_string();
 
@@ -800,6 +832,7 @@ impl ObsidianPreset {
             doubler_enabled: params.doubler_enabled.value(),
             doubler_spread_ms: params.doubler_spread_ms.value(),
             chorus_enabled: params.chorus_enabled.value(),
+            chorus_mode,
             chorus_rate_hz: params.chorus_rate_hz.value(),
             chorus_depth: params.chorus_depth.value(),
             chorus_mix: params.chorus_mix.value(),
@@ -810,6 +843,7 @@ impl ObsidianPreset {
             delay_mix: params.delay_mix.value(),
             delay_duck: params.delay_duck.value(),
             reverb_enabled: params.reverb_enabled.value(),
+            reverb_mode,
             reverb_decay: params.reverb_decay.value(),
             reverb_tone_hz: params.reverb_tone_hz.value(),
             reverb_mix: params.reverb_mix.value(),
@@ -867,8 +901,10 @@ impl ObsidianPreset {
         match self.builtin_cab.as_str() {
             "shadow_dark" => BuiltinCab::ShadowDark,
             "glass_open" => BuiltinCab::GlassOpen,
+            "alnico_blue" => BuiltinCab::AlnicoBlue,
             "greenback_4x12" => BuiltinCab::GreenbackVintage,
             "acoustic_dread" => BuiltinCab::AcousticDread,
+            "acoustic_concert" => BuiltinCab::AcousticConcert,
             _ => BuiltinCab::ObsidianV30,
         }
     }
@@ -877,9 +913,25 @@ impl ObsidianPreset {
         match self.builtin_cab_b.as_str() {
             "shadow_dark" => BuiltinCab::ShadowDark,
             "glass_open" => BuiltinCab::GlassOpen,
+            "alnico_blue" => BuiltinCab::AlnicoBlue,
             "greenback_4x12" => BuiltinCab::GreenbackVintage,
             "acoustic_dread" => BuiltinCab::AcousticDread,
+            "acoustic_concert" => BuiltinCab::AcousticConcert,
             _ => BuiltinCab::ObsidianV30,
+        }
+    }
+
+    pub fn chorus_mode_enum(&self) -> ChorusMode {
+        match self.chorus_mode.as_str() {
+            "jc120" => ChorusMode::Jc120,
+            _ => ChorusMode::Stereo,
+        }
+    }
+
+    pub fn reverb_mode_enum(&self) -> ReverbMode {
+        match self.reverb_mode.as_str() {
+            "spring" => ReverbMode::Spring,
+            _ => ReverbMode::Hall,
         }
     }
 
@@ -1117,8 +1169,10 @@ impl ObsidianPreset {
         match self.builtin_cab.as_str() {
             "shadow_dark" => CabPresetParam::ShadowDark,
             "glass_open" => CabPresetParam::GlassOpen,
+            "alnico_blue" => CabPresetParam::AlnicoBlue,
             "greenback_4x12" => CabPresetParam::GreenbackVintage,
             "acoustic_dread" => CabPresetParam::AcousticDread,
+            "acoustic_concert" => CabPresetParam::AcousticConcert,
             _ => CabPresetParam::ObsidianV30,
         }
     }
@@ -1128,9 +1182,27 @@ impl ObsidianPreset {
         match self.builtin_cab_b.as_str() {
             "shadow_dark" => CabPresetParam::ShadowDark,
             "glass_open" => CabPresetParam::GlassOpen,
+            "alnico_blue" => CabPresetParam::AlnicoBlue,
             "greenback_4x12" => CabPresetParam::GreenbackVintage,
             "acoustic_dread" => CabPresetParam::AcousticDread,
+            "acoustic_concert" => CabPresetParam::AcousticConcert,
             _ => CabPresetParam::ObsidianV30,
+        }
+    }
+
+    #[cfg(feature = "plugin")]
+    pub fn chorus_mode_param(&self) -> ChorusModeParam {
+        match self.chorus_mode.as_str() {
+            "jc120" => ChorusModeParam::Jc120,
+            _ => ChorusModeParam::Stereo,
+        }
+    }
+
+    #[cfg(feature = "plugin")]
+    pub fn reverb_mode_param(&self) -> ReverbModeParam {
+        match self.reverb_mode.as_str() {
+            "spring" => ReverbModeParam::Spring,
+            _ => ReverbModeParam::Hall,
         }
     }
 
@@ -1232,6 +1304,7 @@ impl ObsidianPreset {
         set_p(setter, &params.doubler_enabled, p.doubler_enabled);
         set_p(setter, &params.doubler_spread_ms, p.doubler_spread_ms);
         set_p(setter, &params.chorus_enabled, p.chorus_enabled);
+        set_p(setter, &params.chorus_mode, p.chorus_mode_param());
         set_p(setter, &params.chorus_rate_hz, p.chorus_rate_hz);
         set_p(setter, &params.chorus_depth, p.chorus_depth);
         set_p(setter, &params.chorus_mix, p.chorus_mix);
@@ -1242,6 +1315,7 @@ impl ObsidianPreset {
         set_p(setter, &params.delay_mix, p.delay_mix);
         set_p(setter, &params.delay_duck, p.delay_duck);
         set_p(setter, &params.reverb_enabled, p.reverb_enabled);
+        set_p(setter, &params.reverb_mode, p.reverb_mode_param());
         set_p(setter, &params.reverb_decay, p.reverb_decay);
         set_p(setter, &params.reverb_tone_hz, p.reverb_tone_hz);
         set_p(setter, &params.reverb_mix, p.reverb_mix);
@@ -1484,9 +1558,25 @@ fn canonical_builtin_cab(s: &str) -> &'static str {
     match s.trim().to_ascii_lowercase().as_str() {
         "shadow_dark" => "shadow_dark",
         "glass_open" => "glass_open",
+        "alnico_blue" => "alnico_blue",
         "greenback_4x12" => "greenback_4x12",
         "acoustic_dread" => "acoustic_dread",
+        "acoustic_concert" => "acoustic_concert",
         _ => "obsidian_v30",
+    }
+}
+
+fn canonical_chorus_mode(s: &str) -> &'static str {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "jc120" => "jc120",
+        _ => "stereo",
+    }
+}
+
+fn canonical_reverb_mode(s: &str) -> &'static str {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "spring" => "spring",
+        _ => "hall",
     }
 }
 
