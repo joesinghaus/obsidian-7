@@ -52,6 +52,7 @@ import {
   setCapCountIn,
   setCapSecs,
   setToneLabTap,
+  switchIoSubtab,
   switchMidiTab,
   toggleCapBeep,
   toggleReampDi,
@@ -139,6 +140,7 @@ Object.assign(window, {
   setNum,
   setToneLabTap,
   submitSongEditor,
+  switchIoSubtab,
   switchMidiTab,
   switchTab,
   tapTempo,
@@ -163,6 +165,12 @@ initSliderFills();
 initGeqFaders();
 initWakeLockListeners();
 renderCaptureControls();
+
+let savedIoSub = 'audio';
+try {
+  savedIoSub = sessionStorage.getItem('obsidian7_io_subtab') || 'audio';
+} catch (_) {}
+switchIoSubtab(savedIoSub, { persist: false, refresh: false });
 
 if (new URLSearchParams(location.search).get('hud') === '1') {
   toggleHudMode(true);

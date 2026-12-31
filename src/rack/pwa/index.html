@@ -230,7 +230,7 @@
           </div>
           <span id="badge-ro" style="display:none;padding:2px 5px;border-radius:2px;background:#3a2b12;color:#fbbf24;border:1px solid #f59e0b;font-size:9px;font-weight:800;letter-spacing:0.06em;">RO GIG</span>
           <span id="badge-health" style="display:none;padding:2px 5px;border-radius:2px;background:#451218;color:#fca5a5;border:1px solid #ef4444;font-size:9px;font-weight:800;letter-spacing:0.06em;">ALERT</span>
-          <button type="button" class="rec-top-badge" id="badge-rec" style="display:none;" onclick="switchTab('io')" title="Always-On 24-bit Recorder"></button>
+          <button type="button" class="rec-top-badge" id="badge-rec" style="display:none;" onclick="switchTab('io','lab')" title="Always-On 24-bit Recorder"></button>
         </div>
         <div class="mini-stats">
           <div class="meter-wrap"><span>IN</span><div class="meter-bar"><div class="meter-fill" id="m-in"></div></div></div>
@@ -793,325 +793,368 @@
       </div>
     </section>
 
-    <!-- TAB 4: 4-OUT FOH / IEM ROUTING & PRESETS -->
+    <!-- TAB 4: I/O & RIG (THEMATIC SUB-NAVIGATION) -->
     <section class="page" id="page-io">
-      <div class="card" id="card-di-input">
-        <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#9aa4b8"></span>Guitar DI Input (Global)</div>
-          <div class="pill-row">
-            <button class="pill fx-on" id="btn-di-cal" onclick="runDiCalibration()" title="3-2-1 count-in then listen 3s to auto-trim DI into -9 dBFS sweet spot">AUTO-CALIBRATE</button>
-            <button class="pill" id="btn-di-apply-all" onclick="applyInputDbAll()" title="Stamp current DI input trim into all saved user presets &amp; setlist scenes">APPLY ALL</button>
-          </div>
-        </div>
-        <div id="di-cal-banner" class="cap-banner" aria-live="polite">
-          <div class="cap-banner-top">
-            <span id="di-cal-banner-txt">GET READY 3...</span>
-            <span id="di-cal-banner-sub" style="font-size:10px;opacity:0.85;">Grab guitar &amp; pick • tap CANCEL anytime</span>
-          </div>
-          <div class="cap-progress"><div id="di-cal-progress-fill" class="cap-progress-fill"></div></div>
-        </div>
-        <div class="ctrl">
-          <div class="ctrl-top"><span class="ctrl-lbl">INPUT TRIM (GLOBAL)</span><span class="ctrl-val" id="v-input_db">0.0 dB</span></div>
-          <input type="range" id="s-input_db" min="-18" max="18" step="0.5" oninput="setNum('input_db', this.value)" />
-        </div>
-        <div id="in-cal-box" onclick="resetInputPeak()" style="margin-top:8px;padding:8px 10px;border-radius:3px;background:#090a0d;border:1px solid #262832;cursor:pointer;" title="Tap to reset peak hold">
-          <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-bottom:5px;">
-            <span style="color:var(--muted);font-weight:700;">DI SWEET SPOT</span>
-            <span id="in-cal-badge" style="font-weight:800;font-family:ui-monospace,monospace;color:var(--muted);">-- dB • IDLE</span>
-          </div>
-          <div style="position:relative;height:9px;background:#090b10;border-radius:4px;overflow:hidden;border:1px solid #232938;">
-            <div style="position:absolute;left:75%;width:12.5%;top:0;bottom:0;background:rgba(76,220,130,0.22);border-left:1px solid rgba(110,240,165,0.65);border-right:1px solid rgba(110,240,165,0.65);z-index:1;"></div>
-            <div id="in-cal-fill" style="height:100%;width:0%;background:#4cd982;transition:width 0.04s linear;"></div>
-            <div id="in-cal-hold" style="position:absolute;top:0;bottom:0;left:0%;width:2px;background:#fff;opacity:0;z-index:2;"></div>
-          </div>
-        </div>
+      <div class="midi-seg io-subnav" role="tablist" aria-label="I/O and Rig sections">
+        <button type="button" role="tab" aria-selected="true" aria-controls="io-pane-audio" class="midi-seg-btn active" data-io-sub="audio" onclick="switchIoSubtab('audio')">I/O</button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="io-pane-presets" class="midi-seg-btn" data-io-sub="presets" onclick="switchIoSubtab('presets')">PRESETS</button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="io-pane-midi" class="midi-seg-btn" data-io-sub="midi" onclick="switchIoSubtab('midi')">MIDI</button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="io-pane-lab" class="midi-seg-btn" data-io-sub="lab" onclick="switchIoSubtab('lab')">REC/LAB<span class="io-sub-dot" id="io-sub-rec-dot"></span></button>
+        <button type="button" role="tab" aria-selected="false" aria-controls="io-pane-system" class="midi-seg-btn" data-io-sub="system" onclick="switchIoSubtab('system')">SYSTEM</button>
       </div>
 
-      <div class="card">
-        <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#f59148"></span>FOH Outs 1–2 (XLR 1 &amp; 2)</div>
-          <div class="pill-row">
-            <button class="pill" id="btn-foh-thump" onclick="toggleBool('foh_room_thump')">MIX CUT</button>
-            <button class="pill" id="btn-foh-mute" onclick="toggleBool('foh_mute')">MUTE</button>
+      <!-- SUB-VIEW 1: AUDIO I/O (SOUNDCHECK & ROUTING) -->
+      <div class="io-pane active" id="io-pane-audio" role="tabpanel">
+        <div class="card io-span-2" id="card-di-input">
+          <div class="card-hd">
+            <div class="card-title"><span class="card-pip" style="background:#9aa4b8"></span>Guitar DI Input (Global)</div>
+            <div class="pill-row">
+              <button class="pill fx-on" id="btn-di-cal" onclick="runDiCalibration()" title="3-2-1 count-in then listen 3s to auto-trim DI into -9 dBFS sweet spot">AUTO-CALIBRATE</button>
+              <button class="pill" id="btn-di-apply-all" onclick="applyInputDbAll()" title="Stamp current DI input trim into all saved user presets &amp; setlist scenes">APPLY ALL</button>
+            </div>
           </div>
-        </div>
-        <div class="ctrl">
-          <div class="ctrl-top"><span class="ctrl-lbl">FOH TRIM</span><span class="ctrl-val" id="v-foh_trim_db">0.0 dB</span></div>
-          <input type="range" id="s-foh_trim_db" min="-24" max="12" step="0.5" oninput="setNum('foh_trim_db', this.value)" />
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:var(--ok)"></span>Band IEM Outs 3–4 (XLR 3 &amp; 4)</div>
-          <div class="pill-row">
-            <button class="pill" id="btn-iem-thump" onclick="toggleBool('iem_room_thump')">ROOM THUMP</button>
-            <button class="pill" id="btn-iem-mute" onclick="toggleBool('iem_mute')">MUTE</button>
+          <div id="di-cal-banner" class="cap-banner" aria-live="polite">
+            <div class="cap-banner-top">
+              <span id="di-cal-banner-txt">GET READY 3...</span>
+              <span id="di-cal-banner-sub" style="font-size:10px;opacity:0.85;">Grab guitar &amp; pick • tap CANCEL anytime</span>
+            </div>
+            <div class="cap-progress"><div id="di-cal-progress-fill" class="cap-progress-fill"></div></div>
           </div>
-        </div>
-        <div class="ctrl">
-          <div class="ctrl-top"><span class="ctrl-lbl">IEM TRIM</span><span class="ctrl-val" id="v-iem_trim_db">0.0 dB</span></div>
-          <input type="range" id="s-iem_trim_db" min="-24" max="12" step="0.5" oninput="setNum('iem_trim_db', this.value)" />
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:var(--eq)"></span>Factory Presets</div>
-          <button class="pill" onclick="resetDefaultTone()">RESET DEFAULT</button>
-        </div>
-        <div class="pill-row" id="factory-preset-list"></div>
-      </div>
-
-      <div class="card">
-        <div class="card-hd">
-          <div class="card-title"><span class="card-pip"></span>User Presets</div>
-          <div class="pill-row">
-            <button class="pill fx-on" onclick="exportPresetJson()">EXPORT .JSON</button>
-            <label class="pill ok-on" style="cursor:pointer;">
-              IMPORT .JSON
-              <input type="file" accept=".json,application/json" style="display:none;" onchange="importPresetJson(this)" />
-            </label>
-          </div>
-        </div>
-        <div class="preset-row">
-          <input class="text-in" id="preset-name" placeholder="New preset name..." />
-          <button class="pill ok-on" onclick="savePreset()">SAVE</button>
-        </div>
-        <div id="preset-list"></div>
-      </div>
-
-      <div class="card">
-        <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#ef4444"></span>Show Mode &amp; RF Coexistence</div>
-          <div class="pill-row">
-            <button class="pill" id="btn-wake-lock" onclick="cycleWakeLockMode()" title="Screen Wake Lock (HUD / Always / Off)">AWAKE: HUD</button>
-            <button class="pill mute-on" id="btn-show-mode" onclick="triggerShowMode()">RADIO SILENCE</button>
-          </div>
-        </div>
-        <div style="font-size:12px;color:var(--muted);line-height:1.55;">
-          <div>Hotspot: <strong style="color:var(--ok);">5 GHz Ch 36 (4 dBm)</strong> • Fallback: <code>obsidian-rack.local</code></div>
-          <div id="wake-lock-status" style="margin-top:3px;"></div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#38bdf8"></span>Tone Lab</div>
-          <div class="pill-row">
-            <button class="pill fx-on" id="btn-capture" onclick="run4TapCapture()">CAPTURE 10s</button>
-            <button class="pill" id="btn-reamp" onclick="toggleReampDi()">LOOP MY DI</button>
-            <button class="pill" id="btn-tlog" onclick="toggleTelemetryLog()" title="Buffered JSONL session telemetry log (off by default)">LOG: OFF</button>
-          </div>
-        </div>
-        <div class="cap-controls">
           <div class="ctrl">
-            <div class="ctrl-top"><span class="ctrl-lbl">CAPTURE LENGTH</span><span class="ctrl-val" id="v-cap-secs">10 s</span></div>
-            <input type="range" id="s-cap-secs" min="2" max="30" step="1" value="10" oninput="setCapSecs(this.value)" />
+            <div class="ctrl-top"><span class="ctrl-lbl">INPUT TRIM (GLOBAL)</span><span class="ctrl-val" id="v-input_db">0.0 dB</span></div>
+            <input type="range" id="s-input_db" min="-18" max="18" step="0.5" oninput="setNum('input_db', this.value)" />
           </div>
-          <div class="cap-opt-row">
-            <span class="ctrl-lbl" style="font-size:11px;">COUNT-IN</span>
+          <div id="in-cal-box" onclick="resetInputPeak()" style="margin-top:8px;padding:8px 10px;border-radius:3px;background:#090a0d;border:1px solid #262832;cursor:pointer;" title="Tap to reset peak hold">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-bottom:5px;">
+              <span style="color:var(--muted);font-weight:700;">DI SWEET SPOT</span>
+              <span id="in-cal-badge" style="font-weight:800;font-family:ui-monospace,monospace;color:var(--muted);">-- dB • IDLE</span>
+            </div>
+            <div style="position:relative;height:9px;background:#090b10;border-radius:4px;overflow:hidden;border:1px solid #232938;">
+              <div style="position:absolute;left:75%;width:12.5%;top:0;bottom:0;background:rgba(76,220,130,0.22);border-left:1px solid rgba(110,240,165,0.65);border-right:1px solid rgba(110,240,165,0.65);z-index:1;"></div>
+              <div id="in-cal-fill" style="height:100%;width:0%;background:#4cd982;transition:width 0.04s linear;"></div>
+              <div id="in-cal-hold" style="position:absolute;top:0;bottom:0;left:0%;width:2px;background:#fff;opacity:0;z-index:2;"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-hd">
+            <div class="card-title"><span class="card-pip" style="background:#f59148"></span>FOH Outs 1–2 (XLR 1 &amp; 2)</div>
             <div class="pill-row">
-              <button class="pill" data-ci="0" onclick="setCapCountIn(0)">OFF</button>
-              <button class="pill warn-on" data-ci="3" onclick="setCapCountIn(3)">3s</button>
-              <button class="pill" data-ci="5" onclick="setCapCountIn(5)">5s</button>
-              <button class="pill ok-on" id="btn-cap-beep" onclick="toggleCapBeep()" title="Audible count-in &amp; completion clicks">BEEP ON</button>
+              <button class="pill" id="btn-foh-thump" onclick="toggleBool('foh_room_thump')">MIX CUT</button>
+              <button class="pill" id="btn-foh-mute" onclick="toggleBool('foh_mute')">MUTE</button>
             </div>
           </div>
-        </div>
-        <div id="cap-banner" class="cap-banner" aria-live="polite">
-          <div class="cap-banner-top">
-            <span id="cap-banner-txt">GET READY 3...</span>
-            <span id="cap-banner-sub" style="font-size:10px;opacity:0.85;">Hands on guitar • tap button to cancel</span>
+          <div class="ctrl">
+            <div class="ctrl-top"><span class="ctrl-lbl">FOH TRIM</span><span class="ctrl-val" id="v-foh_trim_db">0.0 dB</span></div>
+            <input type="range" id="s-foh_trim_db" min="-24" max="12" step="0.5" oninput="setNum('foh_trim_db', this.value)" />
           </div>
-          <div class="cap-progress"><div id="cap-progress-fill" class="cap-progress-fill"></div></div>
         </div>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;font-family:ui-monospace,monospace;font-size:11.5px;color:var(--muted);margin-bottom:6px;">
-          <span>LIM GR: <strong id="diag-lim-gr" style="color:var(--ok);">0.0 dB</strong></span>
-          <span>Pre-Cab: <strong id="diag-pre-cab" style="color:var(--text);">-- dB</strong></span>
-          <span>Post-Cab: <strong id="diag-post-cab" style="color:var(--text);">-- dB</strong></span>
-        </div>
-        <div id="diag-tlog-path" style="display:none;font-family:ui-monospace,monospace;font-size:10.5px;color:var(--ok);margin-bottom:6px;word-break:break-all;"></div>
-        <div id="tone-lab-report" style="display:none;background:#07070a;border:1px solid #282a35;border-radius:3px;padding:10px;font-family:ui-monospace,monospace;font-size:11px;line-height:1.55;color:#cfd3df;">
-          <div id="tl-stages"></div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px;flex-wrap:wrap;">
-            <span id="tl-spec-lbl" style="font-size:10px;color:#94a3b8;letter-spacing:0.04em;">SPECTRUM: FINAL OUT</span>
+
+        <div class="card">
+          <div class="card-hd">
+            <div class="card-title"><span class="card-pip" style="background:var(--ok)"></span>Band IEM Outs 3–4 (XLR 3 &amp; 4)</div>
             <div class="pill-row">
-              <button class="pill" data-tl-tap="raw_di" onclick="setToneLabTap('raw_di')">DI</button>
-              <button class="pill" data-tl-tap="pre_cab" onclick="setToneLabTap('pre_cab')">PRE-CAB</button>
-              <button class="pill" data-tl-tap="post_cab" onclick="setToneLabTap('post_cab')">POST-CAB</button>
-              <button class="pill fx-on" data-tl-tap="final_out" onclick="setToneLabTap('final_out')">FINAL OUT</button>
+              <button class="pill" id="btn-iem-thump" onclick="toggleBool('iem_room_thump')">ROOM THUMP</button>
+              <button class="pill" id="btn-iem-mute" onclick="toggleBool('iem_mute')">MUTE</button>
             </div>
           </div>
-          <div id="tl-spec-meta" style="color:#94a3b8;margin-top:3px;"></div>
-          <div id="tl-bands" style="display:grid;grid-template-columns:repeat(8,1fr);gap:4px;margin:8px 0 4px;align-items:end;height:48px;"></div>
-          <div id="tl-band-lbls" style="display:grid;grid-template-columns:repeat(8,1fr);gap:4px;font-size:9px;color:#64748b;text-align:center;">
-            <span>60</span><span>120</span><span>250</span><span>500</span><span>1.2k</span><span>2.8k</span><span>6k</span><span>12k</span>
-          </div>
-          <div id="tl-hints" style="margin-top:6px;color:#fbbf24;"></div>
-          <div id="tl-path" style="margin-top:4px;color:#64748b;font-size:10px;word-break:break-all;"></div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:var(--fx)"></span>Hardware &amp; Test Riff</div>
-          <button class="pill" id="btn-demo" onclick="toggleBool('demo_loop')">DEMO RIFF</button>
-        </div>
-        <div style="font-size:12px;color:var(--muted);line-height:1.6;">
-          <div>Audio: <strong id="hw-audio" style="color:var(--text);">--</strong></div>
-          <div>MIDI: <strong id="hw-midi" style="color:var(--text);">--</strong></div>
-          <div>Health: <strong id="hw-health" style="color:var(--ok);">Checking...</strong></div>
-        </div>
-      </div>
-
-      <div class="card" id="system-backup-card">
-        <div class="card-hd">
-          <div class="card-title"><span class="card-pip" style="background:#f59e0b"></span>Pi Power &amp; Rig Backup</div>
-          <div class="pill-row">
-            <button class="pill fx-on" onclick="exportRigBackup()" title="Download presets, setlist, MIDI map, active state &amp; custom IRs as .zip">BACKUP .ZIP</button>
-            <label class="pill ok-on" style="cursor:pointer;" title="Restore a previously exported Obsidian-7 rig backup .zip">
-              RESTORE .ZIP
-              <input type="file" id="rig-backup-input" accept=".zip,application/zip" style="display:none;" onchange="promptRestoreRigBackup(this)" />
-            </label>
+          <div class="ctrl">
+            <div class="ctrl-top"><span class="ctrl-lbl">IEM TRIM</span><span class="ctrl-val" id="v-iem_trim_db">0.0 dB</span></div>
+            <input type="range" id="s-iem_trim_db" min="-24" max="12" step="0.5" oninput="setNum('iem_trim_db', this.value)" />
           </div>
         </div>
-        <div class="sys-power-row">
-          <span class="sys-power-hint">Safe SD-card shutdown (wait for solid red LED before unplugging).</span>
-          <div class="pill-row">
-            <button class="pill warn-on" onclick="promptSystemPower('reboot')">REBOOT PI</button>
-            <button class="pill mute-on" onclick="promptSystemPower('poweroff')">SHUTDOWN PI</button>
+
+        <div class="card io-span-2">
+          <div class="card-hd" style="margin-bottom:0;padding-bottom:0;border-bottom:none;">
+            <div class="card-title"><span class="card-pip" style="background:var(--fx)"></span>Soundcheck Test Riff</div>
+            <div class="pill-row">
+              <button class="pill" id="btn-demo" onclick="toggleBool('demo_loop')">DEMO RIFF</button>
+            </div>
+          </div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:6px;">
+            Loops the built-in 8 s real guitar DI at -9 dBFS for hands-free FOH / IEM line checks.
           </div>
         </div>
       </div>
 
-      <div class="card" id="recorder-card">
-        <div class="card-hd">
-          <div class="card-title">
-            <span class="card-pip" id="rec-pip" style="background:#ef4444"></span>Always-On 24-bit Recorder
+      <!-- SUB-VIEW 2: PRESETS & RIG BACKUP -->
+      <div class="io-pane" id="io-pane-presets" role="tabpanel">
+        <div class="card">
+          <div class="card-hd">
+            <div class="card-title"><span class="card-pip" style="background:var(--eq)"></span>Factory Presets</div>
+            <button class="pill" onclick="resetDefaultTone()">RESET DEFAULT</button>
           </div>
-          <div class="pill-row" style="align-items:center;">
-            <span class="rec-status-pill" id="rec-status-pill">OFF</span>
-            <button class="pill" id="btn-rec-toggle" onclick="toggleRecorderEnabled()">AUTO-RECORD</button>
-          </div>
+          <div class="pill-row" id="factory-preset-list"></div>
         </div>
 
-        <div class="rec-controls">
-          <div class="rec-ctrl-row">
-            <button class="pill fx-on" id="btn-rec-di" onclick="toggleRecorderDryDi()" title="Also record synced 24-bit mono Dry DI WAV alongside wet stereo">24-BIT DRY DI</button>
-            <div class="rec-maxgb-wrap">
-              <label class="rec-mini-lbl" for="rec-maxgb-input">MAX GB</label>
-              <input class="text-in rec-num-in" id="rec-maxgb-input" type="number" min="0.1" max="500" step="0.5" value="5" onkeydown="if(event.key==='Enter')applyRecorderConfig()" />
+        <div class="card">
+          <div class="card-hd">
+            <div class="card-title"><span class="card-pip"></span>User Presets</div>
+            <div class="pill-row">
+              <button class="pill fx-on" onclick="exportPresetJson()">EXPORT .JSON</button>
+              <label class="pill ok-on" style="cursor:pointer;">
+                IMPORT .JSON
+                <input type="file" accept=".json,application/json" style="display:none;" onchange="importPresetJson(this)" />
+              </label>
             </div>
-            <button class="pill ok-on" id="btn-rec-apply" onclick="applyRecorderConfig()">APPLY</button>
           </div>
-          <div class="rec-dir-row">
-            <label class="rec-mini-lbl" for="rec-dir-input">FOLDER</label>
-            <input class="text-in rec-dir-in" id="rec-dir-input" type="text" placeholder="/mnt/usb/obsidian-recordings" spellcheck="false" autocomplete="off" onkeydown="if(event.key==='Enter')applyRecorderConfig()" />
+          <div class="preset-row">
+            <input class="text-in" id="preset-name" placeholder="New preset name..." />
+            <button class="pill ok-on" onclick="savePreset()">SAVE</button>
           </div>
+          <div id="preset-list"></div>
         </div>
 
-        <div class="rec-error" id="rec-error-box" style="display:none;" role="alert"></div>
-
-        <div class="rec-storage">
-          <div class="rec-storage-top">
-            <span id="rec-usage-txt">0 B / 5.0 GB &middot; 0 takes</span>
-            <button class="midi-ghost-btn" id="btn-rec-refresh" onclick="refreshRecorder()">&#8635; Refresh</button>
+        <div class="card io-span-2" id="rig-backup-card">
+          <div class="card-hd">
+            <div class="card-title"><span class="card-pip" style="background:#f59e0b"></span>Full Rig Backup (.ZIP)</div>
+            <div class="pill-row">
+              <button class="pill fx-on" onclick="exportRigBackup()" title="Download presets, setlist, MIDI map, active state &amp; custom IRs as .zip">BACKUP .ZIP</button>
+              <label class="pill ok-on" style="cursor:pointer;" title="Restore a previously exported Obsidian-7 rig backup .zip">
+                RESTORE .ZIP
+                <input type="file" id="rig-backup-input" accept=".zip,application/zip" style="display:none;" onchange="promptRestoreRigBackup(this)" />
+              </label>
+            </div>
           </div>
-          <div class="rec-usage-bar">
-            <div class="rec-usage-fill" id="rec-usage-fill"></div>
+          <div style="font-size:11.5px;color:var(--muted);">
+            Snapshots all user presets, setlist &amp; songs, MIDI map, active rig state, and custom cabinet IRs in one archive.
           </div>
-        </div>
-
-        <div class="rec-player" id="rec-player" style="display:none;">
-          <div class="rec-player-hd">
-            <span id="rec-player-title">Playing take</span>
-            <button class="mini-ic" type="button" onclick="closeRecorderPlayer()" title="Close player">&#10005;</button>
-          </div>
-          <audio id="rec-audio" controls preload="metadata"></audio>
-        </div>
-
-        <div class="rec-takes-list" id="rec-takes-list">
-          <div class="rec-empty">Loading recordings...</div>
         </div>
       </div>
 
-      <div class="card" id="midi-studio-card">
-        <div class="card-hd">
-          <div class="card-title">
-            <span class="card-pip" id="midi-led" style="background:#475569;transition:background 0.12s,box-shadow 0.12s;"></span>MIDI &amp; FCB1010
-          </div>
-          <span id="midi-last-chip" class="midi-last-chip" style="display:none;"></span>
-        </div>
-
-        <div class="midi-seg" role="tablist" aria-label="MIDI Studio sections">
-          <button class="midi-seg-btn active" data-midi-tab="monitor" onclick="switchMidiTab('monitor')">MONITOR</button>
-          <button class="midi-seg-btn" data-midi-tab="learn" onclick="switchMidiTab('learn')">MIDI LEARN</button>
-          <button class="midi-seg-btn" data-midi-tab="fcb" onclick="switchMidiTab('fcb')">FCB1010</button>
-        </div>
-
-        <!-- SUB-PANE 1: LIVE MIDI MONITOR -->
-        <div class="midi-pane active" id="midi-pane-monitor">
-          <div class="midi-pane-bar">
-            <span class="midi-subtle">Incoming MIDI messages</span>
-            <button class="midi-ghost-btn" onclick="clearMidiMonitor()">Clear</button>
-          </div>
-          <div id="midi-monitor-feed" class="midi-feed">
-            Waiting for MIDI input... stomp a pedal or move Exp A/B.
-          </div>
-        </div>
-
-        <!-- SUB-PANE 2: MIDI MAP & ONE-TAP LEARN -->
-        <div class="midi-pane" id="midi-pane-learn">
-          <div class="midi-pane-bar">
-            <span id="midi-map-meta" class="midi-subtle">Omni • Toggle &ge; 64</span>
-            <span class="midi-subtle">Tap Learn, then stomp</span>
-          </div>
-          <div id="midi-map-body"></div>
-          <div class="midi-footer-bar">
-            <button class="midi-ghost-btn" onclick="exportMidiMapJson()">Export JSON</button>
-            <label class="midi-ghost-btn" style="cursor:pointer;">
-              Import JSON
-              <input type="file" accept=".json,application/json" style="display:none;" onchange="importMidiMapJson(this)" />
-            </label>
-            <button class="midi-ghost-btn" onclick="resetMidiMap()" style="margin-left:auto;">Reset defaults</button>
-          </div>
-        </div>
-
-        <!-- SUB-PANE 3: FCB1010 VISUAL LAYOUT & FLASHER -->
-        <div class="midi-pane" id="midi-pane-fcb">
-          <div class="fcb-top-bar">
-            <div class="midi-seg midi-seg-sm">
-              <button class="midi-seg-btn active" data-fcb-layout="stage_all_in_one" onclick="selectFcbLayout('stage_all_in_one')">All-in-One</button>
-              <button class="midi-seg-btn" data-fcb-layout="ten_scenes" onclick="selectFcbLayout('ten_scenes')">10 Scenes</button>
-              <button class="midi-seg-btn" data-fcb-layout="channels_and_stomps" onclick="selectFcbLayout('channels_and_stomps')">5 Ch + FX</button>
+      <!-- SUB-VIEW 3: MIDI & FCB1010 -->
+      <div class="io-pane" id="io-pane-midi" role="tabpanel">
+        <div class="card io-span-2" id="midi-studio-card">
+          <div class="card-hd">
+            <div class="card-title">
+              <span class="card-pip" id="midi-led" style="background:#475569;transition:background 0.12s,box-shadow 0.12s;"></span>MIDI &amp; FCB1010
             </div>
-            <div class="midi-seg midi-seg-sm">
-              <button class="midi-seg-btn active" data-fcb-bank="0" onclick="selectFcbBank(0)">Bank 00</button>
-              <button class="midi-seg-btn" data-fcb-bank="1" onclick="selectFcbBank(1)">Bank 01</button>
+            <span id="midi-last-chip" class="midi-last-chip" style="display:none;"></span>
+          </div>
+
+          <div class="midi-seg" role="tablist" aria-label="MIDI Studio sections">
+            <button class="midi-seg-btn active" data-midi-tab="monitor" onclick="switchMidiTab('monitor')">MONITOR</button>
+            <button class="midi-seg-btn" data-midi-tab="learn" onclick="switchMidiTab('learn')">MIDI LEARN</button>
+            <button class="midi-seg-btn" data-midi-tab="fcb" onclick="switchMidiTab('fcb')">FCB1010</button>
+          </div>
+
+          <!-- SUB-PANE 1: LIVE MIDI MONITOR -->
+          <div class="midi-pane active" id="midi-pane-monitor">
+            <div class="midi-pane-bar">
+              <span class="midi-subtle">Incoming MIDI messages</span>
+              <button class="midi-ghost-btn" onclick="clearMidiMonitor()">Clear</button>
+            </div>
+            <div id="midi-monitor-feed" class="midi-feed">
+              Waiting for MIDI input... stomp a pedal or move Exp A/B.
             </div>
           </div>
 
-          <div id="fcb-preview" class="fcb-board-wrap">
-            <div class="midi-subtle" style="padding:14px 0;text-align:center;">Loading FCB1010 layout...</div>
+          <!-- SUB-PANE 2: MIDI MAP & ONE-TAP LEARN -->
+          <div class="midi-pane" id="midi-pane-learn">
+            <div class="midi-pane-bar">
+              <span id="midi-map-meta" class="midi-subtle">Omni • Toggle &ge; 64</span>
+              <span class="midi-subtle">Tap Learn, then stomp</span>
+            </div>
+            <div id="midi-map-body"></div>
+            <div class="midi-footer-bar">
+              <button class="midi-ghost-btn" onclick="exportMidiMapJson()">Export JSON</button>
+              <label class="midi-ghost-btn" style="cursor:pointer;">
+                Import JSON
+                <input type="file" accept=".json,application/json" style="display:none;" onchange="importMidiMapJson(this)" />
+              </label>
+              <button class="midi-ghost-btn" onclick="resetMidiMap()" style="margin-left:auto;">Reset defaults</button>
+            </div>
           </div>
 
-          <div class="fcb-flash-row">
-            <select id="fcb-port-select" class="text-in fcb-port-sel"></select>
-            <button class="midi-ghost-btn" onclick="refreshFcb1010Info()" title="Refresh MIDI OUT ports">&#8635;</button>
-            <button class="midi-ghost-btn" onclick="downloadFcbSysex()">&darr; .SYX</button>
-            <button class="pill warn-on" id="btn-fcb-flash" onclick="flashFcb1010()">FLASH FCB1010</button>
+          <!-- SUB-PANE 3: FCB1010 VISUAL LAYOUT & FLASHER -->
+          <div class="midi-pane" id="midi-pane-fcb">
+            <div class="fcb-top-bar">
+              <div class="midi-seg midi-seg-sm">
+                <button class="midi-seg-btn active" data-fcb-layout="stage_all_in_one" onclick="selectFcbLayout('stage_all_in_one')">All-in-One</button>
+                <button class="midi-seg-btn" data-fcb-layout="ten_scenes" onclick="selectFcbLayout('ten_scenes')">10 Scenes</button>
+                <button class="midi-seg-btn" data-fcb-layout="channels_and_stomps" onclick="selectFcbLayout('channels_and_stomps')">5 Ch + FX</button>
+              </div>
+              <div class="midi-seg midi-seg-sm">
+                <button class="midi-seg-btn active" data-fcb-bank="0" onclick="selectFcbBank(0)">Bank 00</button>
+                <button class="midi-seg-btn" data-fcb-bank="1" onclick="selectFcbBank(1)">Bank 01</button>
+              </div>
+            </div>
+
+            <div id="fcb-preview" class="fcb-board-wrap">
+              <div class="midi-subtle" style="padding:14px 0;text-align:center;">Loading FCB1010 layout...</div>
+            </div>
+
+            <div class="fcb-flash-row">
+              <select id="fcb-port-select" class="text-in fcb-port-sel"></select>
+              <button class="midi-ghost-btn" onclick="refreshFcb1010Info()" title="Refresh MIDI OUT ports">&#8635;</button>
+              <button class="midi-ghost-btn" onclick="downloadFcbSysex()">&darr; .SYX</button>
+              <button class="pill warn-on" id="btn-fcb-flash" onclick="flashFcb1010()">FLASH FCB1010</button>
+            </div>
+
+            <details class="fcb-help">
+              <summary>How to enter SYSEX RCV on stock FCB1010</summary>
+              <ol>
+                <li>Connect <code>Interface MIDI OUT &rarr; FCB1010 MIDI IN</code>.</li>
+                <li>Power OFF, hold <strong>DOWN</strong>, then power ON until <code>DIRECT SELECT</code> lights up.</li>
+                <li>Press <strong>UP</strong> twice (<code>CONFIG</code> LED on), then press Pedal <strong>7</strong> (<code>SYSEX RCV</code>).</li>
+                <li>Click <strong>FLASH FCB1010</strong> above, then hold <strong>DOWN</strong> for 3 s to save.</li>
+              </ol>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUB-VIEW 4: RECORDER & TONE LAB -->
+      <div class="io-pane" id="io-pane-lab" role="tabpanel">
+        <div class="card io-span-2" id="recorder-card">
+          <div class="card-hd">
+            <div class="card-title">
+              <span class="card-pip" id="rec-pip" style="background:#ef4444"></span>Always-On 24-bit Recorder
+            </div>
+            <div class="pill-row" style="align-items:center;">
+              <span class="rec-status-pill" id="rec-status-pill">OFF</span>
+              <button class="pill" id="btn-rec-toggle" onclick="toggleRecorderEnabled()">AUTO-RECORD</button>
+            </div>
           </div>
 
-          <details class="fcb-help">
-            <summary>How to enter SYSEX RCV on stock FCB1010</summary>
-            <ol>
-              <li>Connect <code>Interface MIDI OUT &rarr; FCB1010 MIDI IN</code>.</li>
-              <li>Power OFF, hold <strong>DOWN</strong>, then power ON until <code>DIRECT SELECT</code> lights up.</li>
-              <li>Press <strong>UP</strong> twice (<code>CONFIG</code> LED on), then press Pedal <strong>7</strong> (<code>SYSEX RCV</code>).</li>
-              <li>Click <strong>FLASH FCB1010</strong> above, then hold <strong>DOWN</strong> for 3 s to save.</li>
-            </ol>
-          </details>
+          <div class="rec-controls">
+            <div class="rec-ctrl-row">
+              <button class="pill fx-on" id="btn-rec-di" onclick="toggleRecorderDryDi()" title="Also record synced 24-bit mono Dry DI WAV alongside wet stereo">24-BIT DRY DI</button>
+              <div class="rec-maxgb-wrap">
+                <label class="rec-mini-lbl" for="rec-maxgb-input">MAX GB</label>
+                <input class="text-in rec-num-in" id="rec-maxgb-input" type="number" min="0.1" max="500" step="0.5" value="5" onkeydown="if(event.key==='Enter')applyRecorderConfig()" />
+              </div>
+              <button class="pill ok-on" id="btn-rec-apply" onclick="applyRecorderConfig()">APPLY</button>
+            </div>
+            <div class="rec-dir-row">
+              <label class="rec-mini-lbl" for="rec-dir-input">FOLDER</label>
+              <input class="text-in rec-dir-in" id="rec-dir-input" type="text" placeholder="/mnt/usb/obsidian-recordings" spellcheck="false" autocomplete="off" onkeydown="if(event.key==='Enter')applyRecorderConfig()" />
+            </div>
+          </div>
+
+          <div class="rec-error" id="rec-error-box" style="display:none;" role="alert"></div>
+
+          <div class="rec-storage">
+            <div class="rec-storage-top">
+              <span id="rec-usage-txt">0 B / 5.0 GB &middot; 0 takes</span>
+              <button class="midi-ghost-btn" id="btn-rec-refresh" onclick="refreshRecorder()">&#8635; Refresh</button>
+            </div>
+            <div class="rec-usage-bar">
+              <div class="rec-usage-fill" id="rec-usage-fill"></div>
+            </div>
+          </div>
+
+          <div class="rec-player" id="rec-player" style="display:none;">
+            <div class="rec-player-hd">
+              <span id="rec-player-title">Playing take</span>
+              <button class="mini-ic" type="button" onclick="closeRecorderPlayer()" title="Close player">&#10005;</button>
+            </div>
+            <audio id="rec-audio" controls preload="metadata"></audio>
+          </div>
+
+          <div class="rec-takes-list" id="rec-takes-list">
+            <div class="rec-empty">Loading recordings...</div>
+          </div>
+        </div>
+
+        <div class="card io-span-2">
+          <div class="card-hd">
+            <div class="card-title"><span class="card-pip" style="background:#38bdf8"></span>Tone Lab</div>
+            <div class="pill-row">
+              <button class="pill fx-on" id="btn-capture" onclick="run4TapCapture()">CAPTURE 10s</button>
+              <button class="pill" id="btn-reamp" onclick="toggleReampDi()">LOOP MY DI</button>
+              <button class="pill" id="btn-tlog" onclick="toggleTelemetryLog()" title="Buffered JSONL session telemetry log (off by default)">LOG: OFF</button>
+            </div>
+          </div>
+          <div class="cap-controls">
+            <div class="ctrl">
+              <div class="ctrl-top"><span class="ctrl-lbl">CAPTURE LENGTH</span><span class="ctrl-val" id="v-cap-secs">10 s</span></div>
+              <input type="range" id="s-cap-secs" min="2" max="30" step="1" value="10" oninput="setCapSecs(this.value)" />
+            </div>
+            <div class="cap-opt-row">
+              <span class="ctrl-lbl" style="font-size:11px;">COUNT-IN</span>
+              <div class="pill-row">
+                <button class="pill" data-ci="0" onclick="setCapCountIn(0)">OFF</button>
+                <button class="pill warn-on" data-ci="3" onclick="setCapCountIn(3)">3s</button>
+                <button class="pill" data-ci="5" onclick="setCapCountIn(5)">5s</button>
+                <button class="pill ok-on" id="btn-cap-beep" onclick="toggleCapBeep()" title="Audible count-in &amp; completion clicks">BEEP ON</button>
+              </div>
+            </div>
+          </div>
+          <div id="cap-banner" class="cap-banner" aria-live="polite">
+            <div class="cap-banner-top">
+              <span id="cap-banner-txt">GET READY 3...</span>
+              <span id="cap-banner-sub" style="font-size:10px;opacity:0.85;">Hands on guitar • tap button to cancel</span>
+            </div>
+            <div class="cap-progress"><div id="cap-progress-fill" class="cap-progress-fill"></div></div>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;font-family:ui-monospace,monospace;font-size:11.5px;color:var(--muted);margin-bottom:6px;">
+            <span>LIM GR: <strong id="diag-lim-gr" style="color:var(--ok);">0.0 dB</strong></span>
+            <span>Pre-Cab: <strong id="diag-pre-cab" style="color:var(--text);">-- dB</strong></span>
+            <span>Post-Cab: <strong id="diag-post-cab" style="color:var(--text);">-- dB</strong></span>
+          </div>
+          <div id="diag-tlog-path" style="display:none;font-family:ui-monospace,monospace;font-size:10.5px;color:var(--ok);margin-bottom:6px;word-break:break-all;"></div>
+          <div id="tone-lab-report" style="display:none;background:#07070a;border:1px solid #282a35;border-radius:3px;padding:10px;font-family:ui-monospace,monospace;font-size:11px;line-height:1.55;color:#cfd3df;">
+            <div id="tl-stages"></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px;flex-wrap:wrap;">
+              <span id="tl-spec-lbl" style="font-size:10px;color:#94a3b8;letter-spacing:0.04em;">SPECTRUM: FINAL OUT</span>
+              <div class="pill-row">
+                <button class="pill" data-tl-tap="raw_di" onclick="setToneLabTap('raw_di')">DI</button>
+                <button class="pill" data-tl-tap="pre_cab" onclick="setToneLabTap('pre_cab')">PRE-CAB</button>
+                <button class="pill" data-tl-tap="post_cab" onclick="setToneLabTap('post_cab')">POST-CAB</button>
+                <button class="pill fx-on" data-tl-tap="final_out" onclick="setToneLabTap('final_out')">FINAL OUT</button>
+              </div>
+            </div>
+            <div id="tl-spec-meta" style="color:#94a3b8;margin-top:3px;"></div>
+            <div id="tl-bands" style="display:grid;grid-template-columns:repeat(8,1fr);gap:4px;margin:8px 0 4px;align-items:end;height:48px;"></div>
+            <div id="tl-band-lbls" style="display:grid;grid-template-columns:repeat(8,1fr);gap:4px;font-size:9px;color:#64748b;text-align:center;">
+              <span>60</span><span>120</span><span>250</span><span>500</span><span>1.2k</span><span>2.8k</span><span>6k</span><span>12k</span>
+            </div>
+            <div id="tl-hints" style="margin-top:6px;color:#fbbf24;"></div>
+            <div id="tl-path" style="margin-top:4px;color:#64748b;font-size:10px;word-break:break-all;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUB-VIEW 5: SYSTEM (HARDWARE, RF & PI POWER) -->
+      <div class="io-pane" id="io-pane-system" role="tabpanel">
+        <div class="card">
+          <div class="card-hd">
+            <div class="card-title"><span class="card-pip" style="background:var(--fx)"></span>Hardware Status</div>
+          </div>
+          <div style="font-size:12px;color:var(--muted);line-height:1.6;">
+            <div>Audio: <strong id="hw-audio" style="color:var(--text);">--</strong></div>
+            <div>MIDI: <strong id="hw-midi" style="color:var(--text);">--</strong></div>
+            <div>Health: <strong id="hw-health" style="color:var(--ok);">Checking...</strong></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-hd">
+            <div class="card-title"><span class="card-pip" style="background:#ef4444"></span>Show Mode &amp; RF Coexistence</div>
+            <div class="pill-row">
+              <button class="pill" id="btn-wake-lock" onclick="cycleWakeLockMode()" title="Screen Wake Lock (HUD / Always / Off)">AWAKE: HUD</button>
+              <button class="pill mute-on" id="btn-show-mode" onclick="triggerShowMode()">RADIO SILENCE</button>
+            </div>
+          </div>
+          <div style="font-size:12px;color:var(--muted);line-height:1.55;">
+            <div>Hotspot: <strong style="color:var(--ok);">5 GHz Ch 36 (4 dBm)</strong> • Fallback: <code>obsidian-rack.local</code></div>
+            <div id="wake-lock-status" style="margin-top:3px;"></div>
+          </div>
+        </div>
+
+        <div class="card io-span-2" id="system-power-card">
+          <div class="card-hd">
+            <div class="card-title"><span class="card-pip" style="background:#f59e0b"></span>Pi Power</div>
+            <div class="pill-row">
+              <button class="pill warn-on" onclick="promptSystemPower('reboot')">REBOOT PI</button>
+              <button class="pill mute-on" onclick="promptSystemPower('poweroff')">SHUTDOWN PI</button>
+            </div>
+          </div>
+          <div class="sys-power-hint">
+            Safe SD-card shutdown — wait for the green activity LED to stop blinking before unplugging power.
+          </div>
         </div>
       </div>
     </section>

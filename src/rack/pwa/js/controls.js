@@ -1,7 +1,13 @@
 // Amp, Mark V 5-band GEQ, Dual-Cab, Stereo FX, Presets, and live Telemetry rendering.
 
 import { renderHudState, renderHudTelemetry } from './hud.js';
-import { feedDiCalibrationTelemetry, refreshRecorder, syncRecorderTelemetry } from './io.js';
+import {
+  feedDiCalibrationTelemetry,
+  getActiveIoSubtab,
+  refreshRecorder,
+  switchIoSubtab,
+  syncRecorderTelemetry,
+} from './io.js';
 import { renderStage } from './setlist.js';
 import {
   ACCENTS,
@@ -60,13 +66,16 @@ export function selectChannel(ch) {
   send({ cmd: 'select_channel', channel: ch });
 }
 
-export function switchTab(name) {
+export function switchTab(name, ioSub) {
   document.querySelectorAll('.page').forEach((p) => p.classList.remove('active'));
   document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
   document.getElementById('page-' + name).classList.add('active');
   document.querySelector(`.tab-btn[data-tab="${name}"]`).classList.add('active');
   window.scrollTo(0, 0);
-  if (name === 'io') refreshRecorder(false);
+  if (name === 'io') {
+    if (ioSub) switchIoSubtab(ioSub);
+    else if (getActiveIoSubtab() === 'lab') refreshRecorder(false);
+  }
 }
 
 export function resetInputPeak() {

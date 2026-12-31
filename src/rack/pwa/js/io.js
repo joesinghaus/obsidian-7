@@ -71,6 +71,33 @@ let fcbLayoutsCache = [];
 let selectedFcbLayout = 'stage_all_in_one';
 let selectedFcbBank = 0;
 
+const IO_SUBTABS = ['audio', 'presets', 'midi', 'lab', 'system'];
+let activeIoSubtab = 'audio';
+
+export function getActiveIoSubtab() {
+  return activeIoSubtab;
+}
+
+export function switchIoSubtab(sub, { persist = true, refresh = true } = {}) {
+  const target = IO_SUBTABS.includes(sub) ? sub : 'audio';
+  activeIoSubtab = target;
+  document.querySelectorAll('[data-io-sub]').forEach((b) => {
+    const active = b.dataset.ioSub === target;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  IO_SUBTABS.forEach((t) => {
+    const pane = document.getElementById(`io-pane-${t}`);
+    if (pane) pane.classList.toggle('active', t === target);
+  });
+  if (persist) {
+    try {
+      sessionStorage.setItem('obsidian7_io_subtab', target);
+    } catch (_) {}
+  }
+  if (refresh && target === 'lab') refreshRecorder(false);
+}
+
 export function switchMidiTab(tab) {
   document.querySelectorAll('[data-midi-tab]').forEach((b) => {
     b.classList.toggle('active', b.dataset.midiTab === tab);
@@ -997,6 +1024,10 @@ function renderRecorderLiveStatus(enabled, recordingNow, activeSecs) {
     if (toggleBtn) {
       toggleBtn.className = 'pill ' + (enabled ? 'ok-on' : '');
       toggleBtn.textContent = 'AUTO-RECORD';
+    }
+    const subDot = document.getElementById('io-sub-rec-dot');
+    if (subDot) {
+      subDot.className = 'io-sub-dot' + (recordingNow ? ' live' : (enabled ? ' armed' : ''));
     }
   }
 }
