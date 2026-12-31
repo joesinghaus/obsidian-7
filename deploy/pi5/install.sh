@@ -16,7 +16,7 @@ echo "==> Installing system dependencies (ALSA, mDNS, RF tools, build chain)..."
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
   build-essential pkg-config libasound2-dev curl ca-certificates \
-  avahi-daemon rfkill iw network-manager
+  avahi-daemon rfkill iw network-manager dnsmasq-base
 
 echo "==> Ensuring Rust toolchain is installed for ${RUN_USER}..."
 if ! command -v cargo >/dev/null 2>&1; then
