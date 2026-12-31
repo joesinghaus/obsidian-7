@@ -5,6 +5,7 @@
 /certs
 /eval/golden_dis/*.wav
 /eval/runs
+/eval/tone_match
 .DS_Store
 *.swp
 *.swo

@@ -2651,6 +2651,12 @@ fn db_to_gain(db: f32) -> f32 {
     10.0_f32.powf(db / 20.0)
 }
 
+/// Public wrapper around Obsidian-7's built-in 8-second real guitar metal DI loop
+/// (peak-normalized to -9.0 dBFS), used by offline CLI tools such as `tone-match`.
+pub fn builtin_demo_riff(sr: f32) -> Vec<f32> {
+    build_demo_riff(sr)
+}
+
 /// Load a real local guitar DI if `OBSIDIAN_DEMO_WAV` is set, or decode the built-in 8-second
 /// real electric guitar metal DI loop (`demo_riff.ima`, 24 kHz 4-bit IMA-ADPCM), peak-normalized
 /// cleanly to -9.0 dBFS (dead-center in the -12..-6 dBFS calibration sweet spot).

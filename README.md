@@ -176,6 +176,18 @@ cargo run --release --features rack --bin tone-eval -- --name baseline
 
 Runs the exact `RackDspProcessor` offline across Rhythm, Crunch, Lead, Clean, and Acoustic cases + a `3713 Hz` aliasing test, enforces spectral/dynamic regression gates, and exports `-14 dBFS` loudness-matched A/B WAVs.
 
+## Offline Tone Match (`tone-match`)
+
+```bash
+# Match any isolated reference guitar WAV into a portable Obsidian-7 .json preset (+ optional residual cab IR):
+cargo run --release --features rack --bin tone-match -- \
+  --ref path/to/reference_guitar.wav \
+  --di path/to/your_di.wav \
+  --match-ir --budget normal
+```
+
+Optimizes real Obsidian-7 amp/boost/dual-amp/tone-stack/Mark-V-EQ/cab controls across all CPU cores using riff-independent 30-band 1/3-octave spectral + 4-band crest-factor matching, optionally synthesizes a clamped minimum-phase residual cab IR (`--match-ir`), exports a `.json` preset compatible with both VST3/CLAP and the Pi 5 PWA, and writes `-14 dBFS` loudness-matched A/B WAVs (`01_reference.wav`, `02_matched_knobs.wav`, `03_matched_with_ir.wav`) + `report.json`. Pass `--di` to use your own DI or omit it to use the built-in 8-second metal DI.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

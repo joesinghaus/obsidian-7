@@ -23,6 +23,11 @@ name = "tone-eval"
 path = "src/bin/tone_eval.rs"
 required-features = ["rack"]
 
+[[bin]]
+name = "tone-match"
+path = "src/bin/tone_match.rs"
+required-features = ["rack"]
+
 [[example]]
 name = "stress_test"
 path = "examples/stress_test.rs"
