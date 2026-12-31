@@ -179,3 +179,7 @@ Runs the exact `RackDspProcessor` offline across Rhythm, Crunch, Lead, Clean, an
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+### Third-Party Audio Attribution
+
+The standalone rack's embedded soundcheck demo riff (`src/rack/demo_riff.ima`) is adapted from `Sample6.wav` in [DryGuitarSamples](https://github.com/mikeoliphant/DryGuitarSamples) by **Mike Oliphant**, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (excerpted to an 8.0-second loop with loop fades, 35 Hz high-pass filtering, and 24 kHz 4-bit IMA-ADPCM encoding).

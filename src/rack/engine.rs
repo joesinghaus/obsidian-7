@@ -2606,8 +2606,9 @@ fn db_to_gain(db: f32) -> f32 {
     10.0_f32.powf(db / 20.0)
 }
 
-/// Load a real local guitar DI if available, or synthesize a 2-second 7-string test riff loop,
-/// peak-normalized cleanly to -9.0 dBFS (dead-center in the -12..-6 dBFS calibration sweet spot).
+/// Load a real local guitar DI if `OBSIDIAN_DEMO_WAV` is set, or decode the built-in 8-second
+/// real electric guitar metal DI loop (`demo_riff.ima`, 24 kHz 4-bit IMA-ADPCM), peak-normalized
+/// cleanly to -9.0 dBFS (dead-center in the -12..-6 dBFS calibration sweet spot).
 pub(crate) fn build_demo_riff(sr: f32) -> Vec<f32> {
     let mut buf: Option<Vec<f32>> = None;
     if let Ok(demo_path) = std::env::var("OBSIDIAN_DEMO_WAV") {
@@ -2657,10 +2658,14 @@ pub(crate) fn build_demo_riff(sr: f32) -> Vec<f32> {
         }
     }
 
-    // Fallback: physically modeled Extended Karplus-Strong 7-string metal DI riff (132 BPM B Phrygian)
-    // featuring tight palm-muted low-B gallops, ringing B5/C5/G5/F#5 power chords, a brief gate-test
-    // pause, and a single-note melodic turn through a simulated bridge humbucker response.
-    let mut samples = buf.unwrap_or_else(|| synth_metal_demo_riff(sr));
+    // Default: embedded real metal electric guitar DI loop (24 kHz 4-bit IMA-ADPCM, ~94 KB)
+    // Source: "Sample6.wav" from DryGuitarSamples by Mike Oliphant
+    //   https://github.com/mikeoliphant/DryGuitarSamples
+    // License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+    //   https://creativecommons.org/licenses/by/4.0/
+    // Modifications: excerpted 8.0 s (2-bar loop, 0.22..8.22 s), 35 Hz HPF, cosine loop fades,
+    // resampled to 24 kHz and encoded as 4-bit IMA-ADPCM.
+    let mut samples = buf.unwrap_or_else(|| decode_builtin_demo_riff(sr));
 
     // Peak-normalize to -9.0 dBFS (0.3548) so DEMO RIFF lands right in the SWEET SPOT
     let peak = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
@@ -2673,169 +2678,94 @@ pub(crate) fn build_demo_riff(sr: f32) -> Vec<f32> {
     samples
 }
 
-/// Synthesize a realistic 2-bar (~3.64 s @ 132 BPM) 7-string electric guitar DI riff using
-/// Extended Karplus-Strong waveguide strings + pick-position comb + bridge humbucker voicing.
-fn synth_metal_demo_riff(sr: f32) -> Vec<f32> {
-    let sr = sr.max(8_000.0);
-    let step_s = 60.0 / 132.0 / 4.0; // 16th-note duration @ 132 BPM
-    let total_steps = 32usize;
-    let total_len = ((total_steps as f32 * step_s) * sr).round() as usize;
-    let mut out = vec![0.0_f32; total_len];
+/// Embedded 8.0 s real metal guitar DI loop (`Sample6.wav` from Mike Oliphant's DryGuitarSamples,
+/// CC BY 4.0), stored as 8-byte header (`sr: u32 LE`, `num_samples: u32 LE`) + 4-bit IMA-ADPCM.
+const BUILTIN_DEMO_RIFF_IMA: &[u8] = include_bytes!("demo_riff.ima");
 
-    // Deterministic LCG PRNG for repeatable pick-attack noise excitation
-    let mut rng_state: u32 = 0x7B51_9C3D;
-    let mut next_noise = || -> f32 {
-        rng_state = rng_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let bits = (rng_state >> 9) as i32;
-        (bits as f32 / (1_i32 << 22) as f32) - 1.0
-    };
+/// Decode the embedded 24 kHz 4-bit IMA-ADPCM real guitar DI loop and resample smoothly to `sr`.
+fn decode_builtin_demo_riff(sr: f32) -> Vec<f32> {
+    const STEP_TABLE: [i32; 89] = [
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60,
+        66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371,
+        408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878,
+        2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845,
+        8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086,
+        29794, 32767,
+    ];
+    const INDEX_TABLE: [i32; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
 
-    // Plucked string synthesizer with palm-mute bridge damping & fractional delay tuning
-    let mut add_note = |start_step: f32, dur_steps: f32, freq_hz: f32, palm_mute: bool, vel: f32| {
-        let start = (start_step * step_s * sr).round() as usize;
-        let dur = ((dur_steps * step_s * sr).round() as usize).max(16);
-        let period_f = (sr / freq_hz.max(40.0)).max(4.0);
-        let p_int = period_f.floor() as usize;
-        let frac = period_f - p_int as f32;
-        let buf_len = p_int + 2;
-        let mut ring = vec![0.0_f32; buf_len];
+    if BUILTIN_DEMO_RIFF_IMA.len() < 8 {
+        return vec![0.0; sr.max(8_000.0) as usize];
+    }
+    let src_sr = u32::from_le_bytes(BUILTIN_DEMO_RIFF_IMA[0..4].try_into().unwrap()).max(8_000);
+    let num_samples = u32::from_le_bytes(BUILTIN_DEMO_RIFF_IMA[4..8].try_into().unwrap()) as usize;
+    let payload = &BUILTIN_DEMO_RIFF_IMA[8..];
+    let max_decodable = payload.len().saturating_mul(2).min(num_samples);
 
-        // Pick-position comb (~14% from bridge) + brief metallic pick scrape exciter
-        let pick_offset = ((p_int as f32 * 0.14).round() as usize).clamp(1, p_int.saturating_sub(1).max(1));
-        let mut exc = vec![0.0_f32; p_int];
-        let mut lp_exc = 0.0_f32;
-        let exc_a = if palm_mute { 0.42 } else { 0.18 };
-        for s in &mut exc {
-            let n = next_noise();
-            lp_exc = lp_exc * exc_a + n * (1.0 - exc_a);
-            *s = lp_exc;
+    let mut decoded = Vec::with_capacity(max_decodable);
+    let mut predictor: i32 = 0;
+    let mut step_idx: i32 = 0;
+
+    for i in 0..max_decodable {
+        let byte = payload[i >> 1];
+        let nib = if (i & 1) == 0 {
+            (byte & 0x0F) as usize
+        } else {
+            ((byte >> 4) & 0x0F) as usize
+        };
+        let step = STEP_TABLE[step_idx as usize];
+        let mut diff = step >> 3;
+        if (nib & 4) != 0 {
+            diff += step;
         }
-        for i in 0..p_int {
-            let comb = exc[i] - 0.72 * exc[(i + p_int - pick_offset) % p_int];
-            ring[i] = comb * vel;
+        if (nib & 2) != 0 {
+            diff += step >> 1;
         }
-
-        // Loop damping & decay scaled to sample rate so palm-mutes stay tight at 44.1k..192k
-        let decay_s = if palm_mute { 0.075 } else { 0.72 };
-        let g_per_cycle = (-1.0 / (decay_s * freq_hz.max(40.0))).exp().clamp(0.75, 0.9975);
-        let damp_fc = if palm_mute { 480.0 } else { 4200.0 };
-        let damp_a = (-2.0 * PI * damp_fc / sr).exp().clamp(0.05, 0.96);
-
-        let mut wr = 0usize;
-        let mut lp_state = 0.0_f32;
-        let fade_out = ((0.008 * sr).round() as usize).clamp(8, dur / 2 + 1);
-        let pick_len = ((0.0035 * sr).round() as usize).max(4);
-
-        for n in 0..dur {
-            let idx = start + n;
-            if idx >= total_len {
-                break;
-            }
-            let r0 = (wr + buf_len - p_int) % buf_len;
-            let r1 = (wr + buf_len - p_int - 1) % buf_len;
-            let delayed = ring[r0] * (1.0 - frac) + ring[r1] * frac;
-            lp_state = lp_state * damp_a + delayed * (1.0 - damp_a);
-            let next_s = lp_state * g_per_cycle;
-            ring[wr] = next_s;
-            wr = (wr + 1) % buf_len;
-
-            // Subtle crisp pick click on the first 3.5 ms
-            let pick = if n < pick_len {
-                let env = 1.0 - (n as f32 / pick_len as f32);
-                next_noise() * env * env * vel * if palm_mute { 0.42 } else { 0.28 }
-            } else {
-                0.0
-            };
-
-            let rel_env = if n + fade_out >= dur {
-                (dur - n) as f32 / fade_out as f32
-            } else {
-                1.0
-            };
-            out[idx] += (next_s + pick) * rel_env;
+        if (nib & 1) != 0 {
+            diff += step >> 2;
         }
-    };
-
-    // 7-string B Standard / Phrygian pitches (Hz)
-    const B1: f32 = 61.74;
-    const C2: f32 = 65.41;
-    const E2: f32 = 82.41;
-    const FS2: f32 = 92.50;
-    const G2: f32 = 98.00;
-    const B2: f32 = 123.47;
-    const C3: f32 = 130.81;
-    const CS3: f32 = 138.59;
-    const D3: f32 = 146.83;
-
-    // Bar 1: B1 gallop chugs -> B5 -> B1 chugs -> C5 (Phrygian b2) -> B1 -> G5 -> F#5
-    add_note(0.0, 0.95, B1, true, 1.00);
-    add_note(1.0, 0.95, B1, true, 0.88);
-    add_note(2.0, 0.95, B1, true, 0.96);
-    // Ringing B5 power chord
-    add_note(3.0, 1.95, B1, false, 0.85);
-    add_note(3.02, 1.93, FS2, false, 0.72);
-    add_note(3.04, 1.91, B2, false, 0.46);
-
-    add_note(5.0, 0.95, B1, true, 0.92);
-    add_note(6.0, 0.95, B1, true, 0.86);
-    add_note(7.0, 0.95, B1, true, 0.98);
-    // Ringing C5 power chord (Phrygian tension)
-    add_note(8.0, 2.85, C2, false, 0.86);
-    add_note(8.02, 2.83, G2, false, 0.72);
-    add_note(8.04, 2.81, C3, false, 0.45);
-
-    add_note(11.0, 0.95, B1, true, 0.94);
-    // G5 -> F#5 descending turnaround
-    add_note(12.0, 1.95, G2, false, 0.78);
-    add_note(12.02, 1.93, D3, false, 0.58);
-    add_note(14.0, 1.95, FS2, false, 0.80);
-    add_note(14.02, 1.93, CS3, false, 0.60);
-
-    // Bar 2: Tight chug burst -> brief silent gate gap -> single-note Phrygian tail
-    add_note(16.0, 0.95, B1, true, 1.00);
-    add_note(17.0, 0.95, B1, true, 0.88);
-    add_note(18.0, 0.95, B1, true, 0.95);
-    add_note(19.0, 1.95, B1, false, 0.84);
-    add_note(19.02, 1.93, FS2, false, 0.70);
-    add_note(21.0, 0.95, B1, true, 0.92);
-    add_note(22.0, 0.90, B1, true, 0.96);
-    // Step 23..24: intentional silence so noise gate clamp is audible
-
-    // Single-note riff turn back into B1
-    add_note(24.0, 1.90, FS2, false, 0.82);
-    add_note(26.0, 1.90, G2, false, 0.84);
-    add_note(28.0, 1.90, E2, false, 0.84);
-    add_note(30.0, 1.92, C2, false, 0.88);
-
-    // Passive bridge humbucker DI voicing: 55 Hz DC/sub block + resonant 2.4 kHz peak + 4.8 kHz rolloff
-    let mut hp_x1 = 0.0_f32;
-    let mut hp_y1 = 0.0_f32;
-    let hp_a = (-2.0 * PI * 55.0 / sr).exp();
-    let mut lp_y1 = 0.0_f32;
-    let lp_a = (-2.0 * PI * 4800.0 / sr).exp();
-    // 2nd-order SVF gentle humbucker resonant peak at 2.35 kHz (Q=1.6, +3.5 dB)
-    let mut pu_peak = crate::dsp::svf::TptSvf::new(
-        sr as f64,
-        crate::dsp::svf::SvfMode::Bell,
-        2350.0,
-        1.6,
-        3.5,
-    );
-    for s in &mut out {
-        let hp = hp_a * (hp_y1 + *s - hp_x1);
-        hp_x1 = *s;
-        hp_y1 = hp;
-        let pk = pu_peak.process(hp);
-        lp_y1 = lp_y1 * lp_a + pk * (1.0 - lp_a);
-        *s = lp_y1;
+        if (nib & 8) != 0 {
+            predictor -= diff;
+        } else {
+            predictor += diff;
+        }
+        predictor = predictor.clamp(-32768, 32767);
+        step_idx = (step_idx + INDEX_TABLE[nib]).clamp(0, 88);
+        decoded.push(predictor as f32 / 32768.0);
     }
 
-    // 4 ms loop-seam fade so the 2-bar loop wraps with zero click
-    let seam = ((0.004 * sr).round() as usize).clamp(4, total_len / 8);
-    for i in 0..seam {
-        let g = i as f32 / seam as f32;
-        out[i] *= g;
-        out[total_len - 1 - i] *= g;
+    if decoded.is_empty() {
+        return vec![0.0; sr.max(8_000.0) as usize];
+    }
+
+    let dst_sr = sr.max(8_000.0) as f64;
+    let src_sr_f = src_sr as f64;
+    if (src_sr_f - dst_sr).abs() <= 1.0 {
+        return decoded;
+    }
+
+    // Catmull-Rom cubic interpolation to preserve crisp guitar pick transients when upsampling
+    let ratio = src_sr_f / dst_sr;
+    let out_len = ((decoded.len() as f64) / ratio).round().max(1.0) as usize;
+    let n = decoded.len();
+    let sample_at = |idx: isize| -> f32 {
+        let clamped = idx.clamp(0, (n - 1) as isize) as usize;
+        decoded[clamped]
+    };
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let pos = i as f64 * ratio;
+        let idx = pos.floor() as isize;
+        let t = (pos - idx as f64) as f32;
+        let y0 = sample_at(idx - 1);
+        let y1 = sample_at(idx);
+        let y2 = sample_at(idx + 1);
+        let y3 = sample_at(idx + 2);
+        let a0 = -0.5 * y0 + 1.5 * y1 - 1.5 * y2 + 0.5 * y3;
+        let a1 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+        let a2 = -0.5 * y0 + 0.5 * y2;
+        let a3 = y1;
+        out.push(((a0 * t + a1) * t + a2) * t + a3);
     }
     out
 }
@@ -3369,5 +3299,23 @@ mod tests {
             device_hint_match_tier("hw:CARD=vc4hdmi0,DEV=0", "M4,Scarlett", &cards),
             None
         );
+    }
+
+    #[test]
+    fn builtin_demo_riff_decodes_cleanly_at_48k_and_peaks_at_minus_9_dbfs() {
+        let buf = decode_builtin_demo_riff(48_000.0);
+        assert_eq!(buf.len(), 384_000, "expected 8.0 s @ 48 kHz");
+        assert!(buf.iter().all(|s| s.is_finite()));
+        assert!(buf.first().unwrap().abs() < 0.02, "loop start must fade cleanly");
+        assert!(buf.last().unwrap().abs() < 0.02, "loop end must fade cleanly");
+
+        let normed = build_demo_riff(48_000.0);
+        let peak = normed.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(
+            (peak - 0.3548).abs() < 0.002,
+            "expected -9.0 dBFS peak (0.3548), got {peak}"
+        );
+        let rms = (normed.iter().map(|s| s * s).sum::<f32>() / normed.len() as f32).sqrt();
+        assert!(rms > 0.02, "demo riff should have strong real guitar energy, got rms={rms}");
     }
 }
