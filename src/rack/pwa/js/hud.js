@@ -441,6 +441,56 @@ export function renderHudTelemetry(t) {
     hudClickDot.classList.toggle('beat-hit', beat > 1);
   }
 
+  const hudLoopBar = document.getElementById('hud-looper-bar');
+  if (hudLoopBar) {
+    const st = t.looper_state || 'empty';
+    const pos = t.looper_pos_secs || 0;
+    const len = t.looper_len_secs || 0;
+    const ov = t.looper_overdubs || 0;
+    const canUndo = !!t.looper_can_undo;
+    const undone = !!t.looper_undone;
+    if (hudLoopBar.dataset.state !== st) hudLoopBar.dataset.state = st;
+
+    const mainB = document.getElementById('hud-loop-main');
+    if (mainB) {
+      const mMap = { empty: '● LOOP', recording: '● REC', playing: '▶ PLAY', overdubbing: '● OVD', stopped: '▶ RESUME' };
+      mainB.textContent = mMap[st] || '● LOOP';
+    }
+    const fill = document.getElementById('hud-loop-fill');
+    if (fill) {
+      let pct = 0;
+      if (st === 'recording') pct = Math.min(100, (pos / 60.0) * 100);
+      else if (len > 0.01) pct = Math.min(100, (pos / len) * 100);
+      fill.style.width = pct.toFixed(1) + '%';
+    }
+    const timeEl = document.getElementById('hud-loop-time');
+    if (timeEl) {
+      if (st === 'empty') {
+        timeEl.textContent = 'EMPTY • 60s WET';
+      } else {
+        const fmt = (s) => {
+          const v = Math.max(0, s || 0);
+          const m = Math.floor(v / 60);
+          return `${m}:${(v - m * 60).toFixed(1).padStart(4, '0')}`;
+        };
+        const layerTag = ov > 0 ? ` • L${ov + 1}` : '';
+        timeEl.textContent = st === 'recording'
+          ? `REC ${fmt(pos)} / 1:00.0`
+          : `${fmt(pos)} / ${fmt(len)}${layerTag}`;
+      }
+    }
+    const stopB = document.getElementById('hud-loop-stop');
+    if (stopB) stopB.disabled = st === 'empty' || st === 'stopped';
+    const undoB = document.getElementById('hud-loop-undo');
+    if (undoB) {
+      undoB.disabled = !canUndo;
+      undoB.textContent = undone ? 'REDO' : 'UNDO';
+      undoB.classList.toggle('redo-on', undone);
+    }
+    const clrB = document.getElementById('hud-loop-clr');
+    if (clrB) clrB.disabled = st === 'empty';
+  }
+
   if (store.params.tuner_enabled) {
     const midi = t.tuner_midi ?? -1;
     const hz = t.tuner_freq_hz || 0;

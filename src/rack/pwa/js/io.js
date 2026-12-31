@@ -21,6 +21,9 @@ const MIDI_ACTION_LABELS = {
   tap_tempo: 'Tap Tempo',
   tuner: 'Tuner',
   click_toggle: 'IEM Click',
+  looper_rec_play: 'Looper Rec/Play',
+  looper_stop_clear: 'Looper Stop/Clr',
+  looper_undo: 'Looper Undo',
 };
 
 const MIDI_LEARN_GROUPS = [
@@ -38,6 +41,12 @@ const MIDI_LEARN_GROUPS = [
       'room_thump', 'wah', 'volume_swell',
     ],
   },
+  {
+    title: 'Live Wet Looper (CC)',
+    actions: [
+      'looper_rec_play', 'looper_stop_clear', 'looper_undo',
+    ],
+  },
 ];
 
 const MIDI_CHANNEL_ORDER = ['acoustic', 'clean', 'crunch', 'rhythm', 'lead'];
@@ -48,6 +57,9 @@ const FCB_SHORT_LABELS = {
   'Stage Tuner': 'Tuner',
   'Tap Tempo': 'Tap',
   'IEM Click': 'Click',
+  'Looper Rec/Play': 'Loop R/P',
+  'Looper Stop/Clr': 'Loop Stp',
+  'Looper Undo': 'Loop Und',
   'Mark V EQ': 'Mark EQ',
   Compressor: 'Comp',
   Harmonizer: 'Harm',

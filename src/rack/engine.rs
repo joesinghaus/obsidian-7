@@ -14,6 +14,7 @@ use crate::dsp::compressor::PreAmpCompressor;
 use crate::dsp::fx_chain::{StereoFxChain, StereoFxParams};
 use crate::dsp::gate::NoiseGate;
 use crate::dsp::harmonizer::TwinHarmonyRig;
+use crate::dsp::looper::StereoLooper;
 use crate::dsp::mark_eq::MarkGraphicEq;
 use crate::dsp::metronome::Metronome;
 use crate::dsp::sneap_eq::PostCabPolish;
@@ -85,6 +86,7 @@ pub struct RackDspProcessor {
     tlog_tx: Option<rtrb::Producer<TelemetryWindow>>,
     // IEM-only sample-accurate click / metronome + lock-free 24-bit WAV recorder producer
     metronome: Metronome,
+    looper: StereoLooper,
     rec_tx: Option<rtrb::Producer<RecorderFrame>>,
 }
 
@@ -168,6 +170,7 @@ impl RackDspProcessor {
             tlog_accum: TelemetryWindowAccum::new(sr),
             tlog_tx: None,
             metronome: Metronome::new(sr),
+            looper: StereoLooper::new(sr),
             rec_tx: None,
         }
     }
@@ -303,6 +306,10 @@ impl RackDspProcessor {
         }
         debug_assert!(frames <= MAX_DSP_SUBBLOCK);
         let t0 = Instant::now();
+
+        while let Some(cmd) = shared.pop_looper_cmd() {
+            self.looper.handle_command(cmd);
+        }
 
         let in_gain = db_to_gain(p.input_db);
         let out_gain = db_to_gain(p.output_db);
@@ -620,10 +627,28 @@ impl RackDspProcessor {
             }
             max_duck = max_duck.max(foh_out.delay_duck_db);
 
+            // Post-FX wet stereo looper: captures full wet stereo guitar (never captures IEM click!)
+            // and sums playback into both FOH (1-2) and IEM (3-4) before the safety limiters.
+            let live_wet_l = if foh_out.left.is_finite() {
+                foh_out.left * mute_g
+            } else {
+                nan_detected = true;
+                0.0
+            };
+            let live_wet_r = if foh_out.right.is_finite() {
+                foh_out.right * mute_g
+            } else {
+                nan_detected = true;
+                0.0
+            };
+            let (loop_l, loop_r) =
+                self.looper
+                    .process_sample(live_wet_l, live_wet_r, p.looper_level_db);
+
             // Clean, click-free post-FX/limited stereo output (FOH 1-2 on 4-ch, clean wet bus on 2-ch)
             let (out_f_l, out_f_r, lim_gr_f, nf) = envelope_safety_limit_stereo(
-                foh_out.left * wet_gain * mute_g,
-                foh_out.right * wet_gain * mute_g,
+                (live_wet_l + loop_l) * wet_gain,
+                (live_wet_r + loop_r) * wet_gain,
                 &mut self.foh_lim_env,
                 lim_rel,
             );
@@ -686,8 +711,8 @@ impl RackDspProcessor {
                 self.prev_pi = [pi_l, pi_r];
                 let iem_out = self.iem_fx.process(pi_l, pi_r, &fx_params);
                 let (out_i_l, out_i_r, lim_gr_i, ni) = envelope_safety_limit_stereo(
-                    iem_out.left * iem_gain * mute_g + click_iem,
-                    iem_out.right * iem_gain * mute_g + click_iem,
+                    (iem_out.left * mute_g + loop_l) * iem_gain + click_iem,
+                    (iem_out.right * mute_g + loop_r) * iem_gain + click_iem,
                     &mut self.iem_lim_env,
                     lim_rel,
                 );
@@ -706,8 +731,8 @@ impl RackDspProcessor {
                 // 2-channel stereo fallback (MacBook / stereo interface testing):
                 // mix click into local monitor output post-FX/pre-limiter (excluded from recorder/capture/telemetry!).
                 let (ml, mr, lim_gr_m, nm) = envelope_safety_limit_stereo(
-                    foh_out.left * iem_gain * mute_g + click_iem,
-                    foh_out.right * iem_gain * mute_g + click_iem,
+                    (live_wet_l + loop_l) * iem_gain + click_iem,
+                    (live_wet_r + loop_r) * iem_gain + click_iem,
                     &mut self.iem_lim_env,
                     lim_rel,
                 );
@@ -821,6 +846,13 @@ impl RackDspProcessor {
         }
         t.click_beat.store(last_click_beat, Ordering::Relaxed);
         t.click_beats_per_bar.store(last_click_bpb, Ordering::Relaxed);
+        let l_st = self.looper.status();
+        t.looper_state.store(l_st.state as u8, Ordering::Relaxed);
+        t.looper_pos_secs.store(l_st.pos_secs, Ordering::Relaxed);
+        t.looper_len_secs.store(l_st.len_secs, Ordering::Relaxed);
+        t.looper_can_undo.store(l_st.can_undo, Ordering::Relaxed);
+        t.looper_undone.store(l_st.undone, Ordering::Relaxed);
+        t.looper_overdubs.store(l_st.overdubs, Ordering::Relaxed);
         t.cpu_pct
             .store(t.cpu_pct.load(Ordering::Relaxed) * 0.985 + cpu * 0.015, Ordering::Relaxed);
 

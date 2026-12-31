@@ -112,7 +112,7 @@ const MANIFEST_JSON: &str = r##"{
 }"##;
 
 const SERVICE_WORKER_JS: &str = r#"
-const CACHE = 'obsidian7-pwa-v23';
+const CACHE = 'obsidian7-pwa-v24';
 const ASSETS = [
   '/',
   '/styles.css',
@@ -179,10 +179,14 @@ enum ClientCommand {
     ResetDefault,
     DeletePreset { name: String },
     ResetPeakHold,
-    // Song Mode, Setlist & Live Tap Tempo
+    // Song Mode, Setlist, Live Tap Tempo & Post-FX Wet Looper
     SelectSongScene { song_idx: usize, scene_idx: usize },
     StepSong { delta: isize },
     TapTempo,
+    LooperRecPlay,
+    LooperStop,
+    LooperClear,
+    LooperUndo,
     SetSongMode {
         enabled: Option<bool>,
     },
@@ -2217,6 +2221,18 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
             if let Some(bpm) = shared.trigger_tap_tempo() {
                 shared.broadcast_notice("ok", format!("Tap Tempo: {bpm:.1} BPM"));
             }
+        }
+        ClientCommand::LooperRecPlay => {
+            shared.push_looper_cmd(crate::dsp::looper::LooperCommand::RecPlay);
+        }
+        ClientCommand::LooperStop => {
+            shared.push_looper_cmd(crate::dsp::looper::LooperCommand::Stop);
+        }
+        ClientCommand::LooperClear => {
+            shared.push_looper_cmd(crate::dsp::looper::LooperCommand::Clear);
+        }
+        ClientCommand::LooperUndo => {
+            shared.push_looper_cmd(crate::dsp::looper::LooperCommand::UndoRedo);
         }
         ClientCommand::SetSongMode { enabled } => {
             shared.set_song_mode(enabled);

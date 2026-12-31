@@ -95,6 +95,12 @@ pub enum MidiCcAction {
     Tuner,
     /// Toggle the IEM-only studio click / metronome ON or OFF on pedal press.
     ClickToggle,
+    /// 1-switch Ditto-style post-FX wet looper (Rec / Play / Overdub; double-tap Stop).
+    LooperRecPlay,
+    /// Stop active looper (or Clear to Empty if already stopped).
+    LooperStopClear,
+    /// Toggle Undo / Redo on the latest looper overdub layer.
+    LooperUndo,
 }
 
 impl MidiCcAction {
@@ -120,6 +126,9 @@ impl MidiCcAction {
             Self::TapTempo => "Tap Tempo",
             Self::Tuner => "Stage Tuner",
             Self::ClickToggle => "IEM Click",
+            Self::LooperRecPlay => "Looper Rec/Play",
+            Self::LooperStopClear => "Looper Stop/Clr",
+            Self::LooperUndo => "Looper Undo",
         }
     }
 
@@ -145,6 +154,9 @@ impl MidiCcAction {
             Self::TapTempo => "Tap live tempo for delay & click track",
             Self::Tuner => "Toggle stage chromatic tuner & mute",
             Self::ClickToggle => "Toggle IEM-only click / metronome ON or OFF",
+            Self::LooperRecPlay => "1-switch wet looper: Rec / Play / Overdub (double-tap Stop)",
+            Self::LooperStopClear => "Stop wet looper (tap again while stopped to clear)",
+            Self::LooperUndo => "Toggle Undo / Redo on last looper overdub layer",
         }
     }
 
@@ -169,7 +181,10 @@ impl MidiCcAction {
             | Self::NextSong
             | Self::TapTempo
             | Self::Tuner
-            | Self::ClickToggle => None,
+            | Self::ClickToggle
+            | Self::LooperRecPlay
+            | Self::LooperStopClear
+            | Self::LooperUndo => None,
         }
     }
 }

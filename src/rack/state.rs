@@ -7,6 +7,7 @@ use crate::dsp::cab::{
     BuiltinCab, IrSwapPacket, align_ir_to_reference, load_wav_ir, synthesize_builtin_ir,
 };
 use crate::dsp::harmonizer::{HarmInterval, HarmScale};
+use crate::dsp::looper::{LooperCommand, LooperState};
 use crate::dsp::metronome::MetronomeMeter;
 use crate::dsp::tremolo::TremMode;
 use crate::midi_map::{
@@ -63,6 +64,9 @@ pub struct RackParams {
     pub click_meter: String,
     pub click_level_db: f32,
 
+    // Post-FX Stereo Wet Looper playback trim (-24..+6 dB)
+    pub looper_level_db: f32,
+
     // Built-in test riff generator / captured-DI hands-free re-amp looper
     pub demo_loop: bool,
     pub reamp_captured_di: bool,
@@ -86,6 +90,7 @@ impl Default for RackParams {
             click_enabled: false,
             click_meter: "4/4".to_string(),
             click_level_db: -10.0,
+            looper_level_db: 0.0,
             demo_loop: false,
             reamp_captured_di: false,
         }
@@ -157,6 +162,11 @@ impl RackParams {
         self.click_meter = MetronomeMeter::from_str_id(&self.click_meter)
             .as_str()
             .to_string();
+        self.looper_level_db = if self.looper_level_db.is_finite() {
+            self.looper_level_db.clamp(-24.0, 6.0)
+        } else {
+            0.0
+        };
     }
 }
 
@@ -248,6 +258,7 @@ pub struct RtRackParams {
     pub click_enabled: bool,
     pub click_meter: MetronomeMeter,
     pub click_level_db: f32,
+    pub looper_level_db: f32,
     pub demo_loop: bool,
     pub reamp_captured_di: bool,
 }
@@ -337,6 +348,7 @@ impl From<&RackParams> for RtRackParams {
             click_enabled: p.click_enabled,
             click_meter: p.click_meter_enum(),
             click_level_db: p.click_level_db,
+            looper_level_db: p.looper_level_db,
             demo_loop: p.demo_loop,
             reamp_captured_di: p.reamp_captured_di,
         }
@@ -382,6 +394,13 @@ pub struct RackTelemetry {
     // IEM Click / Metronome live beat indicator
     pub click_beat: AtomicU8,
     pub click_beats_per_bar: AtomicU8,
+    // Post-FX Stereo Wet Looper live telemetry
+    pub looper_state: AtomicU8,
+    pub looper_pos_secs: AtomicF32,
+    pub looper_len_secs: AtomicF32,
+    pub looper_can_undo: AtomicBool,
+    pub looper_undone: AtomicBool,
+    pub looper_overdubs: AtomicU32,
 }
 
 impl Default for RackTelemetry {
@@ -414,6 +433,12 @@ impl Default for RackTelemetry {
             post_cab_peak: AtomicF32::new(0.0),
             click_beat: AtomicU8::new(0),
             click_beats_per_bar: AtomicU8::new(4),
+            looper_state: AtomicU8::new(LooperState::Empty as u8),
+            looper_pos_secs: AtomicF32::new(0.0),
+            looper_len_secs: AtomicF32::new(0.0),
+            looper_can_undo: AtomicBool::new(false),
+            looper_undone: AtomicBool::new(false),
+            looper_overdubs: AtomicU32::new(0),
         }
     }
 }
@@ -455,6 +480,12 @@ pub struct TelemetrySnapshot {
     pub recorder_recording: bool,
     pub recorder_active_secs: f32,
     pub recorder_take_count: usize,
+    pub looper_state: String,
+    pub looper_pos_secs: f32,
+    pub looper_len_secs: f32,
+    pub looper_can_undo: bool,
+    pub looper_undone: bool,
+    pub looper_overdubs: u32,
 }
 
 /// Live incoming MIDI message captured for the PWA MIDI Monitor.
@@ -528,6 +559,11 @@ pub struct RackShared {
     pub telemetry_log: TelemetryLogController,
     pub telemetry_log_rx: Mutex<Option<rtrb::Consumer<TelemetryWindow>>>,
     pub recorder: Arc<AudioRecorderController>,
+    /// Wait-free (on RT audio consumer) ring queue for looper transport commands.
+    looper_cmd_slots: [AtomicU8; 16],
+    looper_cmd_head: AtomicUsize,
+    looper_cmd_tail: AtomicUsize,
+    looper_cmd_push_lock: Mutex<()>,
     pub ws_tx: broadcast::Sender<String>,
     /// Graceful shutdown notifier (watched by `obsidian_rack` and WebSocket handlers).
     pub shutdown_tx: watch::Sender<bool>,
@@ -647,6 +683,10 @@ impl RackShared {
             telemetry_log: TelemetryLogController::new(log_dir),
             telemetry_log_rx: Mutex::new(None),
             recorder,
+            looper_cmd_slots: std::array::from_fn(|_| AtomicU8::new(0)),
+            looper_cmd_head: AtomicUsize::new(0),
+            looper_cmd_tail: AtomicUsize::new(0),
+            looper_cmd_push_lock: Mutex::new(()),
             ws_tx,
             shutdown_tx,
             rt_params: RwLock::new(initial_rt_params),
@@ -658,6 +698,35 @@ impl RackShared {
     /// Notify all WebSocket and background tasks that the rack is shutting down.
     pub fn trigger_shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
+    }
+
+    /// Enqueue a looper command from MIDI / WebSocket / HTTP threads (wait-free on the RT audio reader).
+    pub fn push_looper_cmd(&self, cmd: LooperCommand) {
+        let Ok(_guard) = self.looper_cmd_push_lock.lock() else {
+            return;
+        };
+        let head = self.looper_cmd_head.load(Ordering::Relaxed);
+        let tail = self.looper_cmd_tail.load(Ordering::Acquire);
+        if head.wrapping_sub(tail) >= self.looper_cmd_slots.len() {
+            return;
+        }
+        self.looper_cmd_slots[head & 15].store(cmd as u8, Ordering::Relaxed);
+        self.looper_cmd_head
+            .store(head.wrapping_add(1), Ordering::Release);
+    }
+
+    /// Wait-free, zero-allocation pop of the next pending looper command on the RT audio thread.
+    #[inline]
+    pub fn pop_looper_cmd(&self) -> Option<LooperCommand> {
+        let tail = self.looper_cmd_tail.load(Ordering::Relaxed);
+        let head = self.looper_cmd_head.load(Ordering::Acquire);
+        if tail == head {
+            return None;
+        }
+        let raw = self.looper_cmd_slots[tail & 15].load(Ordering::Relaxed);
+        self.looper_cmd_tail
+            .store(tail.wrapping_add(1), Ordering::Release);
+        LooperCommand::from_u8(raw)
     }
 
     /// Publish the current `params` into the zero-alloc `Copy` RT snapshot read by the audio thread.
@@ -1049,6 +1118,14 @@ impl RackShared {
             recorder_recording: rec.recording_now,
             recorder_active_secs: rec.active_take_secs,
             recorder_take_count: rec.take_count,
+            looper_state: LooperState::from_u8(self.telemetry.looper_state.load(Ordering::Relaxed))
+                .as_str()
+                .to_string(),
+            looper_pos_secs: self.telemetry.looper_pos_secs.load(Ordering::Relaxed),
+            looper_len_secs: self.telemetry.looper_len_secs.load(Ordering::Relaxed),
+            looper_can_undo: self.telemetry.looper_can_undo.load(Ordering::Relaxed),
+            looper_undone: self.telemetry.looper_undone.load(Ordering::Relaxed),
+            looper_overdubs: self.telemetry.looper_overdubs.load(Ordering::Relaxed),
         }
     }
 
@@ -1785,6 +1862,21 @@ impl RackShared {
                             }
                             self.publish_rt_params();
                             self.broadcast_state();
+                        }
+                    }
+                    MidiCcAction::LooperRecPlay => {
+                        if on {
+                            self.push_looper_cmd(LooperCommand::RecPlay);
+                        }
+                    }
+                    MidiCcAction::LooperStopClear => {
+                        if on {
+                            self.push_looper_cmd(LooperCommand::StopOrClear);
+                        }
+                    }
+                    MidiCcAction::LooperUndo => {
+                        if on {
+                            self.push_looper_cmd(LooperCommand::UndoRedo);
                         }
                     }
                     MidiCcAction::Wah => {
@@ -2694,6 +2786,112 @@ mod tests {
                 Some(&MidiCcAction::Compressor)
             );
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn midi_looper_ccs_and_wet_replay_work_across_foh_and_iem_without_click() {
+        use crate::rack::engine::RackDspProcessor;
+        let dir = std::env::temp_dir().join(format!(
+            "obsidian7_looper_rack_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (shared, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+        let mut map = shared.get_midi_map();
+        map.cc.insert(71, MidiCcAction::LooperRecPlay);
+        map.cc.insert(72, MidiCcAction::LooperStopClear);
+        map.cc.insert(73, MidiCcAction::LooperUndo);
+        shared.replace_midi_map(map).unwrap();
+
+        // Verify serde serialization names
+        assert_eq!(
+            serde_json::to_string(&MidiCcAction::LooperRecPlay).unwrap(),
+            "\"looper_rec_play\""
+        );
+        assert_eq!(
+            serde_json::to_string(&MidiCcAction::LooperStopClear).unwrap(),
+            "\"looper_stop_clear\""
+        );
+        assert_eq!(
+            serde_json::to_string(&MidiCcAction::LooperUndo).unwrap(),
+            "\"looper_undo\""
+        );
+
+        let sr = 48_000.0_f32;
+        let ir = synthesize_builtin_ir(BuiltinCab::ObsidianV30, sr as f64);
+        let mut dsp = RackDspProcessor::new(sr, &ir);
+        {
+            let mut p = shared.params.write().unwrap();
+            p.apply_channel_defaults("clean");
+            p.click_enabled = true;
+            p.click_level_db = -3.0;
+        }
+        shared.publish_rt_params();
+
+        // Trigger Rec via MIDI CC 71 (release 0 ignored)
+        shared.handle_midi_message(&[0xB0, 71, 127]);
+        shared.handle_midi_message(&[0xB0, 71, 0]);
+
+        let block = 512usize;
+        let mut out = vec![0.0_f32; block * 4];
+        let mut phase = 0usize;
+        // Record ~0.35s of clean guitar tone (33 blocks * 512 = 16896 samples)
+        for _ in 0..33 {
+            let mut mono = vec![0.0_f32; block];
+            for s in &mut mono {
+                *s = 0.25 * (std::f32::consts::TAU * 220.0 * phase as f32 / sr).sin();
+                phase += 1;
+            }
+            let rt = shared.rt_params_snapshot();
+            dsp.process_block_rt(&mono, &mut out, 4, &rt, &shared);
+        }
+        assert_eq!(shared.telemetry_snapshot().looper_state, "recording");
+
+        // Trigger Play via MIDI CC 71, switch channel to Lead, mute live guitar via tuner_mute, turn off click
+        shared.handle_midi_message(&[0xB0, 71, 127]);
+        {
+            let mut p = shared.params.write().unwrap();
+            p.apply_channel_defaults("lead");
+            p.tuner_enabled = true;
+            p.tuner_mute = true;
+            p.click_enabled = false;
+        }
+        shared.publish_rt_params();
+
+        let silence = vec![0.0_f32; block];
+        let mut foh_energy = 0.0_f64;
+        let mut iem_energy = 0.0_f64;
+        for b in 0..20 {
+            let rt = shared.rt_params_snapshot();
+            dsp.process_block_rt(&silence, &mut out, 4, &rt, &shared);
+            if b >= 2 {
+                for f in 0..block {
+                    foh_energy += (out[f * 4] as f64).powi(2) + (out[f * 4 + 1] as f64).powi(2);
+                    iem_energy += (out[f * 4 + 2] as f64).powi(2) + (out[f * 4 + 3] as f64).powi(2);
+                }
+            }
+        }
+        let snap = shared.telemetry_snapshot();
+        assert_eq!(snap.looper_state, "playing");
+        assert!(snap.looper_len_secs > 0.30);
+        assert!(
+            foh_energy > 0.5 && iem_energy > 0.5,
+            "Recorded wet loop must replay cleanly on both FOH and IEM even with live muted: foh={foh_energy} iem={iem_energy}"
+        );
+
+        // Stop then Clear via CC 72
+        shared.handle_midi_message(&[0xB0, 72, 127]);
+        dsp.process_block_rt(&silence, &mut out, 4, &shared.rt_params_snapshot(), &shared);
+        assert_eq!(shared.telemetry_snapshot().looper_state, "stopped");
+        shared.handle_midi_message(&[0xB0, 72, 127]);
+        dsp.process_block_rt(&silence, &mut out, 4, &shared.rt_params_snapshot(), &shared);
+        assert_eq!(shared.telemetry_snapshot().looper_state, "empty");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

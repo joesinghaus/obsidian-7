@@ -70,16 +70,29 @@
           <div class="hud-ch-name" id="hud-ch-name">RHYTHM</div>
           <div class="hud-ch-sub">
             <div class="hud-scene-active" id="hud-scene-name">SCENE 1 • MAIN RIFF</div>
-            <div class="hud-rig-line" id="hud-cab-line">4x12 V30 • 808 BOOST</div>
-            <div class="hud-ch-tools">
-              <span class="hud-stat-chip rec-hud-chip" id="hud-rec-badge" style="display:none;"></span>
-              <button class="pill hud-click-btn" id="hud-btn-click" onclick="toggleBool('click_enabled')" title="Toggle IEM Click (Outs 3–4 only)">
-                <span class="hud-click-dot" id="hud-click-dot"></span>
-                <span class="hud-click-word">CLICK</span>
-                <span class="hud-click-meter" id="hud-click-meter"></span>
-              </button>
+            <div class="hud-ch-meta-row">
+              <div class="hud-rig-line" id="hud-cab-line">4x12 V30 • 808 BOOST</div>
+              <div class="hud-ch-tools">
+                <span class="hud-stat-chip rec-hud-chip" id="hud-rec-badge" style="display:none;"></span>
+                <button class="pill hud-click-btn" id="hud-btn-click" onclick="toggleBool('click_enabled')" title="Toggle IEM Click (Outs 3–4 only)">
+                  <span class="hud-click-dot" id="hud-click-dot"></span>
+                  <span class="hud-click-word">CLICK</span>
+                  <span class="hud-click-meter" id="hud-click-meter"></span>
+                </button>
+              </div>
             </div>
           </div>
+        </div>
+
+        <div class="hud-looper-bar" id="hud-looper-bar" data-state="empty">
+          <button class="hud-loop-main" id="hud-loop-main" onclick="send({cmd:'looper_rec_play'})" title="1-switch Looper: Rec / Play / Overdub (double-tap Stop)">● LOOP</button>
+          <div class="hud-loop-track" onclick="send({cmd:'looper_rec_play'})">
+            <div class="hud-loop-fill" id="hud-loop-fill"></div>
+            <span class="hud-loop-time" id="hud-loop-time">EMPTY • 60s WET</span>
+          </div>
+          <button class="hud-loop-mini" id="hud-loop-stop" onclick="send({cmd:'looper_stop'})" title="Stop loop">■</button>
+          <button class="hud-loop-mini" id="hud-loop-undo" onclick="send({cmd:'looper_undo'})" title="Undo / Redo last overdub">UNDO</button>
+          <button class="hud-loop-mini" id="hud-loop-clr" onclick="send({cmd:'looper_clear'})" title="Clear loop">CLR</button>
         </div>
 
         <div class="hud-chain" id="hud-chain">
@@ -323,6 +336,35 @@
               <input type="range" id="s-click_level_db" min="-36" max="0" step="0.5" value="-10" oninput="setNum('click_level_db', this.value)" />
             </div>
           </div>
+        </div>
+      </div>
+
+      <div class="card looper-card" id="card-looper" data-state="empty">
+        <div class="card-hd">
+          <div class="card-title"><span class="card-pip" style="background:#ef4444"></span>Post-FX Wet Looper</div>
+          <div class="pill-row">
+            <span class="looper-state-badge" id="looper-state-badge">EMPTY</span>
+            <span class="looper-meta-chip">60s STEREO • POST-FX</span>
+          </div>
+        </div>
+        <div class="looper-progress-wrap">
+          <div class="looper-progress-track">
+            <div class="looper-progress-fill" id="looper-progress-fill"></div>
+          </div>
+          <span class="looper-time-txt" id="looper-time-txt">0:00.0 / 0:00.0</span>
+        </div>
+        <div class="looper-controls">
+          <button class="looper-main-btn" id="btn-looper-main" onclick="send({cmd:'looper_rec_play'})">● REC</button>
+          <button class="pill looper-act-btn" id="btn-looper-stop" onclick="send({cmd:'looper_stop'})">■ STOP</button>
+          <button class="pill looper-act-btn" id="btn-looper-undo" onclick="send({cmd:'looper_undo'})">UNDO</button>
+          <button class="pill looper-act-btn" id="btn-looper-clear" onclick="send({cmd:'looper_clear'})">CLEAR</button>
+        </div>
+        <div class="ctrl" style="margin-top:9px;">
+          <div class="ctrl-top">
+            <span class="ctrl-lbl">LOOP LEVEL</span>
+            <span class="ctrl-val" id="v-looper_level_db">0.0 dB</span>
+          </div>
+          <input type="range" id="s-looper_level_db" min="-24" max="6" step="0.5" value="0" oninput="setNum('looper_level_db', this.value)" />
         </div>
       </div>
 

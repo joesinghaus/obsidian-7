@@ -286,6 +286,9 @@ export function renderState() {
   setSlider('click_level_db', clickLvl, clickLvl.toFixed(1) + ' dB');
   renderClickLeds(meterBeatCount(clickMeter), clickOn ? lastClickActiveBeat : 0, clickOn);
 
+  const loopLvl = p.looper_level_db ?? 0.0;
+  setSlider('looper_level_db', loopLvl, (loopLvl >= 0 ? '+' : '') + loopLvl.toFixed(1) + ' dB');
+
   setFxBtn('btn-reverb', p.reverb_enabled, 'fx-on');
   setSlider('reverb_decay', p.reverb_decay, Math.round(p.reverb_decay * 100) + '%');
   setSlider('reverb_tone_hz', p.reverb_tone_hz, Math.round(p.reverb_tone_hz) + ' Hz');
@@ -514,7 +517,79 @@ export function renderTelemetry(t) {
   // Always-On 24-bit Recorder live status & auto-refresh on new takes
   syncRecorderTelemetry(t);
 
+  // Post-FX Stereo Wet Looper live status & progress bar (STAGE tab)
+  renderLooperTelemetry(t);
+
   renderHudTelemetry(t);
+}
+
+function fmtLoopSec(sec) {
+  const s = Math.max(0, sec || 0);
+  const m = Math.floor(s / 60);
+  const rem = (s - m * 60).toFixed(1).padStart(4, '0');
+  return `${m}:${rem}`;
+}
+
+function renderLooperTelemetry(t) {
+  const card = document.getElementById('card-looper');
+  if (!card) return;
+  const st = t.looper_state || 'empty';
+  const pos = t.looper_pos_secs || 0;
+  const len = t.looper_len_secs || 0;
+  const ov = t.looper_overdubs || 0;
+  const canUndo = !!t.looper_can_undo;
+  const undone = !!t.looper_undone;
+
+  if (card.dataset.state !== st) card.dataset.state = st;
+
+  const badge = document.getElementById('looper-state-badge');
+  if (badge) {
+    const lbls = {
+      empty: 'EMPTY',
+      recording: '● RECORDING',
+      playing: ov > 0 ? `▶ PLAYING • L${ov + 1}` : '▶ PLAYING',
+      overdubbing: `● OVERDUB • L${ov + 1}`,
+      stopped: '■ STOPPED',
+    };
+    badge.textContent = lbls[st] || st.toUpperCase();
+  }
+
+  const fill = document.getElementById('looper-progress-fill');
+  if (fill) {
+    let pct = 0;
+    if (st === 'recording') pct = Math.min(100, (pos / 60.0) * 100);
+    else if (len > 0.01) pct = Math.min(100, (pos / len) * 100);
+    fill.style.width = pct.toFixed(1) + '%';
+  }
+
+  const timeEl = document.getElementById('looper-time-txt');
+  if (timeEl) {
+    timeEl.textContent = st === 'recording'
+      ? `${fmtLoopSec(pos)} / 1:00.0`
+      : `${fmtLoopSec(pos)} / ${fmtLoopSec(len)}`;
+  }
+
+  const mainBtn = document.getElementById('btn-looper-main');
+  if (mainBtn) {
+    const mainTxt = {
+      empty: '● REC',
+      recording: '▶ PLAY (LOCK)',
+      playing: '● OVERDUB',
+      overdubbing: '▶ PLAY',
+      stopped: '▶ RESUME',
+    };
+    mainBtn.textContent = mainTxt[st] || '● REC';
+  }
+  const stopBtn = document.getElementById('btn-looper-stop');
+  if (stopBtn) stopBtn.disabled = st === 'empty' || st === 'stopped';
+  const undoBtn = document.getElementById('btn-looper-undo');
+  if (undoBtn) {
+    undoBtn.disabled = !canUndo;
+    undoBtn.textContent = undone ? 'REDO' : 'UNDO';
+    undoBtn.className = 'pill looper-act-btn' + (undone ? ' warn-on' : '');
+  }
+  const clrBtn = document.getElementById('btn-looper-clear');
+  if (clrBtn) clrBtn.disabled = st === 'empty';
 }
 
 export function savePreset() {
