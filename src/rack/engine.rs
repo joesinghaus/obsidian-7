@@ -1616,7 +1616,7 @@ fn active_output_still_present(host: &cpal::Host, device_name: &str) -> bool {
             }
         }
         let _ = host;
-        return linux_sound_card_ready(None);
+        linux_sound_card_ready(None)
     }
     #[cfg(not(target_os = "linux"))]
     {
