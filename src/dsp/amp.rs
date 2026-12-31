@@ -349,6 +349,11 @@ pub struct MetalAmp {
     tone_treble: TptSvf,
     power_depth: TptSvf,
     power_presence: TptSvf,
+    // Reactive 4x12 V30 Speaker Impedance Curve (98 Hz resonance, 285 Hz trough, 3.2 kHz coil rise)
+    sic_res_bp: TptSvf,
+    sic_trough: TptSvf,
+    sic_induct: TptSvf,
+    sag_low_lp: OnePoleLp,
     power_lp: OnePoleLp,
     sag_env: f32,
 
@@ -468,6 +473,10 @@ impl MetalAmp {
             tone_treble: TptSvf::new(base_sr, SvfMode::HighShelf, 2400.0, 0.72, 0.0),
             power_depth: TptSvf::new(base_sr, SvfMode::LowShelf, 100.0, 0.85, 0.0),
             power_presence: TptSvf::new(base_sr, SvfMode::HighShelf, 3500.0, 0.75, 0.0),
+            sic_res_bp: TptSvf::new(base_sr, SvfMode::BandPass, 98.0, 2.3, 0.0),
+            sic_trough: TptSvf::new(base_sr, SvfMode::Bell, 285.0, 0.95, -1.6),
+            sic_induct: TptSvf::new(base_sr, SvfMode::Bell, 3100.0, 1.05, 1.2),
+            sag_low_lp: OnePoleLp::new(os_sr, 220.0),
             power_lp: OnePoleLp::new(base_sr, 8500.0),
             sag_env: 0.0,
 
@@ -521,6 +530,9 @@ impl MetalAmp {
         self.tone_treble.set_sample_rate(self.base_sr);
         self.power_depth.set_sample_rate(self.base_sr);
         self.power_presence.set_sample_rate(self.base_sr);
+        self.sic_res_bp.set_sample_rate(self.base_sr);
+        self.sic_trough.set_sample_rate(self.base_sr);
+        self.sic_induct.set_sample_rate(self.base_sr);
         self.power_lp.set_cutoff(self.base_sr, 8500.0);
         self.cache_valid = false;
     }
@@ -576,6 +588,7 @@ impl MetalAmp {
         self.b_dc.set_cutoff(self.os_sr, 25.0);
         self.dual_split_a.set_cutoff(self.os_sr, 1400.0);
         self.dual_split_b.set_cutoff(self.os_sr, 1400.0);
+        self.sag_low_lp.set_cutoff(self.os_sr, 220.0);
         self.cache_valid = false;
     }
 
@@ -649,6 +662,10 @@ impl MetalAmp {
         self.tone_treble.reset();
         self.power_depth.reset();
         self.power_presence.reset();
+        self.sic_res_bp.reset();
+        self.sic_trough.reset();
+        self.sic_induct.reset();
+        self.sag_low_lp.reset();
         self.power_lp.reset();
         self.sag_env = 0.0;
         self.coeff_tick = 0;
@@ -1417,17 +1434,21 @@ impl MetalAmp {
             }
         } else {
             let sag_depth = match ctrl.channel {
-                AmpChannel::Crunch => 0.52,
-                AmpChannel::Rhythm => 0.14,
+                AmpChannel::Crunch => 0.48,
+                AmpChannel::Rhythm => 0.22,
                 AmpChannel::Lead => 0.38,
                 AmpChannel::Clean | AmpChannel::Acoustic => 0.0,
             };
-            let abs_x = pre_out.abs();
-            if abs_x > self.sag_env {
-                self.sag_env = self.sag_att * self.sag_env + (1.0 - self.sag_att) * abs_x;
+            // Low-frequency current-weighted power-supply sag: heavy low-B palm-mutes pull
+            // more transformer/rectifier current than upper-string notes, creating dynamic
+            // sag compression and a physical rebound bloom as filter caps recharge.
+            let low_curr = self.sag_low_lp.process(pre_out).abs();
+            let curr_draw = pre_out.abs() * 0.48 + low_curr * 1.10;
+            if curr_draw > self.sag_env {
+                self.sag_env = self.sag_att * self.sag_env + (1.0 - self.sag_att) * curr_draw;
             } else {
                 self.sag_env = flush_denormal_f32(
-                    self.sag_rel * self.sag_env + (1.0 - self.sag_rel) * abs_x,
+                    self.sag_rel * self.sag_env + (1.0 - self.sag_rel) * curr_draw,
                 );
             }
             let rail = 1.0 / (1.0 + self.sag_env * sag_depth);
@@ -1511,9 +1532,21 @@ impl MetalAmp {
         x = self.tone_mid.process(x);
         x = self.tone_treble.process(x);
 
-        // 4. Negative-Feedback Depth & Presence + Output Transformer HF Polish
+        // 4. Negative-Feedback Depth & Presence + Reactive 4x12 Speaker Impedance Curve + HF Polish
         x = self.power_depth.process(x);
         x = self.power_presence.process(x);
+        if matches!(
+            ctrl.channel,
+            AmpChannel::Rhythm | AmpChannel::Lead | AmpChannel::Crunch
+        ) {
+            // Reactive 4x12 V30 load interaction inside the NFB loop:
+            // - Dynamic 98 Hz cabinet resonance bloom (loosens subtly under heavy low-end sag)
+            // - 285 Hz nominal-impedance trough (de-boxes lower mids for tighter chug punch)
+            // - 3.2 kHz voice-coil inductive rise (organic air/bite kept below power_lp)
+            let res_bloom = self.sic_res_bp.process(x);
+            let res_amt = 0.17 + (self.sag_env * 0.15).min(0.11);
+            x = self.sic_induct.process(self.sic_trough.process(x + res_bloom * res_amt)) * 0.96;
+        }
         if ctrl.channel != AmpChannel::Acoustic {
             x = self.power_lp.process(x);
         }
