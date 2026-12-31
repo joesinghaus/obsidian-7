@@ -17,17 +17,33 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 CON_NAME="obsidian-wired"
-echo "==> Configuring direct wired Ethernet fallback (${CON_NAME} -> 10.77.1.1)..."
+DHCP_CON="obsidian-wired-dhcp"
+echo "==> Configuring router-first DHCP + direct zero-RF wired fallback (10.77.1.1)..."
 nmcli connection delete "${CON_NAME}" 2>/dev/null || true
+nmcli connection delete "${DHCP_CON}" 2>/dev/null || true
 
-# Low autoconnect priority (5) so normal DHCP home/venue Ethernet still works first,
-# while direct Pi-to-phone/Mac cable automatically serves DHCP at 10.77.1.1/24!
+# Higher autoconnect-priority (10) tries normal router/venue DHCP first (5s timeout),
+# so plugging into your home router gives internet & LAN access automatically.
+nmcli connection add \
+  type ethernet \
+  ifname eth0 \
+  con-name "${DHCP_CON}" \
+  autoconnect yes \
+  connection.autoconnect-priority 10 \
+  connection.autoconnect-retries 1 \
+  ipv4.method auto \
+  ipv4.dhcp-timeout 5 \
+  ipv4.may-fail no \
+  ipv6.method ignore
+
+# Lower autoconnect-priority (-10) automatically kicks in when plugged directly into
+# a phone/Mac with no router, serving DHCP on 10.77.1.1/24 for zero-RF stage control.
 nmcli connection add \
   type ethernet \
   ifname eth0 \
   con-name "${CON_NAME}" \
   autoconnect yes \
-  connection.autoconnect-priority 5 \
+  connection.autoconnect-priority -10 \
   ipv4.method shared \
   ipv4.addresses 10.77.1.1/24 \
   ipv6.method link-local
