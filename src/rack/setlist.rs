@@ -22,6 +22,10 @@ pub struct SceneSlot {
     pub params: RackParams,
 }
 
+fn default_backing_level_db() -> f32 {
+    -6.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SongEntry {
     pub id: String,
@@ -30,6 +34,12 @@ pub struct SongEntry {
     pub harm_key: i32,
     pub harm_scale: String,
     pub scenes: Vec<SceneSlot>,
+    #[serde(default)]
+    pub backing_track: Option<String>,
+    #[serde(default = "default_backing_level_db")]
+    pub backing_level_db: f32,
+    #[serde(default)]
+    pub backing_sync_click: bool,
 }
 
 impl SongEntry {
@@ -56,6 +66,11 @@ impl SongEntry {
         for sc in &mut self.scenes {
             sc.params.clamp_all();
         }
+        self.backing_level_db = if self.backing_level_db.is_finite() {
+            self.backing_level_db.clamp(-24.0, 6.0)
+        } else {
+            default_backing_level_db()
+        };
     }
 
     /// Build a new song with 4 practical starter scenes (Rhythm, Lead, Clean, Acoustic)
@@ -122,6 +137,9 @@ impl SongEntry {
                     params: s4,
                 },
             ],
+            backing_track: None,
+            backing_level_db: default_backing_level_db(),
+            backing_sync_click: false,
         };
         song.clamp_globals();
         song

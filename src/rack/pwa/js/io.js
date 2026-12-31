@@ -24,6 +24,7 @@ const MIDI_ACTION_LABELS = {
   looper_rec_play: 'Looper Rec/Play',
   looper_stop_clear: 'Looper Stop/Clr',
   looper_undo: 'Looper Undo',
+  backing_trigger: 'Backing Track',
 };
 
 const MIDI_LEARN_GROUPS = [
@@ -42,9 +43,9 @@ const MIDI_LEARN_GROUPS = [
     ],
   },
   {
-    title: 'Live Wet Looper (CC)',
+    title: 'Live Wet Looper & Intro (CC)',
     actions: [
-      'looper_rec_play', 'looper_stop_clear', 'looper_undo',
+      'looper_rec_play', 'looper_stop_clear', 'looper_undo', 'backing_trigger',
     ],
   },
 ];

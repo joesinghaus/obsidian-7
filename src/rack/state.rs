@@ -15,6 +15,10 @@ use crate::midi_map::{
     default_config_dir, sibling_tmp_path,
 };
 use crate::preset::{ChannelBank, ObsidianPreset};
+use crate::rack::backing::{
+    BackingCmd, BackingTrackBuffer, load_backing_wav, sanitize_track_filename,
+    validate_backing_wav_bytes,
+};
 use crate::rack::recorder::AudioRecorderController;
 use crate::rack::setlist::{
     MAX_SCENES_PER_SONG, SceneSlot, SetlistState, SongEntry, TapTempoTracker, load_setlist_disk,
@@ -401,6 +405,11 @@ pub struct RackTelemetry {
     pub looper_can_undo: AtomicBool,
     pub looper_undone: AtomicBool,
     pub looper_overdubs: AtomicU32,
+    // Per-Song Stereo Backing / Intro Track live telemetry
+    pub backing_loaded: AtomicBool,
+    pub backing_playing: AtomicBool,
+    pub backing_pos_secs: AtomicF32,
+    pub backing_len_secs: AtomicF32,
 }
 
 impl Default for RackTelemetry {
@@ -439,6 +448,10 @@ impl Default for RackTelemetry {
             looper_can_undo: AtomicBool::new(false),
             looper_undone: AtomicBool::new(false),
             looper_overdubs: AtomicU32::new(0),
+            backing_loaded: AtomicBool::new(false),
+            backing_playing: AtomicBool::new(false),
+            backing_pos_secs: AtomicF32::new(0.0),
+            backing_len_secs: AtomicF32::new(0.0),
         }
     }
 }
@@ -486,6 +499,10 @@ pub struct TelemetrySnapshot {
     pub looper_can_undo: bool,
     pub looper_undone: bool,
     pub looper_overdubs: u32,
+    pub backing_loaded: bool,
+    pub backing_playing: bool,
+    pub backing_pos_secs: f32,
+    pub backing_len_secs: f32,
 }
 
 /// Live incoming MIDI message captured for the PWA MIDI Monitor.
@@ -564,6 +581,15 @@ pub struct RackShared {
     looper_cmd_head: AtomicUsize,
     looper_cmd_tail: AtomicUsize,
     looper_cmd_push_lock: Mutex<()>,
+    /// Lock-free per-song backing-track buffer swap & command ring (zero RT alloc/dealloc).
+    pub backing_tx: Mutex<Option<rtrb::Producer<Option<Arc<BackingTrackBuffer>>>>>,
+    pub backing_recycle_rx: Mutex<Option<rtrb::Consumer<Arc<BackingTrackBuffer>>>>,
+    backing_cmd_slots: [AtomicU8; 16],
+    backing_cmd_head: AtomicUsize,
+    backing_cmd_tail: AtomicUsize,
+    backing_cmd_push_lock: Mutex<()>,
+    pub backing_level_db: AtomicF32,
+    pub backing_sync_click: AtomicBool,
     pub ws_tx: broadcast::Sender<String>,
     /// Graceful shutdown notifier (watched by `obsidian_rack` and WebSocket handlers).
     pub shutdown_tx: watch::Sender<bool>,
@@ -687,6 +713,14 @@ impl RackShared {
             looper_cmd_head: AtomicUsize::new(0),
             looper_cmd_tail: AtomicUsize::new(0),
             looper_cmd_push_lock: Mutex::new(()),
+            backing_tx: Mutex::new(None),
+            backing_recycle_rx: Mutex::new(None),
+            backing_cmd_slots: std::array::from_fn(|_| AtomicU8::new(0)),
+            backing_cmd_head: AtomicUsize::new(0),
+            backing_cmd_tail: AtomicUsize::new(0),
+            backing_cmd_push_lock: Mutex::new(()),
+            backing_level_db: AtomicF32::new(-6.0),
+            backing_sync_click: AtomicBool::new(false),
             ws_tx,
             shutdown_tx,
             rt_params: RwLock::new(initial_rt_params),
@@ -727,6 +761,198 @@ impl RackShared {
         self.looper_cmd_tail
             .store(tail.wrapping_add(1), Ordering::Release);
         LooperCommand::from_u8(raw)
+    }
+
+    /// Enqueue a backing-track transport command (wait-free on the RT audio reader).
+    pub fn push_backing_cmd(&self, cmd: BackingCmd) {
+        let Ok(_guard) = self.backing_cmd_push_lock.lock() else {
+            return;
+        };
+        let head = self.backing_cmd_head.load(Ordering::Relaxed);
+        let tail = self.backing_cmd_tail.load(Ordering::Acquire);
+        if head.wrapping_sub(tail) >= self.backing_cmd_slots.len() {
+            return;
+        }
+        self.backing_cmd_slots[head & 15].store(cmd as u8, Ordering::Relaxed);
+        self.backing_cmd_head
+            .store(head.wrapping_add(1), Ordering::Release);
+    }
+
+    /// Wait-free, zero-allocation pop of the next pending backing-track command on the RT thread.
+    #[inline]
+    pub fn pop_backing_cmd(&self) -> Option<BackingCmd> {
+        let tail = self.backing_cmd_tail.load(Ordering::Relaxed);
+        let head = self.backing_cmd_head.load(Ordering::Acquire);
+        if tail == head {
+            return None;
+        }
+        let raw = self.backing_cmd_slots[tail & 15].load(Ordering::Relaxed);
+        self.backing_cmd_tail
+            .store(tail.wrapping_add(1), Ordering::Release);
+        BackingCmd::from_u8(raw)
+    }
+
+    /// Toggle backing-track playback for the active song. If `backing_sync_click` is enabled
+    /// and playback is starting, arms IEM Click simultaneously so Beat 1 fires on sample 0.
+    pub fn trigger_backing_play_toggle(&self) {
+        if !self.telemetry.backing_loaded.load(Ordering::Relaxed) {
+            return;
+        }
+        let is_playing = self.telemetry.backing_playing.load(Ordering::Relaxed);
+        if !is_playing && self.backing_sync_click.load(Ordering::Relaxed) {
+            if let Ok(mut p) = self.params.write() {
+                p.click_enabled = true;
+            }
+            self.publish_rt_params();
+            self.broadcast_state();
+            self.push_backing_cmd(BackingCmd::StartFromTop);
+        } else {
+            self.push_backing_cmd(BackingCmd::PlayToggle);
+        }
+    }
+
+    /// Load & push the active song's backing track WAV (or `None`) into the RT player ring,
+    /// draining any previously-used buffers so deallocation always runs off the audio thread.
+    pub fn sync_active_song_backing(&self) {
+        if let Ok(mut rx_slot) = self.backing_recycle_rx.lock()
+            && let Some(rx) = rx_slot.as_mut()
+        {
+            while rx.pop().is_ok() {}
+        }
+
+        let (track_file, level_db, sync_click) = self
+            .setlist
+            .read()
+            .ok()
+            .and_then(|sl| {
+                let s = sl.songs.get(sl.active_song_idx)?;
+                Some((s.backing_track.clone(), s.backing_level_db, s.backing_sync_click))
+            })
+            .unwrap_or((None, -6.0, false));
+
+        self.backing_level_db
+            .store(level_db.clamp(-24.0, 6.0), Ordering::Relaxed);
+        self.backing_sync_click
+            .store(sync_click, Ordering::Relaxed);
+
+        let sr = self
+            .telemetry
+            .sample_rate
+            .load(Ordering::Relaxed)
+            .max(8_000.0) as f64;
+        let loaded = track_file.and_then(|fname| {
+            let path = self.config_dir.join("tracks").join(&fname);
+            match load_backing_wav(&path, sr) {
+                Ok(buf) => Some(Arc::new(buf)),
+                Err(err) => {
+                    eprintln!("Warning: could not load backing track '{fname}': {err}");
+                    None
+                }
+            }
+        });
+
+        if let Ok(mut tx_slot) = self.backing_tx.lock()
+            && let Some(tx) = tx_slot.as_mut()
+        {
+            let _ = tx.push(loaded);
+        }
+    }
+
+    /// Save and attach a validated stereo/mono `.wav` backing track to `song_idx`.
+    pub fn upload_song_backing_wav(
+        &self,
+        song_idx: usize,
+        raw_filename: &str,
+        bytes: &[u8],
+    ) -> Result<(String, f32), String> {
+        let (_sr, _ch, dur) = validate_backing_wav_bytes(bytes)?;
+        let safe_name = sanitize_track_filename(raw_filename);
+        let tracks_dir = self.config_dir.join("tracks");
+        std::fs::create_dir_all(&tracks_dir)
+            .map_err(|e| format!("Failed creating tracks dir: {e}"))?;
+        let dest = tracks_dir.join(&safe_name);
+        atomic_write_bytes(&dest, bytes)?;
+
+        let is_active = {
+            let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
+            let song = sl
+                .songs
+                .get_mut(song_idx)
+                .ok_or_else(|| "Song index out of range".to_string())?;
+            song.backing_track = Some(safe_name.clone());
+            let active = sl.active_song_idx == song_idx;
+            save_setlist_disk(&self.setlist_path, &sl)?;
+            active
+        };
+
+        if is_active {
+            self.sync_active_song_backing();
+        }
+        self.broadcast_state();
+        Ok((safe_name, dur))
+    }
+
+    /// Detach the backing track from `song_idx` (and delete the file if no other song references it).
+    pub fn remove_song_backing(&self, song_idx: usize) -> Result<(), String> {
+        let (removed, still_used, is_active) = {
+            let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
+            let song = sl
+                .songs
+                .get_mut(song_idx)
+                .ok_or_else(|| "Song index out of range".to_string())?;
+            let prev = song.backing_track.take();
+            let active = sl.active_song_idx == song_idx;
+            let used = prev.as_ref().is_some_and(|fname| {
+                sl.songs
+                    .iter()
+                    .any(|s| s.backing_track.as_deref() == Some(fname.as_str()))
+            });
+            save_setlist_disk(&self.setlist_path, &sl)?;
+            (prev, used, active)
+        };
+
+        if is_active {
+            self.sync_active_song_backing();
+        }
+        if let Some(fname) = removed
+            && !still_used
+        {
+            let _ = std::fs::remove_file(self.config_dir.join("tracks").join(fname));
+        }
+        self.broadcast_state();
+        Ok(())
+    }
+
+    /// Update backing track playback options (`level_db`, `sync_click`) on `song_idx`.
+    pub fn update_song_backing_opts(
+        &self,
+        song_idx: usize,
+        level_db: f32,
+        sync_click: bool,
+    ) -> Result<(), String> {
+        let clamped = if level_db.is_finite() {
+            level_db.clamp(-24.0, 6.0)
+        } else {
+            -6.0
+        };
+        let is_active = {
+            let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
+            let song = sl
+                .songs
+                .get_mut(song_idx)
+                .ok_or_else(|| "Song index out of range".to_string())?;
+            song.backing_level_db = clamped;
+            song.backing_sync_click = sync_click;
+            let active = sl.active_song_idx == song_idx;
+            save_setlist_disk(&self.setlist_path, &sl)?;
+            active
+        };
+        if is_active {
+            self.backing_level_db.store(clamped, Ordering::Relaxed);
+            self.backing_sync_click.store(sync_click, Ordering::Relaxed);
+        }
+        self.broadcast_state();
+        Ok(())
     }
 
     /// Publish the current `params` into the zero-alloc `Copy` RT snapshot read by the audio thread.
@@ -1126,6 +1352,10 @@ impl RackShared {
             looper_can_undo: self.telemetry.looper_can_undo.load(Ordering::Relaxed),
             looper_undone: self.telemetry.looper_undone.load(Ordering::Relaxed),
             looper_overdubs: self.telemetry.looper_overdubs.load(Ordering::Relaxed),
+            backing_loaded: self.telemetry.backing_loaded.load(Ordering::Relaxed),
+            backing_playing: self.telemetry.backing_playing.load(Ordering::Relaxed),
+            backing_pos_secs: self.telemetry.backing_pos_secs.load(Ordering::Relaxed),
+            backing_len_secs: self.telemetry.backing_len_secs.load(Ordering::Relaxed),
         }
     }
 
@@ -1509,6 +1739,7 @@ impl RackShared {
         } else {
             self.load_builtin_cab_b(cab_b);
         }
+        self.sync_active_song_backing();
         self.broadcast_state();
     }
 
@@ -1523,11 +1754,12 @@ impl RackShared {
         scene_idx: usize,
         keep_live_bpm: bool,
     ) -> Result<(String, String), String> {
-        let (song_name, scene_name, mut target, song_bpm, song_key, song_scale) = {
+        let (song_name, scene_name, mut target, song_bpm, song_key, song_scale, song_changed) = {
             let mut sl = self.setlist.write().map_err(|_| "Setlist lock poisoned")?;
             if song_idx >= sl.songs.len() {
                 return Err("Song index out of range".to_string());
             }
+            let prev_song_idx = sl.active_song_idx;
             let song = &sl.songs[song_idx];
             if song.scenes.is_empty() {
                 return Err("Song has no scenes".to_string());
@@ -1544,6 +1776,7 @@ impl RackShared {
                 song.bpm,
                 song.harm_key,
                 song.harm_scale.clone(),
+                prev_song_idx != song_idx,
             );
             let _ = save_setlist_disk(&self.setlist_path, &sl);
             res
@@ -1601,6 +1834,9 @@ impl RackShared {
             && let Ok(mut tt) = self.tap_tempo.lock()
         {
             tt.reset();
+        }
+        if song_changed {
+            self.sync_active_song_backing();
         }
         let _ = live_bpm;
 
@@ -1994,6 +2230,11 @@ impl RackShared {
                     MidiCcAction::LooperUndo => {
                         if on {
                             self.push_looper_cmd(LooperCommand::UndoRedo);
+                        }
+                    }
+                    MidiCcAction::BackingTrigger => {
+                        if on {
+                            self.trigger_backing_play_toggle();
                         }
                     }
                     MidiCcAction::Wah => {
@@ -3402,6 +3643,72 @@ mod tests {
         assert!((saved - 4.5).abs() < 1e-5);
         let sc_db = shared.setlist.read().unwrap().songs[0].scenes[0].params.input_db;
         assert!((sc_db - 4.5).abs() < 1e-5);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn song_backing_track_plays_into_foh_and_iem_and_syncs_click_on_trigger() {
+        let dir = std::env::temp_dir().join("obsidian7_backing_integration_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (shared, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+        let ir = synthesize_builtin_ir(BuiltinCab::ObsidianV30, 48_000.0);
+        let mut dsp = crate::rack::engine::RackDspProcessor::new(48_000.0, &ir);
+        dsp.attach_backing(&shared);
+
+        // Build a short stereo WAV intro pad (200 ms @ 48 kHz)
+        let mut cur = std::io::Cursor::new(Vec::new());
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        {
+            let mut w = hound::WavWriter::new(&mut cur, spec).unwrap();
+            for i in 0..9_600 {
+                let s = ((2.0 * std::f32::consts::PI * 220.0 * i as f32 / 48_000.0).sin()
+                    * 0.6
+                    * 32_767.0) as i16;
+                w.write_sample(s).unwrap();
+                w.write_sample(-s).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        let wav_bytes = cur.into_inner();
+        let (fname, dur) = shared
+            .upload_song_backing_wav(0, "ambient_intro.wav", &wav_bytes)
+            .unwrap();
+        assert_eq!(fname, "ambient_intro.wav");
+        assert!((dur - 0.2).abs() < 0.01);
+
+        // Enable Beat-1 Click sync on Song 0 and trigger via MIDI CC action
+        shared.update_song_backing_opts(0, -3.0, true).unwrap();
+        let silence = vec![0.0_f32; 256];
+        let mut out4 = vec![0.0_f32; 256 * 4];
+        // Pump one block so DSP loads the track from the lock-free swap ring
+        dsp.process_block_rt(&silence, &mut out4, 4, &shared.rt_params_snapshot(), &shared);
+        assert!(shared.telemetry.backing_loaded.load(Ordering::Relaxed));
+
+        shared.trigger_backing_play_toggle();
+        assert!(shared.params.read().unwrap().click_enabled);
+
+        dsp.process_block_rt(&silence, &mut out4, 4, &shared.rt_params_snapshot(), &shared);
+        assert!(shared.telemetry.backing_playing.load(Ordering::Relaxed));
+        // Both FOH (ch 0-1) and IEM (ch 2-3) must receive non-silent stereo backing audio
+        let foh_pk = out4.chunks(4).map(|f| f[0].abs().max(f[1].abs())).fold(0.0_f32, f32::max);
+        let iem_pk = out4.chunks(4).map(|f| f[2].abs().max(f[3].abs())).fold(0.0_f32, f32::max);
+        assert!(foh_pk > 0.1 && iem_pk > 0.1, "foh={foh_pk}, iem={iem_pk}");
+
+        // Switching scenes WITHIN Song 0 must NOT interrupt playback!
+        shared.recall_song_scene(0, 1, true).unwrap();
+        dsp.process_block_rt(&silence, &mut out4, 4, &shared.rt_params_snapshot(), &shared);
+        assert!(shared.telemetry.backing_playing.load(Ordering::Relaxed));
+
+        // Switching to Song 1 must stop & unload Song 0's backing track cleanly!
+        shared.recall_song_scene(1, 0, false).unwrap();
+        dsp.process_block_rt(&silence, &mut out4, 4, &shared.rt_params_snapshot(), &shared);
+        assert!(!shared.telemetry.backing_playing.load(Ordering::Relaxed));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

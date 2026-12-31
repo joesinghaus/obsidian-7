@@ -9,6 +9,7 @@ import {
   send,
   showToast,
   store,
+  updateSliderFill,
 } from './state.js';
 
 const MAX_SCENES = 10;
@@ -144,6 +145,22 @@ export function renderStage(curBpm, effMs) {
   const addScBtn = document.getElementById('btn-add-scene');
   if (addScBtn) addScBtn.disabled = scenes.length >= MAX_SCENES;
 
+  // Per-song Intro / Backing Track bar (only shown when active song has a track attached)
+  const stBkBar = document.getElementById('stage-backing-bar');
+  if (stBkBar) {
+    if (song.backing_track) {
+      stBkBar.style.display = 'flex';
+      const txtEl = document.getElementById('st-backing-txt');
+      if (txtEl && stBkBar.dataset.playing !== '1') {
+        txtEl.textContent = song.backing_track;
+      }
+      const syncEl = document.getElementById('st-backing-sync');
+      if (syncEl) syncEl.style.display = song.backing_sync_click ? 'inline-block' : 'none';
+    } else {
+      stBkBar.style.display = 'none';
+    }
+  }
+
   // Dynamic Scene Pads (1..10)
   const grid = document.getElementById('stage-scenes');
   const stageCols = scCount <= 4 ? scCount : (scCount <= 6 ? 3 : (scCount <= 8 ? 4 : 5));
@@ -216,7 +233,8 @@ export function renderStage(curBpm, effMs) {
     tDiv.textContent = s.name;
     const subDiv = document.createElement('div');
     subDiv.className = 'song-info-sub';
-    subDiv.textContent = `${Math.round(s.bpm)} BPM • ${kn} ${sn} • ${sScenes.length} sc`;
+    const bkTag = s.backing_track ? ' • ♫ INTRO' : '';
+    subDiv.textContent = `${Math.round(s.bpm)} BPM • ${kn} ${sn} • ${sScenes.length} sc${bkTag}`;
     const scDiv = document.createElement('div');
     scDiv.className = 'song-info-sub';
     scDiv.style.color = '#7c8ba6';
@@ -260,8 +278,113 @@ export function renderStage(curBpm, effMs) {
       const titleEl = document.getElementById('ed-title');
       if (titleEl) titleEl.textContent = `EDIT SONG ${pad2(resolvedIdx + 1)}`;
       renderEditorScenes(resolvedIdx, false);
+      renderEditorBacking(resolvedIdx);
     }
   }
+}
+
+function renderEditorBacking(songIdx) {
+  const wrap = document.getElementById('ed-backing-wrap');
+  if (!wrap) return;
+  const songs = store.setlist.songs || [];
+  if (songIdx === null || songIdx < 0 || songIdx >= songs.length) {
+    wrap.style.display = 'none';
+    return;
+  }
+  const song = songs[songIdx];
+  wrap.style.display = 'flex';
+  const nameEl = document.getElementById('ed-backing-name');
+  const delBtn = document.getElementById('ed-backing-del');
+  const optsEl = document.getElementById('ed-backing-opts');
+  const lvlEl = document.getElementById('s-ed-backing-lvl');
+  const lvlVal = document.getElementById('v-ed-backing-lvl');
+  const syncBtn = document.getElementById('btn-ed-backing-sync');
+  if (song.backing_track) {
+    if (nameEl) {
+      nameEl.textContent = `Attached: ${song.backing_track}`;
+      nameEl.style.color = '#7dd3fc';
+    }
+    if (delBtn) delBtn.style.display = 'inline-block';
+    if (optsEl) optsEl.style.display = 'flex';
+    const db = Number(song.backing_level_db ?? -6.0);
+    if (lvlEl) {
+      if (lvlEl.dataset.dragging !== '1') lvlEl.value = String(db);
+      updateSliderFill(lvlEl);
+    }
+    if (lvlVal) lvlVal.textContent = `${db >= 0 ? '+' : ''}${db.toFixed(1)} dB`;
+    if (syncBtn) {
+      const on = !!song.backing_sync_click;
+      syncBtn.textContent = on ? 'SYNC CLICK: ON' : 'SYNC CLICK: OFF';
+      syncBtn.className = 'pill ' + (on ? 'warn-on' : '');
+    }
+  } else {
+    if (nameEl) {
+      nameEl.textContent = 'No backing track attached (upload mono/stereo .wav)';
+      nameEl.style.color = 'var(--muted)';
+    }
+    if (delBtn) delBtn.style.display = 'none';
+    if (optsEl) optsEl.style.display = 'none';
+  }
+}
+
+export async function uploadSongBacking(input) {
+  const songIdx = resolveEditingSongIdx();
+  const file = input && input.files && input.files[0];
+  if (songIdx < 0 || !file) return;
+  const fd = new FormData();
+  fd.append('file', file);
+  showToast(`Uploading ${file.name}...`);
+  try {
+    const res = await fetch(`/api/songs/${songIdx}/backing`, { method: 'POST', body: fd });
+    const d = await res.json();
+    if (!d || !d.ok) {
+      showToast('Backing upload failed: ' + ((d && d.error) || 'invalid WAV'));
+    }
+  } catch (_) {
+    showToast('Backing track upload failed');
+  }
+  input.value = '';
+}
+
+export async function removeSongBacking() {
+  const songIdx = resolveEditingSongIdx();
+  if (songIdx < 0) return;
+  try {
+    const res = await fetch(`/api/songs/${songIdx}/backing`, { method: 'DELETE' });
+    const d = await res.json();
+    if (!d || !d.ok) showToast('Remove failed: ' + ((d && d.error) || 'unknown'));
+  } catch (_) {
+    showToast('Failed to remove backing track');
+  }
+}
+
+export function updateSongBackingLevel(val) {
+  const songIdx = resolveEditingSongIdx();
+  if (songIdx < 0) return;
+  const song = (store.setlist.songs || [])[songIdx];
+  if (!song) return;
+  const db = parseFloat(val);
+  const lvlVal = document.getElementById('v-ed-backing-lvl');
+  if (lvlVal) lvlVal.textContent = `${db >= 0 ? '+' : ''}${db.toFixed(1)} dB`;
+  send({
+    cmd: 'update_song_backing',
+    song_idx: songIdx,
+    level_db: db,
+    sync_click: !!song.backing_sync_click,
+  });
+}
+
+export function toggleSongBackingSync() {
+  const songIdx = resolveEditingSongIdx();
+  if (songIdx < 0) return;
+  const song = (store.setlist.songs || [])[songIdx];
+  if (!song) return;
+  send({
+    cmd: 'update_song_backing',
+    song_idx: songIdx,
+    level_db: Number(song.backing_level_db ?? -6.0),
+    sync_click: !song.backing_sync_click,
+  });
 }
 
 export function tapTempo() {
@@ -314,6 +437,7 @@ export function openSongEditor(idx) {
     document.getElementById('ed-key').value = '4';
     document.getElementById('ed-scale').value = 'nat_min';
     renderEditorScenes(-1, true);
+    renderEditorBacking(-1);
   } else {
     const s = (store.setlist.songs || [])[idx];
     if (!s) return;
@@ -326,6 +450,7 @@ export function openSongEditor(idx) {
     document.getElementById('ed-key').value = String(s.harm_key || 0);
     document.getElementById('ed-scale').value = s.harm_scale || 'nat_min';
     renderEditorScenes(idx, true);
+    renderEditorBacking(idx);
   }
   document.getElementById('ed-name').focus();
 }

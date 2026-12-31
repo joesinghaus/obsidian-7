@@ -20,6 +20,7 @@ use crate::dsp::metronome::Metronome;
 use crate::dsp::sneap_eq::PostCabPolish;
 use crate::dsp::tuner::ChromaticTuner;
 use crate::dsp::wah::InductorWah;
+use crate::rack::backing::{BackingPlayer, BackingTrackBuffer};
 use crate::rack::recorder::{RecorderFrame, spawn_recorder_drain};
 use crate::rack::state::{RackParams, RackShared, RtRackParams};
 use crate::rack::telemetry_log::{
@@ -87,6 +88,9 @@ pub struct RackDspProcessor {
     // IEM-only sample-accurate click / metronome + lock-free 24-bit WAV recorder producer
     metronome: Metronome,
     looper: StereoLooper,
+    backing: BackingPlayer,
+    backing_rx: Option<rtrb::Consumer<Option<Arc<BackingTrackBuffer>>>>,
+    backing_recycle_tx: Option<rtrb::Producer<Arc<BackingTrackBuffer>>>,
     rec_tx: Option<rtrb::Producer<RecorderFrame>>,
 }
 
@@ -171,6 +175,9 @@ impl RackDspProcessor {
             tlog_tx: None,
             metronome: Metronome::new(sr),
             looper: StereoLooper::new(sr),
+            backing: BackingPlayer::new(sr),
+            backing_rx: None,
+            backing_recycle_tx: None,
             rec_tx: None,
         }
     }
@@ -191,6 +198,21 @@ impl RackDspProcessor {
     pub fn attach_recorder(&mut self, shared: &RackShared) {
         shared.recorder.set_sample_rate(self.sr.round() as u32);
         self.rec_tx = Some(shared.recorder.attach_producer());
+    }
+
+    /// Attach a fresh lock-free backing-track swap & recycle ring pair and preload the active song's track.
+    pub fn attach_backing(&mut self, shared: &RackShared) {
+        let (tx, rx) = rtrb::RingBuffer::<Option<Arc<BackingTrackBuffer>>>::new(8);
+        let (rec_tx, rec_rx) = rtrb::RingBuffer::<Arc<BackingTrackBuffer>>::new(8);
+        if let Ok(mut slot) = shared.backing_tx.lock() {
+            *slot = Some(tx);
+        }
+        if let Ok(mut slot) = shared.backing_recycle_rx.lock() {
+            *slot = Some(rec_rx);
+        }
+        self.backing_rx = Some(rx);
+        self.backing_recycle_tx = Some(rec_tx);
+        shared.sync_active_song_backing();
     }
 
     #[inline]
@@ -310,6 +332,23 @@ impl RackDspProcessor {
         while let Some(cmd) = shared.pop_looper_cmd() {
             self.looper.handle_command(cmd);
         }
+        if let Some(rx) = self.backing_rx.as_mut() {
+            while let Ok(next_track) = rx.pop() {
+                if let Some(old) = self.backing.swap_track(next_track)
+                    && let Some(rec_tx) = self.backing_recycle_tx.as_mut()
+                {
+                    let _ = rec_tx.push(old);
+                }
+            }
+        }
+        let backing_sync_click = shared.backing_sync_click.load(Ordering::Relaxed);
+        while let Some(cmd) = shared.pop_backing_cmd() {
+            let started_from_top = self.backing.handle_command(cmd);
+            if started_from_top && backing_sync_click {
+                self.metronome.reset();
+            }
+        }
+        let backing_level_db = shared.backing_level_db.load(Ordering::Relaxed);
 
         let in_gain = db_to_gain(p.input_db);
         let out_gain = db_to_gain(p.output_db);
@@ -644,11 +683,14 @@ impl RackDspProcessor {
             let (loop_l, loop_r) =
                 self.looper
                     .process_sample(live_wet_l, live_wet_r, p.looper_level_db);
+            // Per-song stereo backing / intro track (post-looper so looper never captures it;
+            // feeds both FOH 1-2 and IEM 3-4 before the safety limiters!)
+            let (bk_l, bk_r) = self.backing.process_sample(backing_level_db);
 
             // Clean, click-free post-FX/limited stereo output (FOH 1-2 on 4-ch, clean wet bus on 2-ch)
             let (out_f_l, out_f_r, lim_gr_f, nf) = envelope_safety_limit_stereo(
-                (live_wet_l + loop_l) * wet_gain,
-                (live_wet_r + loop_r) * wet_gain,
+                (live_wet_l + loop_l + bk_l) * wet_gain,
+                (live_wet_r + loop_r + bk_r) * wet_gain,
                 &mut self.foh_lim_env,
                 lim_rel,
             );
@@ -711,8 +753,8 @@ impl RackDspProcessor {
                 self.prev_pi = [pi_l, pi_r];
                 let iem_out = self.iem_fx.process(pi_l, pi_r, &fx_params);
                 let (out_i_l, out_i_r, lim_gr_i, ni) = envelope_safety_limit_stereo(
-                    (iem_out.left * mute_g + loop_l) * iem_gain + click_iem,
-                    (iem_out.right * mute_g + loop_r) * iem_gain + click_iem,
+                    (iem_out.left * mute_g + loop_l + bk_l) * iem_gain + click_iem,
+                    (iem_out.right * mute_g + loop_r + bk_r) * iem_gain + click_iem,
                     &mut self.iem_lim_env,
                     lim_rel,
                 );
@@ -731,8 +773,8 @@ impl RackDspProcessor {
                 // 2-channel stereo fallback (MacBook / stereo interface testing):
                 // mix click into local monitor output post-FX/pre-limiter (excluded from recorder/capture/telemetry!).
                 let (ml, mr, lim_gr_m, nm) = envelope_safety_limit_stereo(
-                    (live_wet_l + loop_l) * iem_gain + click_iem,
-                    (live_wet_r + loop_r) * iem_gain + click_iem,
+                    (live_wet_l + loop_l + bk_l) * iem_gain + click_iem,
+                    (live_wet_r + loop_r + bk_r) * iem_gain + click_iem,
                     &mut self.iem_lim_env,
                     lim_rel,
                 );
@@ -853,6 +895,11 @@ impl RackDspProcessor {
         t.looper_can_undo.store(l_st.can_undo, Ordering::Relaxed);
         t.looper_undone.store(l_st.undone, Ordering::Relaxed);
         t.looper_overdubs.store(l_st.overdubs, Ordering::Relaxed);
+        let b_st = self.backing.status();
+        t.backing_loaded.store(b_st.loaded, Ordering::Relaxed);
+        t.backing_playing.store(b_st.playing, Ordering::Relaxed);
+        t.backing_pos_secs.store(b_st.pos_secs, Ordering::Relaxed);
+        t.backing_len_secs.store(b_st.len_secs, Ordering::Relaxed);
         t.cpu_pct
             .store(t.cpu_pct.load(Ordering::Relaxed) * 0.985 + cpu * 0.015, Ordering::Relaxed);
 
@@ -2173,6 +2220,7 @@ fn open_audio_session(
         // if `build_output_stream` or `play()` fails below, the watchdog respawns headless cleanly.
         *headless_sim = None;
         dsp.attach_recorder(&shared);
+        dsp.attach_backing(&shared);
 
         let out_stream = match build_typed_output_stream(
             &out_dev,
@@ -2272,6 +2320,7 @@ fn spawn_headless_dsp_thread(
         dsp.set_ir_b_realtime(&init_ir_b);
         dsp.attach_telemetry_log(&shared);
         dsp.attach_recorder(&shared);
+        dsp.attach_backing(&shared);
         let silence = vec![0.0_f32; block];
         let mut out = vec![0.0_f32; block * 4];
         let mut last_snap = shared.rt_params_snapshot();
@@ -2608,22 +2657,10 @@ pub(crate) fn build_demo_riff(sr: f32) -> Vec<f32> {
         }
     }
 
-    // Fallback: synthesized 7-string low-B palm-mute chug pattern
-    let mut samples = buf.unwrap_or_else(|| {
-        let len = (sr * 2.0) as usize;
-        (0..len)
-            .map(|n| {
-                let t = n as f32 / sr;
-                let beat = (t * 4.0) % 1.0;
-                let env = (-beat * 9.0).exp();
-                let b1 = (2.0 * PI * 61.74 * t).sin();
-                let f2 = 0.6 * (2.0 * PI * 92.50 * t).sin();
-                let h3 = 0.35 * (2.0 * PI * 185.0 * t).sin();
-                let pick = 0.25 * (2.0 * PI * 1650.0 * t).sin() * (-beat * 35.0).exp();
-                (b1 + f2 + h3 + pick) * 0.35 * env
-            })
-            .collect()
-    });
+    // Fallback: physically modeled Extended Karplus-Strong 7-string metal DI riff (132 BPM B Phrygian)
+    // featuring tight palm-muted low-B gallops, ringing B5/C5/G5/F#5 power chords, a brief gate-test
+    // pause, and a single-note melodic turn through a simulated bridge humbucker response.
+    let mut samples = buf.unwrap_or_else(|| synth_metal_demo_riff(sr));
 
     // Peak-normalize to -9.0 dBFS (0.3548) so DEMO RIFF lands right in the SWEET SPOT
     let peak = samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
@@ -2634,6 +2671,173 @@ pub(crate) fn build_demo_riff(sr: f32) -> Vec<f32> {
         }
     }
     samples
+}
+
+/// Synthesize a realistic 2-bar (~3.64 s @ 132 BPM) 7-string electric guitar DI riff using
+/// Extended Karplus-Strong waveguide strings + pick-position comb + bridge humbucker voicing.
+fn synth_metal_demo_riff(sr: f32) -> Vec<f32> {
+    let sr = sr.max(8_000.0);
+    let step_s = 60.0 / 132.0 / 4.0; // 16th-note duration @ 132 BPM
+    let total_steps = 32usize;
+    let total_len = ((total_steps as f32 * step_s) * sr).round() as usize;
+    let mut out = vec![0.0_f32; total_len];
+
+    // Deterministic LCG PRNG for repeatable pick-attack noise excitation
+    let mut rng_state: u32 = 0x7B51_9C3D;
+    let mut next_noise = || -> f32 {
+        rng_state = rng_state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let bits = (rng_state >> 9) as i32;
+        (bits as f32 / (1_i32 << 22) as f32) - 1.0
+    };
+
+    // Plucked string synthesizer with palm-mute bridge damping & fractional delay tuning
+    let mut add_note = |start_step: f32, dur_steps: f32, freq_hz: f32, palm_mute: bool, vel: f32| {
+        let start = (start_step * step_s * sr).round() as usize;
+        let dur = ((dur_steps * step_s * sr).round() as usize).max(16);
+        let period_f = (sr / freq_hz.max(40.0)).max(4.0);
+        let p_int = period_f.floor() as usize;
+        let frac = period_f - p_int as f32;
+        let buf_len = p_int + 2;
+        let mut ring = vec![0.0_f32; buf_len];
+
+        // Pick-position comb (~14% from bridge) + brief metallic pick scrape exciter
+        let pick_offset = ((p_int as f32 * 0.14).round() as usize).clamp(1, p_int.saturating_sub(1).max(1));
+        let mut exc = vec![0.0_f32; p_int];
+        let mut lp_exc = 0.0_f32;
+        let exc_a = if palm_mute { 0.42 } else { 0.18 };
+        for s in &mut exc {
+            let n = next_noise();
+            lp_exc = lp_exc * exc_a + n * (1.0 - exc_a);
+            *s = lp_exc;
+        }
+        for i in 0..p_int {
+            let comb = exc[i] - 0.72 * exc[(i + p_int - pick_offset) % p_int];
+            ring[i] = comb * vel;
+        }
+
+        // Loop damping & decay scaled to sample rate so palm-mutes stay tight at 44.1k..192k
+        let decay_s = if palm_mute { 0.075 } else { 0.72 };
+        let g_per_cycle = (-1.0 / (decay_s * freq_hz.max(40.0))).exp().clamp(0.75, 0.9975);
+        let damp_fc = if palm_mute { 480.0 } else { 4200.0 };
+        let damp_a = (-2.0 * PI * damp_fc / sr).exp().clamp(0.05, 0.96);
+
+        let mut wr = 0usize;
+        let mut lp_state = 0.0_f32;
+        let fade_out = ((0.008 * sr).round() as usize).clamp(8, dur / 2 + 1);
+        let pick_len = ((0.0035 * sr).round() as usize).max(4);
+
+        for n in 0..dur {
+            let idx = start + n;
+            if idx >= total_len {
+                break;
+            }
+            let r0 = (wr + buf_len - p_int) % buf_len;
+            let r1 = (wr + buf_len - p_int - 1) % buf_len;
+            let delayed = ring[r0] * (1.0 - frac) + ring[r1] * frac;
+            lp_state = lp_state * damp_a + delayed * (1.0 - damp_a);
+            let next_s = lp_state * g_per_cycle;
+            ring[wr] = next_s;
+            wr = (wr + 1) % buf_len;
+
+            // Subtle crisp pick click on the first 3.5 ms
+            let pick = if n < pick_len {
+                let env = 1.0 - (n as f32 / pick_len as f32);
+                next_noise() * env * env * vel * if palm_mute { 0.42 } else { 0.28 }
+            } else {
+                0.0
+            };
+
+            let rel_env = if n + fade_out >= dur {
+                (dur - n) as f32 / fade_out as f32
+            } else {
+                1.0
+            };
+            out[idx] += (next_s + pick) * rel_env;
+        }
+    };
+
+    // 7-string B Standard / Phrygian pitches (Hz)
+    const B1: f32 = 61.74;
+    const C2: f32 = 65.41;
+    const E2: f32 = 82.41;
+    const FS2: f32 = 92.50;
+    const G2: f32 = 98.00;
+    const B2: f32 = 123.47;
+    const C3: f32 = 130.81;
+    const CS3: f32 = 138.59;
+    const D3: f32 = 146.83;
+
+    // Bar 1: B1 gallop chugs -> B5 -> B1 chugs -> C5 (Phrygian b2) -> B1 -> G5 -> F#5
+    add_note(0.0, 0.95, B1, true, 1.00);
+    add_note(1.0, 0.95, B1, true, 0.88);
+    add_note(2.0, 0.95, B1, true, 0.96);
+    // Ringing B5 power chord
+    add_note(3.0, 1.95, B1, false, 0.85);
+    add_note(3.02, 1.93, FS2, false, 0.72);
+    add_note(3.04, 1.91, B2, false, 0.46);
+
+    add_note(5.0, 0.95, B1, true, 0.92);
+    add_note(6.0, 0.95, B1, true, 0.86);
+    add_note(7.0, 0.95, B1, true, 0.98);
+    // Ringing C5 power chord (Phrygian tension)
+    add_note(8.0, 2.85, C2, false, 0.86);
+    add_note(8.02, 2.83, G2, false, 0.72);
+    add_note(8.04, 2.81, C3, false, 0.45);
+
+    add_note(11.0, 0.95, B1, true, 0.94);
+    // G5 -> F#5 descending turnaround
+    add_note(12.0, 1.95, G2, false, 0.78);
+    add_note(12.02, 1.93, D3, false, 0.58);
+    add_note(14.0, 1.95, FS2, false, 0.80);
+    add_note(14.02, 1.93, CS3, false, 0.60);
+
+    // Bar 2: Tight chug burst -> brief silent gate gap -> single-note Phrygian tail
+    add_note(16.0, 0.95, B1, true, 1.00);
+    add_note(17.0, 0.95, B1, true, 0.88);
+    add_note(18.0, 0.95, B1, true, 0.95);
+    add_note(19.0, 1.95, B1, false, 0.84);
+    add_note(19.02, 1.93, FS2, false, 0.70);
+    add_note(21.0, 0.95, B1, true, 0.92);
+    add_note(22.0, 0.90, B1, true, 0.96);
+    // Step 23..24: intentional silence so noise gate clamp is audible
+
+    // Single-note riff turn back into B1
+    add_note(24.0, 1.90, FS2, false, 0.82);
+    add_note(26.0, 1.90, G2, false, 0.84);
+    add_note(28.0, 1.90, E2, false, 0.84);
+    add_note(30.0, 1.92, C2, false, 0.88);
+
+    // Passive bridge humbucker DI voicing: 55 Hz DC/sub block + resonant 2.4 kHz peak + 4.8 kHz rolloff
+    let mut hp_x1 = 0.0_f32;
+    let mut hp_y1 = 0.0_f32;
+    let hp_a = (-2.0 * PI * 55.0 / sr).exp();
+    let mut lp_y1 = 0.0_f32;
+    let lp_a = (-2.0 * PI * 4800.0 / sr).exp();
+    // 2nd-order SVF gentle humbucker resonant peak at 2.35 kHz (Q=1.6, +3.5 dB)
+    let mut pu_peak = crate::dsp::svf::TptSvf::new(
+        sr as f64,
+        crate::dsp::svf::SvfMode::Bell,
+        2350.0,
+        1.6,
+        3.5,
+    );
+    for s in &mut out {
+        let hp = hp_a * (hp_y1 + *s - hp_x1);
+        hp_x1 = *s;
+        hp_y1 = hp;
+        let pk = pu_peak.process(hp);
+        lp_y1 = lp_y1 * lp_a + pk * (1.0 - lp_a);
+        *s = lp_y1;
+    }
+
+    // 4 ms loop-seam fade so the 2-bar loop wraps with zero click
+    let seam = ((0.004 * sr).round() as usize).clamp(4, total_len / 8);
+    for i in 0..seam {
+        let g = i as f32 / seam as f32;
+        out[i] *= g;
+        out[total_len - 1 - i] *= g;
+    }
+    out
 }
 
 #[cfg(test)]

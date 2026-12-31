@@ -521,6 +521,9 @@ export function renderTelemetry(t) {
   // Post-FX Stereo Wet Looper live status & progress bar (STAGE tab)
   renderLooperTelemetry(t);
 
+  // Per-Song Intro / Backing Track live progress bar (STAGE tab)
+  renderBackingTelemetry(t);
+
   renderHudTelemetry(t);
 }
 
@@ -529,6 +532,35 @@ function fmtLoopSec(sec) {
   const m = Math.floor(s / 60);
   const rem = (s - m * 60).toFixed(1).padStart(4, '0');
   return `${m}:${rem}`;
+}
+
+function renderBackingTelemetry(t) {
+  const bar = document.getElementById('stage-backing-bar');
+  if (!bar || bar.style.display === 'none') return;
+  const playing = !!t.backing_playing;
+  const pos = t.backing_pos_secs || 0;
+  const len = t.backing_len_secs || 0;
+  bar.dataset.playing = playing ? '1' : '0';
+  const btn = document.getElementById('st-backing-btn');
+  if (btn) {
+    btn.textContent = playing ? '■ PLAYING' : '▶ INTRO';
+    btn.className = 'pill stage-backing-btn ' + (playing ? 'ok-on' : 'fx-on');
+  }
+  const fill = document.getElementById('st-backing-fill');
+  if (fill) {
+    const pct = len > 0.01 ? Math.min(100, (pos / len) * 100) : 0;
+    fill.style.width = pct.toFixed(1) + '%';
+  }
+  const txt = document.getElementById('st-backing-txt');
+  if (txt) {
+    const sl = store.setlist;
+    const activeSong = (sl.songs || [])[sl.active_song_idx || 0];
+    const name = (activeSong && activeSong.backing_track) || 'intro.wav';
+    const fmtM = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+    txt.textContent = len > 0.01 ? `${name} • ${fmtM(pos)} / ${fmtM(len)}` : name;
+  }
+  const stopB = document.getElementById('st-backing-stop');
+  if (stopB) stopB.disabled = !playing;
 }
 
 function renderLooperTelemetry(t) {

@@ -71,9 +71,13 @@ import {
   importSetlistJson,
   nudgeBpm,
   openSongEditor,
+  removeSongBacking,
   submitSongEditor,
   tapTempo,
+  toggleSongBackingSync,
   toggleSongMode,
+  updateSongBackingLevel,
+  uploadSongBacking,
 } from './setlist.js';
 import {
   connectWs,
@@ -119,6 +123,7 @@ Object.assign(window, {
   promptSystemPower,
   refreshFcb1010Info,
   refreshRecorder,
+  removeSongBacking,
   resetDefaultTone,
   resetInputPeak,
   resetMidiMap,
@@ -144,10 +149,13 @@ Object.assign(window, {
   toggleRecorderDryDi,
   toggleRecorderEnabled,
   toggleTelemetryLog,
+  toggleSongBackingSync,
   toggleSongMode,
   triggerShowMode,
+  updateSongBackingLevel,
   uploadIr,
   uploadIrB,
+  uploadSongBacking,
 });
 
 setStateRenderer(renderState);

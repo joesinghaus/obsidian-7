@@ -4,6 +4,7 @@
 use crate::dsp::cab::{BuiltinCab, load_wav_ir};
 use crate::midi_map::MidiMap;
 use crate::preset::{ChannelBank, ObsidianPreset};
+use crate::rack::backing::{BackingCmd, MAX_BACKING_WAV_BYTES};
 use crate::rack::backup::{
     MAX_BACKUP_ZIP_BYTES, export_rig_backup_zip, import_rig_backup_zip,
 };
@@ -115,7 +116,7 @@ const MANIFEST_JSON: &str = r##"{
 }"##;
 
 const SERVICE_WORKER_JS: &str = r#"
-const CACHE = 'obsidian7-pwa-v25';
+const CACHE = 'obsidian7-pwa-v26';
 const ASSETS = [
   '/',
   '/styles.css',
@@ -190,6 +191,13 @@ enum ClientCommand {
     LooperStop,
     LooperClear,
     LooperUndo,
+    BackingPlayToggle,
+    BackingStop,
+    UpdateSongBacking {
+        song_idx: usize,
+        level_db: f32,
+        sync_click: bool,
+    },
     SetSongMode {
         enabled: Option<bool>,
     },
@@ -276,6 +284,12 @@ pub fn build_router(shared: Arc<RackShared>) -> Router {
         .route(
             "/api/backup/import",
             post(api_import_backup).layer(DefaultBodyLimit::max(MAX_BACKUP_ZIP_BYTES)),
+        )
+        .route(
+            "/api/songs/{song_idx}/backing",
+            post(api_upload_song_backing)
+                .delete(api_delete_song_backing)
+                .layer(DefaultBodyLimit::max(MAX_BACKING_WAV_BYTES + 256 * 1024)),
         )
         .route("/api/capture", post(api_capture_audio))
         .route("/api/telemetry_log", get(api_get_telemetry_log).post(api_toggle_telemetry_log))
@@ -2126,6 +2140,87 @@ async fn api_system_power(
     }
 }
 
+/// Upload a mono or stereo `.wav` intro / backing track and attach it to `song_idx`.
+async fn api_upload_song_backing(
+    State(shared): State<Arc<RackShared>>,
+    AxumPath(song_idx): AxumPath<usize>,
+    mut multipart: Multipart,
+) -> impl IntoResponse {
+    let mut file_name = String::from("intro.wav");
+    let mut file_bytes: Option<Vec<u8>> = None;
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if field.name() == Some("file") {
+            if let Some(name) = field.file_name() {
+                file_name = name.to_string();
+            }
+            match field.bytes().await {
+                Ok(b) => {
+                    file_bytes = Some(b.to_vec());
+                    break;
+                }
+                Err(e) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "ok": false, "error": format!("Upload error: {e}") })),
+                    );
+                }
+            }
+        }
+    }
+    let Some(bytes) = file_bytes else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Missing 'file' field" })),
+        );
+    };
+    let shared_bg = shared.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        shared_bg.upload_song_backing_wav(song_idx, &file_name, &bytes)
+    })
+    .await;
+    match res {
+        Ok(Ok((saved_name, dur))) => {
+            shared.broadcast_notice(
+                "ok",
+                format!("Attached backing track '{saved_name}' ({dur:.1}s)"),
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "filename": saved_name,
+                    "duration_secs": dur,
+                })),
+            )
+        }
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": format!("Backing upload task failed: {e}") })),
+        ),
+    }
+}
+
+/// Remove the backing track from `song_idx`.
+async fn api_delete_song_backing(
+    State(shared): State<Arc<RackShared>>,
+    AxumPath(song_idx): AxumPath<usize>,
+) -> impl IntoResponse {
+    match shared.remove_song_backing(song_idx) {
+        Ok(()) => {
+            shared.broadcast_notice("ok", "Removed song backing track");
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true })))
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
 async fn ws_upgrade(
     ws: WebSocketUpgrade,
     State(shared): State<Arc<RackShared>>,
@@ -2473,6 +2568,21 @@ fn apply_client_command(shared: &RackShared, cmd: ClientCommand) {
         }
         ClientCommand::LooperUndo => {
             shared.push_looper_cmd(crate::dsp::looper::LooperCommand::UndoRedo);
+        }
+        ClientCommand::BackingPlayToggle => {
+            shared.trigger_backing_play_toggle();
+        }
+        ClientCommand::BackingStop => {
+            shared.push_backing_cmd(BackingCmd::Stop);
+        }
+        ClientCommand::UpdateSongBacking {
+            song_idx,
+            level_db,
+            sync_click,
+        } => {
+            if let Err(e) = shared.update_song_backing_opts(song_idx, level_db, sync_click) {
+                shared.broadcast_notice("err", e);
+            }
         }
         ClientCommand::SetSongMode { enabled } => {
             shared.set_song_mode(enabled);

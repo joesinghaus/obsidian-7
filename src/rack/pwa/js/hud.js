@@ -287,6 +287,20 @@ export function renderHudState() {
 
   const activeSc = scenes[scIdx];
   setTxt('hud-scene-name', `SCENE ${scIdx + 1} • ${(activeSc && activeSc.name) || 'SCENE ' + (scIdx + 1)}`);
+  const hudBkBar = document.getElementById('hud-backing-bar');
+  if (hudBkBar) {
+    if (song.backing_track) {
+      hudBkBar.style.display = 'flex';
+      const bkSync = document.getElementById('hud-backing-sync');
+      if (bkSync) bkSync.style.display = song.backing_sync_click ? 'inline-block' : 'none';
+      const bkTxt = document.getElementById('hud-backing-txt');
+      if (bkTxt && hudBkBar.dataset.playing !== '1') {
+        bkTxt.textContent = song.backing_track;
+      }
+    } else {
+      hudBkBar.style.display = 'none';
+    }
+  }
   const nextIdx = (sIdx + 1) % songs.length;
   const nextSong = songs[nextIdx];
   setTxt('hud-next-song', `NEXT: ${pad2(nextIdx + 1)}. ${nextSong.name} • ${Math.round(nextSong.bpm)} BPM`);
@@ -367,6 +381,7 @@ export function renderHudState() {
 
 const HUD_FS_ORDER = [
   { action: 'looper_rec_play', label: 'LOOP', col: '#ef4444' },
+  { action: 'backing_trigger', label: 'INTRO', col: '#38bdf8' },
   { action: 'tuner', label: 'TUNER', col: '#3cd47e' },
   { action: 'tap_tempo', label: 'TAP', col: '#4cc9f0' },
   { action: 'click_toggle', label: 'CLICK', col: '#f59e0b' },
@@ -398,6 +413,10 @@ function isFsActionActive(action, p) {
       const st = bar ? bar.dataset.state : 'empty';
       return st && st !== 'empty' && st !== 'stopped';
     }
+    case 'backing_trigger': {
+      const bar = document.getElementById('hud-backing-bar');
+      return !!(bar && bar.dataset.playing === '1');
+    }
     default: return false;
   }
 }
@@ -406,6 +425,7 @@ function triggerFsAction(action) {
   const p = store.params;
   switch (action) {
     case 'looper_rec_play': send({ cmd: 'looper_rec_play' }); break;
+    case 'backing_trigger': send({ cmd: 'backing_play_toggle' }); break;
     case 'tuner': patch({ tuner_enabled: !p.tuner_enabled }); break;
     case 'tap_tempo': send({ cmd: 'tap_tempo' }); break;
     case 'click_toggle': patch({ click_enabled: !p.click_enabled }); break;
@@ -637,6 +657,30 @@ export function renderHudTelemetry(t) {
     if (clrB) clrB.disabled = st === 'empty';
     const fsLoop = document.querySelector('#hud-fs-strip .hud-fs-chip[data-fs-action="looper_rec_play"]');
     if (fsLoop) fsLoop.classList.toggle('on', st !== 'empty' && st !== 'stopped');
+  }
+
+  const hudBkBar = document.getElementById('hud-backing-bar');
+  if (hudBkBar && hudBkBar.style.display !== 'none') {
+    const playing = !!t.backing_playing;
+    const pos = t.backing_pos_secs || 0;
+    const len = t.backing_len_secs || 0;
+    hudBkBar.dataset.playing = playing ? '1' : '0';
+    const btn = document.getElementById('hud-backing-btn');
+    if (btn) btn.textContent = playing ? '■ PLAYING' : '▶ INTRO';
+    const fill = document.getElementById('hud-backing-fill');
+    if (fill) fill.style.width = (len > 0.01 ? Math.min(100, (pos / len) * 100) : 0).toFixed(1) + '%';
+    const txt = document.getElementById('hud-backing-txt');
+    if (txt) {
+      const sl = store.setlist;
+      const activeSong = (sl.songs || [])[sl.active_song_idx || 0];
+      const name = (activeSong && activeSong.backing_track) || 'intro.wav';
+      const fmtM = (s) => `${Math.floor(s / 60)}:${pad2(Math.floor(s % 60))}`;
+      txt.textContent = len > 0.01 ? `${name} • ${fmtM(pos)} / ${fmtM(len)}` : name;
+    }
+    const stopB = document.getElementById('hud-backing-stop');
+    if (stopB) stopB.disabled = !playing;
+    const fsBk = document.querySelector('#hud-fs-strip .hud-fs-chip[data-fs-action="backing_trigger"]');
+    if (fsBk) fsBk.classList.toggle('on', playing);
   }
 
   if (store.params.tuner_enabled) {

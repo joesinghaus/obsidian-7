@@ -95,6 +95,16 @@
           <button class="hud-loop-mini" id="hud-loop-clr" onclick="send({cmd:'looper_clear'})" title="Clear loop">CLR</button>
         </div>
 
+        <div class="hud-backing-bar" id="hud-backing-bar" style="display:none;" data-playing="0">
+          <button class="hud-backing-main" id="hud-backing-btn" onclick="send({cmd:'backing_play_toggle'})" title="Start / Stop Song Intro Backing Track (FOH + IEM)">▶ INTRO</button>
+          <div class="hud-loop-track" onclick="send({cmd:'backing_play_toggle'})">
+            <div class="hud-backing-fill" id="hud-backing-fill"></div>
+            <span class="hud-loop-time" id="hud-backing-txt">intro.wav • 0:00 / 0:00</span>
+          </div>
+          <span class="hud-backing-sync" id="hud-backing-sync" style="display:none;" title="Starts IEM Click on Beat 1">CLK</span>
+          <button class="hud-loop-mini" id="hud-backing-stop" onclick="send({cmd:'backing_stop'})" title="Stop backing track">■</button>
+        </div>
+
         <div class="hud-chain" id="hud-chain">
           <div class="hud-led" data-led="gate" style="--led-col:#3cd47e;"><span class="dot"></span>GATE</div>
           <div class="hud-led" data-led="wah" style="--led-col:#ffc648;"><span class="dot"></span>WAH</div>
@@ -284,6 +294,16 @@
 
         <div class="scene-grid" id="stage-scenes"></div>
 
+        <div class="stage-backing-bar" id="stage-backing-bar" style="display:none;" data-playing="0">
+          <button class="pill fx-on stage-backing-btn" id="st-backing-btn" onclick="send({cmd:'backing_play_toggle'})">▶ INTRO</button>
+          <div class="stage-backing-track" onclick="send({cmd:'backing_play_toggle'})">
+            <div class="stage-backing-fill" id="st-backing-fill"></div>
+            <span class="stage-backing-txt" id="st-backing-txt">intro.wav</span>
+          </div>
+          <span class="stage-backing-sync" id="st-backing-sync" style="display:none;">SYNC CLK</span>
+          <button class="pill" id="st-backing-stop" style="padding:5px 8px;" onclick="send({cmd:'backing_stop'})" title="Stop backing track">■</button>
+        </div>
+
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap;">
           <span id="st-next-song" style="font-size:11px;color:var(--muted);font-family:ui-monospace,monospace;">NEXT: --</span>
           <div class="pill-row">
@@ -422,6 +442,32 @@
               <button class="pill ok-on" id="ed-add-scene-btn" onclick="addSceneInEditor()">+ ADD SCENE</button>
             </div>
             <div id="ed-scenes-list" style="display:flex;flex-direction:column;gap:5px;"></div>
+          </div>
+          <div id="ed-backing-wrap" class="ed-backing-box" style="display:none;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="form-lbl" style="margin:0;">INTRO / BACKING TRACK (.WAV → FOH + IEM)</span>
+              <div class="pill-row">
+                <label class="pill fx-on" style="cursor:pointer;">
+                  UPLOAD .WAV
+                  <input type="file" id="ed-backing-file" accept=".wav,audio/wav" style="display:none;" onchange="uploadSongBacking(this)" />
+                </label>
+                <button type="button" class="pill" id="ed-backing-del" style="display:none;" onclick="removeSongBacking()">✕</button>
+              </div>
+            </div>
+            <div id="ed-backing-name" style="font-family:ui-monospace,monospace;font-size:11px;color:var(--muted);">No backing track attached</div>
+            <div id="ed-backing-opts" style="display:none;flex-direction:column;gap:7px;">
+              <div class="ctrl">
+                <div class="ctrl-top">
+                  <span class="ctrl-lbl">TRACK LEVEL</span>
+                  <span class="ctrl-val" id="v-ed-backing-lvl">-6.0 dB</span>
+                </div>
+                <input type="range" id="s-ed-backing-lvl" min="-24" max="6" step="0.5" value="-6" oninput="updateSongBackingLevel(this.value)" />
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <span style="font-size:11px;color:var(--muted);">Start IEM Click on Beat 1 when triggered</span>
+                <button type="button" class="pill" id="btn-ed-backing-sync" onclick="toggleSongBackingSync()">SYNC CLICK: OFF</button>
+              </div>
+            </div>
           </div>
           <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:2px;">
             <button class="pill" onclick="closeSongEditor()">CANCEL</button>
