@@ -1099,9 +1099,9 @@ impl Obsidian7 {
 
 impl Plugin for Obsidian7 {
     const NAME: &'static str = "Obsidian-7";
-    const VENDOR: &'static str = "Obsidian Audio";
-    const URL: &'static str = "https://github.com/obsidian-audio/obsidian-7";
-    const EMAIL: &'static str = "dev@obsidianaudio.local";
+    const VENDOR: &'static str = "Jakob Oesinghaus";
+    const URL: &'static str = "https://github.com/joesinghaus/obsidian-7";
+    const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     // Support stereo (default for DAW tracks), mono-in/stereo-out, and mono
@@ -1458,7 +1458,7 @@ mod plugin_tests {
 }
 
 impl ClapPlugin for Obsidian7 {
-    const CLAP_ID: &'static str = "com.obsidian-audio.obsidian-7";
+    const CLAP_ID: &'static str = "io.github.joesinghaus.obsidian-7";
     const CLAP_DESCRIPTION: Option<&'static str> = Some(
         "5-channel 7-string metal guitar amp with Dual-Cab IR, Mark V 5-band EQ, Wah & stereo FX",
     );

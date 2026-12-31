@@ -65,7 +65,7 @@ echo "==> Isolating CPU Core 3 & disabling USB autosuspend for audio stability..
 sudo "${DEPLOY_DIR}/setup_core_isolation.sh" enable
 
 echo "==> Applying real-time kernel sysctls (no RT throttling, zero swappiness)..."
-cat <<'EOF' | sudo tee /etc/sysctl.d/99-obsidian-audio.conf >/dev/null
+cat <<'EOF' | sudo tee /etc/sysctl.d/99-obsidian-7-rt.conf >/dev/null
 # Allow dedicated Core 3 SCHED_FIFO audio threads without 50 ms RT throttling pauses
 kernel.sched_rt_runtime_us = -1
 # Keep all memory resident in RAM (never page out audio/IR buffers)
