@@ -2081,6 +2081,7 @@ async fn api_system_power(
 
         let shared_bg = shared.clone();
         let action_bg = action.clone();
+        let action_log = action.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(550)).await;
             let res = tokio::task::spawn_blocking(move || {
@@ -2101,10 +2102,12 @@ async fn api_system_power(
             })
             .await;
             if let Ok(Err(detail)) = res {
-                eprintln!("System power '{action}' failed: {detail}");
+                eprintln!("System power '{action_log}' failed: {detail}");
                 shared_bg.broadcast_notice(
                     "err",
-                    format!("Power {action} failed — refresh /etc/sudoers.d/obsidian-rfkill on the Pi"),
+                    format!(
+                        "Power {action_log} failed — refresh /etc/sudoers.d/obsidian-rfkill on the Pi"
+                    ),
                 );
             }
         });
