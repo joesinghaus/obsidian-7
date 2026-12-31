@@ -860,14 +860,7 @@
           <div class="card-title"><span class="card-pip" style="background:var(--eq)"></span>Factory Presets</div>
           <button class="pill" onclick="resetDefaultTone()">RESET DEFAULT</button>
         </div>
-        <div class="pill-row">
-          <button class="pill" onclick="send({cmd:'load_factory_preset',id:'wittr_black'})">WITTR Warm Black</button>
-          <button class="pill" onclick="send({cmd:'load_factory_preset',id:'death_8100'})">Death 8100 Tech</button>
-          <button class="pill" onclick="send({cmd:'load_factory_preset',id:'nile_drop_a'})">Nile Drop-A</button>
-          <button class="pill" onclick="send({cmd:'load_factory_preset',id:'opeth_crunch'})">Opeth Crunch</button>
-          <button class="pill" onclick="send({cmd:'load_factory_preset',id:'nevermore_rhythm'})">Nevermore Rhythm</button>
-          <button class="pill" onclick="send({cmd:'load_factory_preset',id:'acoustic_dread'})">Acoustic Dread</button>
-        </div>
+        <div class="pill-row" id="factory-preset-list"></div>
       </div>
 
       <div class="card">

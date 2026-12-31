@@ -525,6 +525,20 @@ pub enum MidiLearnTarget {
     Pc { channel: String },
 }
 
+/// Metadata entry for a built-in factory preset shared identically with VST3/CLAP.
+#[derive(Debug, Clone, Serialize)]
+pub struct FactoryPresetInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+}
+
+pub fn factory_preset_list() -> Vec<FactoryPresetInfo> {
+    ObsidianPreset::factory_preset_catalog()
+        .iter()
+        .map(|&(id, name)| FactoryPresetInfo { id, name })
+        .collect()
+}
+
 /// Broadcast messages pushed to all connected Android PWA clients over WebSocket.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -532,6 +546,7 @@ pub enum ServerEvent {
     State {
         params: Box<RackParams>,
         presets: Vec<String>,
+        factory_presets: Vec<FactoryPresetInfo>,
         setlist: SetlistState,
         midi_map: MidiMap,
         midi_learn: Option<MidiLearnTarget>,
@@ -1239,6 +1254,7 @@ impl RackShared {
         if let Ok(txt) = serde_json::to_string(&ServerEvent::State {
             params: Box::new(params),
             presets,
+            factory_presets: factory_preset_list(),
             setlist,
             midi_map,
             midi_learn,
@@ -2672,23 +2688,8 @@ fn load_presets_disk(path: &Path) -> BTreeMap<String, RackParams> {
             }
         }
     }
-    // Seed 3 factory rack presets out of the box
-    let mut defaults = BTreeMap::new();
-    let mut nevermore = RackParams::default();
-    nevermore.apply_channel_defaults("rhythm");
-    defaults.insert("Nevermore 7-String Rhythm".to_string(), nevermore);
-
-    let mut drop_a = RackParams::default();
-    drop_a.apply_channel_defaults("rhythm");
-    drop_a.boost_mode = "grind33".to_string();
-    drop_a.dual_amp_enabled = true;
-    drop_a.apply_mark_eq_preset("v_scoop");
-    defaults.insert("Drop-A Mark V Dual Wall".to_string(), drop_a);
-
-    let mut ballad = RackParams::default();
-    ballad.apply_channel_defaults("acoustic");
-    defaults.insert("Acoustic Intro + Hall".to_string(), ballad);
-    defaults
+    // Start with a clean empty User Presets bank; curated tones live in Factory Presets.
+    BTreeMap::new()
 }
 
 fn save_presets_disk(path: &Path, map: &BTreeMap<String, RackParams>) -> Result<(), String> {
@@ -2766,12 +2767,17 @@ mod tests {
             p.iem_room_thump = true;
         }
 
-        // Load Song 01 ("Song 1", 142 BPM, D Nat Min), Scene 1
+        // Add a second song so we can test stepping between songs
+        shared
+            .add_song("Song 2".to_string(), 118.0, 9, "nat_min".to_string())
+            .unwrap();
+
+        // Load Song 01 ("Song 1", 120 BPM, E Nat Min), Scene 1
         shared.recall_song_scene(0, 0, false).unwrap();
         {
             let p = shared.params.read().unwrap();
-            assert!((p.bpm - 142.0).abs() < 1e-3);
-            assert_eq!(p.harm_key, 2); // D
+            assert!((p.bpm - 120.0).abs() < 1e-3);
+            assert_eq!(p.harm_key, 4); // E
             assert!((p.foh_trim_db + 3.5).abs() < 1e-3);
             assert!((p.iem_trim_db - 2.0).abs() < 1e-3);
         }
@@ -2786,7 +2792,7 @@ mod tests {
             assert!((p.foh_trim_db + 3.5).abs() < 1e-3);
         }
 
-        // Advance to Song 02 ("Drop-A Crusher", 118 BPM, A Nat Min) via step_song(+1)
+        // Advance to Song 02 ("Song 2", 118 BPM, A Nat Min) via step_song(+1)
         shared.step_song(1).unwrap();
         {
             let p = shared.params.read().unwrap();
@@ -2884,7 +2890,7 @@ mod tests {
             assert_eq!(shared.params.read().unwrap().channel, "lead");
 
             // Loading a factory preset must NOT alter the independent MIDI map
-            shared.load_factory_preset("wittr_black").unwrap();
+            shared.load_factory_preset("atmospheric_black").unwrap();
             custom.sanitize();
             assert_eq!(shared.get_midi_map(), custom);
         }
@@ -3449,6 +3455,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         let (shared, _rx, _tx) = RackShared::new_in_dir(dir.clone());
+        shared
+            .add_song("Song 2".to_string(), 118.0, 9, "nat_min".to_string())
+            .unwrap();
+        shared
+            .add_song("Song 3".to_string(), 86.0, 4, "nat_min".to_string())
+            .unwrap();
         // Add extra scenes to Song 0 so it has 6 scenes while Song 1 has 4 scenes
         shared.add_scene(0, Some("S5".to_string())).unwrap();
         shared.add_scene(0, Some("S6".to_string())).unwrap();
@@ -3461,17 +3473,17 @@ mod tests {
             let sl = shared.setlist.read().unwrap();
             assert_eq!(sl.active_song_idx, 0);
             assert_eq!(sl.active_scene_idx, 3);
-            assert_eq!(sl.songs[0].name, "Drop-A Crusher");
+            assert_eq!(sl.songs[0].name, "Song 2");
         }
         assert!((shared.params.read().unwrap().bpm - 118.0).abs() < 1e-3);
 
-        // Select Song index 1 (Atmospheric Ballad), then delete Song index 0 -> active_song_idx decrements to 0
+        // Select Song index 1 (Song 3), then delete Song index 0 -> active_song_idx decrements to 0
         shared.recall_song_scene(1, 0, false).unwrap();
         shared.delete_song(0).unwrap();
         {
             let sl = shared.setlist.read().unwrap();
             assert_eq!(sl.active_song_idx, 0);
-            assert_eq!(sl.songs[0].name, "Atmospheric Ballad");
+            assert_eq!(sl.songs[0].name, "Song 3");
         }
 
         // Duplicate IDs in setlist still track active song accurately on move_song
@@ -3626,7 +3638,7 @@ mod tests {
         assert!(scenes_n >= 1);
 
         // Factory preset, user preset, reset, and song scene recalls must all preserve +4.5 dB!
-        shared.load_factory_preset("death_8100").unwrap();
+        shared.load_factory_preset("tech_grind").unwrap();
         assert!((shared.params.read().unwrap().input_db - 4.5).abs() < 1e-5);
 
         shared.load_user_preset("OldPatch").unwrap();
@@ -3705,6 +3717,10 @@ mod tests {
         dsp.process_block_rt(&silence, &mut out4, 4, &shared.rt_params_snapshot(), &shared);
         assert!(shared.telemetry.backing_playing.load(Ordering::Relaxed));
 
+        // Add a second song so we can verify switching songs stops & unloads Song 0's backing track!
+        shared
+            .add_song("Song 2".to_string(), 132.0, 9, "nat_min".to_string())
+            .unwrap();
         // Switching to Song 1 must stop & unload Song 0's backing track cleanly!
         shared.recall_song_scene(1, 0, false).unwrap();
         dsp.process_block_rt(&silence, &mut out4, 4, &shared.rt_params_snapshot(), &shared);

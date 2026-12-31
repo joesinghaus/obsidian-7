@@ -1269,12 +1269,13 @@ impl ObsidianPreset {
     /// Curated starter factory presets shared identically by VST3/CLAP and `obsidian-rack` PWA.
     pub fn factory_preset_catalog() -> &'static [(&'static str, &'static str)] {
         &[
-            ("wittr_black", "WITTR Warm Black"),
-            ("death_8100", "Death 8100 Tech"),
-            ("nile_drop_a", "Nile Drop-A"),
-            ("opeth_crunch", "Opeth Crunch"),
-            ("nevermore_rhythm", "Nevermore Rhythm"),
-            ("acoustic_dread", "Acoustic Dread"),
+            ("modern_rhythm", "Modern 7-String Rhythm"),
+            ("low_tuning_wall", "Low-Tuning Dual Wall"),
+            ("tech_grind", "Old-School Tech Grind"),
+            ("atmospheric_black", "Atmospheric Black"),
+            ("liquid_lead", "Singing Liquid Lead"),
+            ("shimmer_clean", "Ambient Shimmer Clean"),
+            ("acoustic_hall", "Acoustic Hall"),
         ]
     }
 
@@ -1282,9 +1283,73 @@ impl ObsidianPreset {
     pub fn factory_preset(id: &str) -> Option<Self> {
         let mut p = Self::default();
         match id {
-            "wittr_black" => {
+            "modern_rhythm" => {
+                p.apply_channel_defaults("rhythm");
+                p.name = Some("Modern 7-String Rhythm".to_string());
+                p.apply_mark_eq_preset("loomis");
+                p.doubler_enabled = true;
+                p.doubler_spread_ms = 14.0;
+                Some(p)
+            }
+            "low_tuning_wall" => {
+                p.apply_channel_defaults("rhythm");
+                p.name = Some("Low-Tuning Dual Wall".to_string());
+                p.boost = true;
+                p.boost_mode = "grind33".to_string();
+                p.tight_hz = 255.0;
+                p.gain = 0.64;
+                p.dual_amp_enabled = true;
+                p.dual_amp_voice = "valvestate_8100".to_string();
+                p.dual_amp_blend = 0.45;
+                p.bass = 0.44;
+                p.mid = 0.50;
+                p.treble = 0.52;
+                p.depth = 0.40;
+                p.presence = 0.52;
+                p.mark_eq_enabled = true;
+                p.mark_eq_80 = 2.0;
+                p.mark_eq_240 = -2.5;
+                p.mark_eq_750 = -1.5;
+                p.mark_eq_2200 = 3.0;
+                p.mark_eq_6600 = 1.0;
+                p.chug_tamer = 0.70;
+                p.doubler_enabled = true;
+                p.doubler_spread_ms = 16.0;
+                p.reverb_enabled = false;
+                p.output_db = -1.0;
+                Some(p)
+            }
+            "tech_grind" => {
+                p.apply_channel_defaults("rhythm");
+                p.name = Some("Old-School Tech Grind".to_string());
+                p.boost = true;
+                p.boost_mode = "od808".to_string();
+                p.tight_hz = 215.0;
+                p.gain = 0.62;
+                p.dual_amp_enabled = true;
+                p.dual_amp_voice = "valvestate_8100".to_string();
+                p.dual_amp_blend = 0.68;
+                p.bass = 0.42;
+                p.mid = 0.56;
+                p.treble = 0.54;
+                p.depth = 0.34;
+                p.presence = 0.54;
+                p.mark_eq_enabled = true;
+                p.mark_eq_80 = 1.5;
+                p.mark_eq_240 = -2.0;
+                p.mark_eq_750 = 1.5;
+                p.mark_eq_2200 = 3.5;
+                p.mark_eq_6600 = 1.0;
+                p.chug_tamer = 0.60;
+                p.doubler_enabled = true;
+                p.doubler_spread_ms = 13.0;
+                p.reverb_enabled = false;
+                p.output_db = -2.0;
+                Some(p)
+            }
+            "atmospheric_black" => {
                 p.apply_channel_defaults("crunch");
-                p.name = Some("WITTR Warm Black".to_string());
+                p.name = Some("Atmospheric Black".to_string());
                 p.boost = true;
                 p.boost_mode = "rat_fuzz".to_string();
                 p.tight_hz = 105.0;
@@ -1309,72 +1374,67 @@ impl ObsidianPreset {
                 p.reverb_mix = 0.36;
                 Some(p)
             }
-            "death_8100" => {
-                p.apply_channel_defaults("rhythm");
-                p.name = Some("Death 8100 Tech".to_string());
+            "liquid_lead" => {
+                p.apply_channel_defaults("lead");
+                p.name = Some("Singing Liquid Lead".to_string());
                 p.boost = true;
                 p.boost_mode = "od808".to_string();
-                p.tight_hz = 215.0;
-                p.gain = 0.62;
-                p.dual_amp_enabled = true;
-                p.dual_amp_voice = "valvestate_8100".to_string();
-                p.dual_amp_blend = 0.68;
-                p.bass = 0.42;
+                p.gain = 0.66;
                 p.mid = 0.56;
-                p.treble = 0.54;
-                p.depth = 0.34;
-                p.presence = 0.54;
-                p.mark_eq_enabled = true;
-                p.mark_eq_80 = 1.5;
-                p.mark_eq_240 = -2.0;
-                p.mark_eq_750 = 1.5;
-                p.mark_eq_2200 = 3.5;
-                p.mark_eq_6600 = 1.0;
-                p.chug_tamer = 0.60;
-                p.reverb_enabled = false;
-                p.output_db = -2.0;
-                Some(p)
-            }
-            "nile_drop_a" => {
-                p.apply_channel_defaults("rhythm");
-                p.name = Some("Nile Drop-A".to_string());
-                p.boost = true;
-                p.boost_mode = "grind33".to_string();
-                p.tight_hz = 255.0;
-                p.gain = 0.64;
-                p.dual_amp_enabled = true;
-                p.dual_amp_voice = "valvestate_8100".to_string();
-                p.dual_amp_blend = 0.45;
-                p.bass = 0.44;
-                p.mid = 0.50;
-                p.treble = 0.52;
-                p.depth = 0.40;
                 p.presence = 0.52;
                 p.mark_eq_enabled = true;
-                p.mark_eq_80 = 2.0;
-                p.mark_eq_240 = -2.5;
-                p.mark_eq_750 = -1.5;
-                p.mark_eq_2200 = 3.0;
-                p.mark_eq_6600 = 1.0;
-                p.chug_tamer = 0.70;
-                p.reverb_enabled = false;
-                p.output_db = -1.0;
+                p.mark_eq_80 = 0.5;
+                p.mark_eq_240 = -1.5;
+                p.mark_eq_750 = 2.0;
+                p.mark_eq_2200 = 2.0;
+                p.mark_eq_6600 = -0.5;
+                p.doubler_enabled = true;
+                p.doubler_spread_ms = 11.0;
+                p.delay_enabled = true;
+                p.delay_time_ms = 390.0;
+                p.delay_feedback = 0.34;
+                p.delay_mix = 0.28;
+                p.delay_duck = 0.70;
+                p.reverb_enabled = true;
+                p.reverb_decay = 0.65;
+                p.reverb_mix = 0.24;
                 Some(p)
             }
-            "opeth_crunch" => {
-                p.apply_channel_defaults("crunch");
-                p.name = Some("Opeth Crunch".to_string());
+            "shimmer_clean" => {
+                p.apply_channel_defaults("clean");
+                p.name = Some("Ambient Shimmer Clean".to_string());
+                p.comp_enabled = true;
+                p.comp_amount = 0.45;
+                p.comp_mix = 0.65;
+                p.doubler_enabled = true;
+                p.doubler_spread_ms = 12.0;
+                p.chorus_enabled = true;
+                p.chorus_rate_hz = 0.55;
+                p.chorus_depth = 0.52;
+                p.chorus_mix = 0.36;
+                p.delay_enabled = true;
+                p.delay_time_ms = 375.0;
+                p.delay_feedback = 0.40;
+                p.delay_mix = 0.28;
+                p.delay_duck = 0.45;
+                p.reverb_enabled = true;
+                p.reverb_decay = 0.78;
+                p.reverb_mix = 0.34;
+                p.reverb_shimmer = 0.28;
                 Some(p)
             }
-            "nevermore_rhythm" => {
-                p.apply_channel_defaults("rhythm");
-                p.name = Some("Nevermore Rhythm".to_string());
-                p.apply_mark_eq_preset("loomis");
-                Some(p)
-            }
-            "acoustic_dread" => {
+            "acoustic_hall" => {
                 p.apply_channel_defaults("acoustic");
-                p.name = Some("Acoustic Dread".to_string());
+                p.name = Some("Acoustic Hall".to_string());
+                p.comp_enabled = true;
+                p.comp_amount = 0.35;
+                p.comp_mix = 0.60;
+                p.doubler_enabled = true;
+                p.doubler_spread_ms = 12.0;
+                p.reverb_enabled = true;
+                p.reverb_decay = 0.72;
+                p.reverb_tone_hz = 4800.0;
+                p.reverb_mix = 0.30;
                 Some(p)
             }
             _ => None,
@@ -1526,9 +1586,15 @@ mod tests {
 
     #[test]
     fn factory_presets_all_build_and_roundtrip() {
-        for &(id, label) in ObsidianPreset::factory_preset_catalog() {
+        let catalog = ObsidianPreset::factory_preset_catalog();
+        assert_eq!(catalog.len(), 7);
+        for &(id, label) in catalog {
             let p = ObsidianPreset::factory_preset(id).expect("factory preset exists");
             assert_eq!(p.name.as_deref(), Some(label));
+            assert!(
+                p.doubler_enabled,
+                "factory preset '{id}' should have stereo doubler enabled by default"
+            );
             let json = p.to_json_pretty().expect("serialize");
             let parsed = ObsidianPreset::from_json(&json).expect("deserialize");
             assert_eq!(parsed.channel, p.channel);

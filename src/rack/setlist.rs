@@ -163,81 +163,21 @@ impl Default for SetlistState {
 
 impl SetlistState {
     pub fn factory_default() -> Self {
-        // Song 01: Song 1 (142 BPM, D Natural Minor)
-        let mut song1 = SongEntry::new_template(
+        // Clean starter setlist with 1 ready-to-play song and 4 core scenes
+        // (Rhythm, Lead, Clean, Acoustic) so new rigs need zero dummy-song cleanup.
+        let song1 = SongEntry::new_template(
             "song_01".to_string(),
             "Song 1".to_string(),
-            142.0,
-            2, // D
-            "nat_min",
-        );
-        song1.scenes[1].name = "LEAD +3rd".to_string();
-        song1.scenes[1].params.harm_interval = "third_up".to_string();
-        song1.scenes[1].params.delay_sync = "1/8d".to_string();
-        song1.scenes[2].name = "CLEAN SHIM".to_string();
-        song1.scenes[2].params.reverb_shimmer = 0.28;
-
-        // Song 02: Drop-A Crusher (118 BPM, A Natural Minor)
-        let mut song2 = SongEntry::new_template(
-            "song_02".to_string(),
-            "Drop-A Crusher".to_string(),
-            118.0,
-            9, // A
-            "nat_min",
-        );
-        song2.scenes[0].name = "DROP-A WALL".to_string();
-        song2.scenes[0].params.boost_mode = "grind33".to_string();
-        song2.scenes[0].params.dual_amp_enabled = true;
-        song2.scenes[0].params.apply_mark_eq_preset("v_scoop");
-        song2.scenes[1].name = "SOLO".to_string();
-        song2.scenes[2].name = "CLEAN PAN".to_string();
-        song2.scenes[2].params.chorus_enabled = false;
-        song2.scenes[2].params.trem_enabled = true;
-        song2.scenes[2].params.trem_rate_hz = 2.2;
-        song2.scenes[2].params.trem_depth = 0.72;
-        song2.scenes[2].params.trem_stereo = 1.0;
-        song2.scenes[3].name = "PHASER CLN".to_string();
-        song2.scenes[3].params.apply_channel_defaults("clean");
-        song2.scenes[3].params.bpm = 118.0;
-        song2.scenes[3].params.harm_key = 9;
-        song2.scenes[3].params.chorus_enabled = false;
-        song2.scenes[3].params.phaser_enabled = true;
-
-        // Song 03: Atmospheric Ballad (86 BPM, E Natural Minor)
-        let mut song3 = SongEntry::new_template(
-            "song_03".to_string(),
-            "Atmospheric Ballad".to_string(),
-            86.0,
+            120.0,
             4, // E
             "nat_min",
         );
-        // Put Acoustic as Scene 1, Clean Shimmer as Scene 2, Big Rhythm as Scene 3, Singing Lead as Scene 4
-        let ac = song3.scenes[3].params.clone();
-        let cl = song3.scenes[2].params.clone();
-        let rh = song3.scenes[0].params.clone();
-        let ld = song3.scenes[1].params.clone();
-        song3.scenes[0] = SceneSlot {
-            name: "ACOUSTIC".to_string(),
-            params: ac,
-        };
-        song3.scenes[1] = SceneSlot {
-            name: "CLEAN SHIM".to_string(),
-            params: cl,
-        };
-        song3.scenes[2] = SceneSlot {
-            name: "BIG RHYTHM".to_string(),
-            params: rh,
-        };
-        song3.scenes[3] = SceneSlot {
-            name: "SINGING LD".to_string(),
-            params: ld,
-        };
 
         Self {
             song_mode_enabled: true,
             active_song_idx: 0,
             active_scene_idx: 0,
-            songs: vec![song1, song2, song3],
+            songs: vec![song1],
         }
     }
 
@@ -377,7 +317,14 @@ mod tests {
 
     #[test]
     fn setlist_midi_pc_per_song_dynamic_scene_mapping() {
-        let mut sl = SetlistState::factory_default(); // 3 songs, 4 scenes each
+        let mut sl = SetlistState::factory_default(); // 1 starter song, 4 scenes
+        sl.songs.push(SongEntry::new_template(
+            "song_02".to_string(),
+            "Song 2".to_string(),
+            132.0,
+            9,
+            "nat_min",
+        ));
         sl.active_song_idx = 1;
         assert_eq!(sl.resolve_midi_pc(0), Some((1, 0)));
         assert_eq!(sl.resolve_midi_pc(3), Some((1, 3)));
@@ -415,7 +362,7 @@ mod tests {
         std::fs::write(&path, b"{ broken setlist json").unwrap();
 
         let sl = load_setlist_disk(&path);
-        assert_eq!(sl.songs.len(), 3);
+        assert_eq!(sl.songs.len(), 1);
         let mut bak_os = path.as_os_str().to_os_string();
         bak_os.push(".corrupt.bak");
         let bak = std::path::PathBuf::from(bak_os);

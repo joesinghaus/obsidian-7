@@ -10,7 +10,7 @@
 //! Usage:
 //!   tone-eval --name baseline_main
 //!   tone-eval --name exp_01 --compare eval/runs/baseline_main/scorecard.json
-//!   tone-eval --name exp_rhythm --preset nevermore_rhythm --patch '{"treble":0.52,"gain":0.76}'
+//!   tone-eval --name exp_rhythm --preset modern_rhythm --patch '{"treble":0.52,"gain":0.76}'
 
 use obsidian_7::dsp::cab::{align_ir_to_reference, load_wav_ir, synthesize_builtin_ir};
 use obsidian_7::preset::ObsidianPreset;
@@ -1070,13 +1070,13 @@ fn main() {
                 ("rhythm_chug", "01_chug_low_b.wav", None, Some("rhythm")),
                 ("rhythm_riff", "02_fast_riff_single_note.wav", None, Some("rhythm")),
                 ("rhythm_chords", "03_dense_chords.wav", None, Some("rhythm")),
-                ("wittr_chords", "03_dense_chords.wav", Some("wittr_black"), None),
-                ("death_riff", "02_fast_riff_single_note.wav", Some("death_8100"), None),
+                ("atmo_black_chords", "03_dense_chords.wav", Some("atmospheric_black"), None),
+                ("tech_grind_riff", "02_fast_riff_single_note.wav", Some("tech_grind"), None),
                 ("lead_sustain", "04_lead_sustain_bends.wav", None, Some("lead")),
-                ("crunch_dyn", "05_dynamics_rolloff.wav", Some("opeth_crunch"), None),
+                ("crunch_dyn", "05_dynamics_rolloff.wav", None, Some("crunch")),
                 ("clean_arp", clean_di, None, Some("clean")),
-                ("acoustic_arp", clean_di, Some("acoustic_dread"), None),
-                ("acoustic_strum", "05_dynamics_rolloff.wav", Some("acoustic_dread"), None),
+                ("acoustic_arp", clean_di, None, Some("acoustic")),
+                ("acoustic_strum", "05_dynamics_rolloff.wav", None, Some("acoustic")),
             ]
         };
 

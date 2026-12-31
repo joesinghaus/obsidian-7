@@ -3,6 +3,7 @@
 export const store = {
   params: {},
   presets: [],
+  factoryPresets: [],
   setlist: {
     song_mode_enabled: true,
     active_song_idx: 0,
@@ -77,6 +78,7 @@ export function connectWs({ onState, onTelemetry, onNotice, onMidiActivity }) {
     if (msg.type === 'state') {
       store.params = msg.params;
       store.presets = msg.presets || [];
+      if (Array.isArray(msg.factory_presets)) store.factoryPresets = msg.factory_presets;
       if (msg.setlist) store.setlist = msg.setlist;
       if (msg.midi_map) store.midiMap = msg.midi_map;
       store.midiLearn = msg.midi_learn || null;

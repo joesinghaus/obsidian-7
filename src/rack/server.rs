@@ -116,7 +116,7 @@ const MANIFEST_JSON: &str = r##"{
 }"##;
 
 const SERVICE_WORKER_JS: &str = r#"
-const CACHE = 'obsidian7-pwa-v26';
+const CACHE = 'obsidian7-pwa-v27';
 const ASSETS = [
   '/',
   '/styles.css',
@@ -424,6 +424,7 @@ async fn api_get_state(State(shared): State<Arc<RackShared>>) -> impl IntoRespon
     Json(serde_json::json!({
         "params": params,
         "presets": presets,
+        "factory_presets": crate::rack::state::factory_preset_list(),
         "setlist": setlist,
         "midi_map": midi_map,
         "telemetry": telemetry,
@@ -2246,6 +2247,7 @@ async fn send_full_state(socket: &mut WebSocket, shared: &RackShared) -> Result<
     if let Ok(txt) = serde_json::to_string(&ServerEvent::State {
         params: Box::new(init_params),
         presets: init_presets,
+        factory_presets: crate::rack::state::factory_preset_list(),
         setlist: init_setlist,
         midi_map: init_midi_map,
         midi_learn: init_midi_learn,

@@ -333,28 +333,48 @@ export function renderState() {
 
   renderHudState();
 
-  // Presets list
+  // Factory Presets (rendered dynamically from server catalog so VST3 & PWA never drift)
+  const fList = document.getElementById('factory-preset-list');
+  if (fList && store.factoryPresets && store.factoryPresets.length > 0) {
+    fList.replaceChildren();
+    store.factoryPresets.forEach((fp) => {
+      const btn = document.createElement('button');
+      btn.className = 'pill';
+      btn.textContent = fp.name;
+      btn.onclick = () => send({ cmd: 'load_factory_preset', id: fp.id });
+      fList.appendChild(btn);
+    });
+  }
+
+  // User Presets list
   const list = document.getElementById('preset-list');
   list.replaceChildren();
-  store.presets.forEach((name) => {
-    const row = document.createElement('div');
-    row.className = 'preset-item';
-    const span = document.createElement('span');
-    span.textContent = name;
-    const btns = document.createElement('div');
-    btns.className = 'pill-row';
-    const loadB = document.createElement('button');
-    loadB.className = 'pill fx-on';
-    loadB.textContent = 'LOAD';
-    loadB.onclick = () => send({ cmd: 'load_preset', name });
-    const delB = document.createElement('button');
-    delB.className = 'pill';
-    delB.textContent = '✕';
-    delB.onclick = () => send({ cmd: 'delete_preset', name });
-    btns.append(loadB, delB);
-    row.append(span, btns);
-    list.appendChild(row);
-  });
+  if (!store.presets || store.presets.length === 0) {
+    const empty = document.createElement('div');
+    empty.style.cssText = 'font-size:12px;color:var(--muted);padding:4px 2px;';
+    empty.textContent = 'No saved presets yet — save the current rig above or import a .json preset.';
+    list.appendChild(empty);
+  } else {
+    store.presets.forEach((name) => {
+      const row = document.createElement('div');
+      row.className = 'preset-item';
+      const span = document.createElement('span');
+      span.textContent = name;
+      const btns = document.createElement('div');
+      btns.className = 'pill-row';
+      const loadB = document.createElement('button');
+      loadB.className = 'pill fx-on';
+      loadB.textContent = 'LOAD';
+      loadB.onclick = () => send({ cmd: 'load_preset', name });
+      const delB = document.createElement('button');
+      delB.className = 'pill';
+      delB.textContent = '✕';
+      delB.onclick = () => send({ cmd: 'delete_preset', name });
+      btns.append(loadB, delB);
+      row.append(span, btns);
+      list.appendChild(row);
+    });
+  }
 }
 
 export function renderTelemetry(t) {
